@@ -1,12 +1,10 @@
 //! Local vs remote (HTTP proxy) backends for MCP tools.
 
-use std::sync::OnceLock;
-
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use imaginarium_core::client::{
-    models_table_json, ImageEditRequest, ImageGenerateRequest, ImagineClient, ResponseFormat,
-    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
+    models_table_json, ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest,
+    VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate;
@@ -15,6 +13,7 @@ use imaginarium_core::library::{media_from_node_input, Library};
 use imaginarium_core::models::{
     parse_model_selector, parse_optional_image_quality, parse_reference_audios, ModelId,
 };
+use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::{JobId, JobResult};
 use reqwest::Client;
 use serde_json::{json, Value};
@@ -49,7 +48,7 @@ pub trait Backend: Send + Sync {
 }
 
 pub struct LocalBackend {
-    client: OnceLock<ImagineClient>,
+    router: ProviderRouter,
     library: Library,
     cfg: Config,
 }
@@ -57,8 +56,9 @@ pub struct LocalBackend {
 impl LocalBackend {
     pub fn new(cfg: Config) -> Result<Self> {
         let library = Library::new(cfg.library_dir());
+        let router = ProviderRouter::from_config(cfg.clone());
         Ok(Self {
-            client: OnceLock::new(),
+            router,
             library,
             cfg,
         })
@@ -66,17 +66,6 @@ impl LocalBackend {
 
     fn jobs(&self) -> Result<JobStore> {
         JobStore::open(&self.cfg.db_path()).map_err(|e| anyhow!(e))
-    }
-
-    fn client(&self) -> Result<&ImagineClient> {
-        if self.client.get().is_none() {
-            let c = ImagineClient::from_config(&self.cfg).map_err(|e| anyhow!(e))?;
-            // Another task may have won the race — ignore AlreadyInit.
-            let _ = self.client.set(c);
-        }
-        self.client
-            .get()
-            .ok_or_else(|| anyhow!("ImagineClient failed to initialize"))
     }
 }
 
@@ -166,7 +155,11 @@ fn job_json(r: JobResult) -> Value {
 #[async_trait]
 impl Backend for LocalBackend {
     async fn models(&self) -> Result<Value> {
-        Ok(models_table_json())
+        let mut doc = models_table_json();
+        if let Some(obj) = doc.as_object_mut() {
+            obj.insert("providers".into(), json!(self.router.provider_statuses()));
+        }
+        Ok(doc)
     }
 
     async fn estimate(
@@ -195,8 +188,8 @@ impl Backend for LocalBackend {
         let model = parse_model(args["model"].as_str(), "image")?;
         let quality = parse_optional_image_quality(args["quality"].as_str())?;
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .image_generate(
                 ImageGenerateRequest {
                     prompt,
@@ -231,8 +224,8 @@ impl Backend for LocalBackend {
         let model = parse_model(args["model"].as_str(), "image")?;
         let quality = parse_optional_image_quality(args["quality"].as_str())?;
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .image_edit(
                 ImageEditRequest {
                     prompt,
@@ -289,8 +282,8 @@ impl Backend for LocalBackend {
         };
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .video_generate(
                 VideoGenerateRequest {
                     prompt: args["prompt"].as_str().map(str::to_string),
@@ -325,8 +318,8 @@ impl Backend for LocalBackend {
         let model = optional_model(args["model"].as_str())?;
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .video_edit(
                 VideoEditRequest {
                     prompt,
@@ -354,8 +347,8 @@ impl Backend for LocalBackend {
         let model = optional_model(args["model"].as_str())?;
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .video_extend(
                 VideoExtendRequest {
                     prompt,
@@ -375,8 +368,8 @@ impl Backend for LocalBackend {
 
     async fn job_status(&self, job_id: &str) -> Result<Value> {
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .video_status_once(&JobId(job_id.to_string()), &self.library, &jobs)
             .await
             .map_err(|e| anyhow!(e))?;
@@ -385,8 +378,8 @@ impl Backend for LocalBackend {
 
     async fn job_wait(&self, job_id: &str) -> Result<Value> {
         let jobs = self.jobs()?;
-        let client = self.client()?;
-        let r = client
+        let r = self
+            .router
             .video_wait(&JobId(job_id.to_string()), &self.library, &jobs)
             .await
             .map_err(|e| anyhow!(e))?;

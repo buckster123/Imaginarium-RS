@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use imaginarium_core::client::{
-    models_table_json, ImageEditRequest, ImageGenerateRequest, ImagineClient, ResponseFormat,
-    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
+    models_table_json, ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest,
+    VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate::{self, CostEstimate};
@@ -15,6 +15,7 @@ use imaginarium_core::library::{media_from_local_input, Library};
 use imaginarium_core::models::{
     self, parse_optional_image_quality, parse_reference_audios, ModelId,
 };
+use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::MediaRef;
 use imaginarium_core::{DEFAULT_BIND, PRODUCT, VERSION};
 use tracing_subscriber::EnvFilter;
@@ -537,8 +538,8 @@ async fn main() -> Result<()> {
                 println!("{PRODUCT} models\n");
                 for m in models::catalog() {
                     println!(
-                        "  {}  [{}]\n    {}\n    ≈ ${:.3} / {}\n",
-                        m.id, m.kind, m.notes, m.approx_usd_unit, m.unit
+                        "  {}  [{}/{}]\n    {}\n    ≈ ${:.3} / {}\n",
+                        m.id, m.provider, m.kind, m.notes, m.approx_usd_unit, m.unit
                     );
                 }
             }
@@ -565,7 +566,13 @@ async fn main() -> Result<()> {
                     Ok(k) => format!("set ({} chars)", k.len()),
                     Err(_) => "missing".into(),
                 };
-                println!("api_key:     {key_state}");
+                let google_key_state = match cfg.resolve_google_api_key() {
+                    Ok(k) => format!("set ({} chars)", k.len()),
+                    Err(_) => "missing".into(),
+                };
+                println!("xai_api_key:    {key_state}");
+                println!("google_api_key: {google_key_state}");
+                println!("google_base:    {}", cfg.google_base_url());
             }
         },
         Commands::Estimate { kind } => match kind {
@@ -588,7 +595,7 @@ async fn main() -> Result<()> {
         },
         Commands::Image(ref cmd) => {
             let cfg = load_cfg(&cli)?;
-            let client = ImagineClient::from_config(&cfg)?;
+            let client = ProviderRouter::from_config(cfg.clone());
             let library = Library::new(cfg.library_dir());
             let store = JobStore::open(&cfg.db_path())?;
             match cmd {
@@ -700,7 +707,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
@@ -749,7 +756,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
@@ -800,7 +807,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
@@ -849,7 +856,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, _) = parse_optional_model(model.as_deref())?;
@@ -876,7 +883,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, _) = parse_optional_model(model.as_deref())?;
@@ -932,20 +939,19 @@ async fn main() -> Result<()> {
                     let store = JobStore::open(&cfg.db_path())?;
                     let library = Library::new(cfg.library_dir());
                     let jid = imaginarium_core::types::JobId(job_id.clone());
-                    // If we have credentials, hit upstream once; else local only.
-                    let result = match ImagineClient::from_config(&cfg) {
-                        Ok(client) => client
-                            .video_status_once(&jid, &library, &store)
-                            .await
-                            .context("status failed")?,
-                        Err(_) => store
+                    // If we have credentials for the job's provider, poll upstream once; else local only.
+                    let router = ProviderRouter::from_config(cfg.clone());
+                    let result = match router.video_status_once(&jid, &library, &store).await {
+                        Ok(r) => r,
+                        Err(imaginarium_core::Error::MissingCredential(_)) => store
                             .get(&jid)?
                             .ok_or_else(|| anyhow::anyhow!("job not found: {job_id}"))?,
+                        Err(e) => return Err(e).context("status failed"),
                     };
                     print_job_result(&result, *json)?;
                 }
                 VideoCmd::Wait { job_id, json } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let result = client

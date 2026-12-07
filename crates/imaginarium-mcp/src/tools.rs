@@ -6,7 +6,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
     vec![
         tool(
             "imaginarium_models",
-            "List Grok Imagine models and capability matrix (T2I/I2V/R2V/edit/extend, resolutions).",
+            "List available media models across providers (xAI Grok Imagine + Google Gemini Nano Banana / Omni 1.2 Flash), capabilities, and live credential status.",
             json!({ "type": "object", "properties": {} }),
         ),
         tool(
@@ -16,25 +16,25 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "enum": ["image", "video"] },
-                    "model": { "type": "string", "description": "Model id or alias (image, quality, 2.0, video, 1.5, 1.5-lite)" },
+                    "model": { "type": "string", "description": "Model id or alias (xAI: image, quality, 2.0, video, 1.5, 1.5-lite · Google: nano-banana, nb-lite, nb-pro, omni)" },
                     "n": { "type": "integer", "description": "Image count" },
                     "duration": { "type": "integer", "description": "Video seconds" },
-                    "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"], "description": "Video only. Omitted → 720p (not the 480p floor)." }
+                    "resolution": { "type": "string", "enum": ["360p", "480p", "720p", "1080p", "4k"], "description": "Video only. Omitted → 720p." }
                 },
                 "required": ["kind"]
             }),
         ),
         tool(
             "imaginarium_image_generate",
-            "Text-to-image via Grok Imagine. Returns job_id, local paths, upstream URLs. Auto-downloads to library.",
+            "Text-to-image via xAI Grok Imagine or Google Gemini Nano Banana (gemini-nano-banana-2.1 / nb-lite / nb-pro). Returns job_id, local paths, upstream URLs. Auto-downloads to library.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string" },
-                    "model": { "type": "string", "description": "image | quality | 2.0 | full model id" },
+                    "model": { "type": "string", "description": "xAI: image | quality | 2.0 · Google: nano-banana | nb-lite | nb-pro | full model id" },
                     "n": { "type": "integer", "default": 1 },
                     "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, auto" },
-                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k"] },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k"] },
                     "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" }
                 },
                 "required": ["prompt"]
@@ -42,16 +42,16 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_image_edit",
-            "Edit 1–5 source images (up to 5 on Image 2.0, up to 3 on 1.x) with a text prompt. images: library:{job_id} refs (chain a previous generation — preferred, never expires), URLs, data: URLs, or file_ids. library:{job_id}#2 addresses the n-th image of a batch.",
+            "Edit 1–14 source images (up to 14 on Google Nano Banana 2.1/Pro, up to 5 on xAI Image 2.0, up to 3 on xAI 1.x) with a text prompt. images: library:{job_id} refs (chain a previous generation — preferred, never expires), URLs, data: URLs, or file_ids. library:{job_id}#2 addresses the n-th image of a batch.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string" },
-                    "images": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 5 },
-                    "model": { "type": "string" },
+                    "images": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 14 },
+                    "model": { "type": "string", "description": "xAI: image | 2.0 · Google: nano-banana | nb-lite | nb-pro" },
                     "n": { "type": "integer", "default": 1 },
                     "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, auto" },
-                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k"] },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k"] },
                     "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" }
                 },
                 "required": ["prompt", "images"]
@@ -59,13 +59,13 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_video_generate",
-            "Generate video via grok-imagine-video-1.5 by default (or 1.5-lite for budget T2V/I2V at $0.02–0.03/s, or legacy video). Video 1.5 supports T2V, I2V (image=), pinned closing frame (last_frame=), up to 4 mid-video keyframes ([{image, timestamp_s}]), up to 14 reference_images, and up to 3 preset voice_ids (reference_audios), and all may be combined in one request! prompt is optional whenever any frame is pinned (image, last_frame, or keyframes). Tag refs in the prompt as <IMAGE_0>… (image takes <IMAGE_0> when combined) and <AUDIO_0>…. 1080p is solo T2V/I2V only; references, voices, last_frame, or keyframes cap at 720p. Supports cinema aspect ratios 21:9 and 5:2. For chaining pass library:{job_id}. Defaults wait until done; set no_wait=true then job_status/job_wait.",
+            "Generate video via xAI grok-imagine-video-1.5 (default), 1.5-lite (budget T2V/I2V $0.02–0.03/s), legacy video, OR Google gemini-omni-1.2-flash (alias 'omni': 3–15s, 360p/720p/1080p/4k, up to 6 reference_images, image + last_frame interpolation 3–10s). Video 1.5 supports T2V, I2V (image=), last_frame=, up to 4 mid-video keyframes ([{image, timestamp_s}]), up to 14 reference_images, and up to 3 preset voice_ids (reference_audios), all combinable in one request! prompt is optional whenever any frame is pinned. On xAI, 1080p is solo T2V/I2V only; refs/voices/pinned frames cap at 720p. Supports cinema aspect ratios 21:9 and 5:2. For chaining pass library:{job_id}. Defaults wait until done; set no_wait=true then job_status/job_wait.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string", "description": "Optional when image, last_frame, or keyframes is set; required for pure T2V/R2V." },
                     "image": { "type": "string", "description": "First frame pin / I2V start frame: library:{job_id}, URL, data: URL, or file_id" },
-                    "last_frame": { "type": "string", "description": "Closing frame pin (Video 1.5 only): library:{job_id}, URL, data: URL, or file_id. Same image as image makes a loop." },
+                    "last_frame": { "type": "string", "description": "Closing frame pin (Video 1.5 & Google Omni): library:{job_id}, URL, data: URL, or file_id. Same image as image makes a loop." },
                     "keyframes": {
                         "type": "array",
                         "maxItems": 4,
@@ -79,13 +79,13 @@ pub fn all_tool_schemas() -> Vec<Value> {
                             "required": ["image", "timestamp_s"]
                         }
                     },
-                    "reference_images": { "type": "array", "items": { "type": "string" }, "maxItems": 14, "description": "Up to 14 on Video 1.5 (7 on legacy video). Combinable with image/last_frame/keyframes on Video 1.5." },
+                    "reference_images": { "type": "array", "items": { "type": "string" }, "maxItems": 14, "description": "Up to 14 on Video 1.5, 6 on Google Omni, 7 on legacy video. Combinable with image/last_frame on Video 1.5 & Omni." },
                     "reference_audios": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "Video 1.5 preset voice_ids (eve, ara, leo, rex, …). Tag <AUDIO_0>…" },
                     "voice_id": { "type": "string", "description": "Shorthand for a single reference_audios entry" },
-                    "model": { "type": "string", "description": "1.5 (default) | 1.5-lite (budget T2V/I2V) | video (legacy)" },
+                    "model": { "type": "string", "description": "xAI: 1.5 (default) | 1.5-lite | video · Google: omni (gemini-omni-1.2-flash)" },
                     "duration": { "type": "integer", "minimum": 1, "maximum": 15 },
                     "aspect_ratio": { "type": "string", "description": "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2" },
-                    "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] },
+                    "resolution": { "type": "string", "enum": ["360p", "480p", "720p", "1080p", "4k"] },
                     "no_wait": { "type": "boolean", "default": false }
                 }
             }),

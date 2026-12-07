@@ -18,6 +18,12 @@ pub const VIDEO15_LITE_USD_1080P: f64 = 0.14;
 pub const VIDEO_USD_480P: f64 = 0.05;
 pub const VIDEO_USD_720P: f64 = 0.07;
 
+/// Approximate Google Gemini Omni 1.2 Flash rates by resolution.
+pub const OMNI_USD_360P: f64 = 0.05;
+pub const OMNI_USD_720P: f64 = 0.10;
+pub const OMNI_USD_1080P: f64 = 0.16;
+pub const OMNI_USD_4K: f64 = 0.25;
+
 /// Studio / config default when the caller omitted resolution.
 pub const DEFAULT_VIDEO_RES: &str = "720p";
 
@@ -71,9 +77,11 @@ fn normalize_video_res(resolution: Option<&str>) -> (&'static str, bool) {
     match resolution.map(str::trim).filter(|s| !s.is_empty()) {
         None => (DEFAULT_VIDEO_RES, true),
         Some(s) => match s.to_ascii_lowercase().as_str() {
+            "360p" | "360" => ("360p", false),
             "480p" | "480" => ("480p", false),
             "720p" | "720" => ("720p", false),
             "1080p" | "1080" => ("1080p", false),
+            "4k" => ("4k", false),
             _ => (DEFAULT_VIDEO_RES, true),
         },
     }
@@ -90,6 +98,12 @@ pub fn video_usd_per_sec(model: ModelId, resolution: &str) -> f64 {
             "1080p" => VIDEO15_LITE_USD_1080P,
             "720p" => VIDEO15_LITE_USD_720P,
             _ => VIDEO15_LITE_USD_480P,
+        },
+        ModelId::GeminiOmni12Flash => match resolution {
+            "360p" => OMNI_USD_360P,
+            "1080p" => OMNI_USD_1080P,
+            "4k" => OMNI_USD_4K,
+            _ => OMNI_USD_720P,
         },
         ModelId::Video => match resolution {
             "720p" | "1080p" => VIDEO_USD_720P,

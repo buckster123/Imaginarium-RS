@@ -8,12 +8,16 @@ use crate::error::{Error, Result};
 use crate::paths::{self, ensure_layout};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
+pub const DEFAULT_GOOGLE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
+pub const DEFAULT_GOOGLE_API_REVISION: &str = "2026-05-20";
 pub const DEFAULT_BIND: &str = crate::DEFAULT_BIND;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
     pub upstream: UpstreamConfig,
+    #[serde(default)]
+    pub google: GoogleConfig,
     #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
@@ -46,6 +50,32 @@ pub struct UpstreamConfig {
     /// server | client | either — who may supply the xAI key.
     #[serde(default = "default_key_source")]
     pub key_source: String,
+}
+
+/// Optional Google Gemini Interactions API provider config (Nano Banana / Omni 1.2 Flash).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleConfig {
+    /// Env var name to read for API key (default GEMINI_API_KEY; falls back to GOOGLE_API_KEY).
+    #[serde(default = "default_google_api_key_env")]
+    pub api_key_env: String,
+    /// Optional plaintext key in config (discouraged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default = "default_google_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_google_api_revision")]
+    pub api_revision: String,
+}
+
+impl Default for GoogleConfig {
+    fn default() -> Self {
+        Self {
+            api_key_env: default_google_api_key_env(),
+            api_key: None,
+            base_url: default_google_base_url(),
+            api_revision: default_google_api_revision(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -208,6 +238,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             upstream: UpstreamConfig::default(),
+            google: GoogleConfig::default(),
             storage: StorageConfig::default(),
             library: LibraryConfig::default(),
             poll: PollConfig::default(),
@@ -222,6 +253,15 @@ impl Default for Config {
 
 fn default_api_key_env() -> String {
     "XAI_API_KEY".into()
+}
+fn default_google_api_key_env() -> String {
+    "GEMINI_API_KEY".into()
+}
+fn default_google_base_url() -> String {
+    DEFAULT_GOOGLE_BASE_URL.into()
+}
+fn default_google_api_revision() -> String {
+    DEFAULT_GOOGLE_API_REVISION.into()
 }
 fn default_base_url() -> String {
     DEFAULT_BASE_URL.into()
@@ -321,6 +361,7 @@ impl Config {
     pub fn serializable(&self) -> ConfigFile {
         ConfigFile {
             upstream: self.upstream.clone(),
+            google: self.google.clone(),
             storage: self.storage.clone(),
             library: self.library.clone(),
             poll: self.poll.clone(),
@@ -363,6 +404,39 @@ impl Config {
         self.upstream.base_url.trim_end_matches('/')
     }
 
+    /// Resolve Google Gemini API key: config plaintext → `google.api_key_env` → `GOOGLE_API_KEY`.
+    pub fn resolve_google_api_key(&self) -> Result<String> {
+        if let Some(k) = self
+            .google
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(k);
+        }
+        let env_name = &self.google.api_key_env;
+        if let Ok(v) = std::env::var(env_name) {
+            if !v.trim().is_empty() {
+                return Ok(v.trim().to_string());
+            }
+        }
+        if env_name != "GOOGLE_API_KEY" {
+            if let Ok(v) = std::env::var("GOOGLE_API_KEY") {
+                if !v.trim().is_empty() {
+                    return Ok(v.trim().to_string());
+                }
+            }
+        }
+        Err(Error::MissingCredential(format!(
+            "set {env_name} (or GOOGLE_API_KEY, or google.api_key in config)"
+        )))
+    }
+
+    pub fn google_base_url(&self) -> &str {
+        self.google.base_url.trim_end_matches('/')
+    }
+
     pub fn library_dir(&self) -> PathBuf {
         self.library
             .dir
@@ -392,6 +466,8 @@ impl Config {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ConfigFile {
     pub upstream: UpstreamConfig,
+    #[serde(default)]
+    pub google: GoogleConfig,
     pub storage: StorageConfig,
     pub library: LibraryConfig,
     pub poll: PollConfig,
