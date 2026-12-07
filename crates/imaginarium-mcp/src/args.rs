@@ -57,7 +57,7 @@ mod tests {
     fn missing_uses_default_present_wrong_type_errors() {
         let empty = json!({});
         assert_eq!(u32_or(&empty, "n", 1).unwrap(), 1);
-        assert_eq!(bool_or(&empty, "no_wait", false).unwrap(), false);
+        assert!(!bool_or(&empty, "no_wait", false).unwrap());
 
         let num = json!({"n": 4, "no_wait": true, "duration": 8});
         assert_eq!(u32_or(&num, "n", 1).unwrap(), 4);

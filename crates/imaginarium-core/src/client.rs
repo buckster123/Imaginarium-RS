@@ -18,7 +18,7 @@ use crate::estimate;
 use crate::jobs::{self, JobStore};
 use crate::library::{self, Library};
 use crate::models::{
-    self, validate_image, validate_video_generate, ImageQuality, ModelId, VideoMode,
+    self, validate_image, validate_video, ImageQuality, ModelId, VideoMode, VideoValidation,
 };
 use crate::rate_limit::RateLimiter;
 use crate::types::*;
@@ -79,6 +79,13 @@ pub struct ImageEditRequest {
     pub response_format: ResponseFormat,
 }
 
+/// Interior keyframe anchor for `grok-imagine-video-1.5` (`keyframes[]`).
+#[derive(Debug, Clone)]
+pub struct VideoKeyframe {
+    pub image: MediaRef,
+    pub timestamp_s: f64,
+}
+
 #[derive(Debug, Clone)]
 pub struct VideoGenerateRequest {
     pub prompt: Option<String>,
@@ -87,8 +94,12 @@ pub struct VideoGenerateRequest {
     /// When true, `model` was user-forced (no auto-swap).
     pub explicit_model: bool,
     pub image: Option<MediaRef>,
+    /// Closing frame pin for Video 1.5 (`last_frame`).
+    pub last_frame: Option<MediaRef>,
+    /// Mid-video keyframe anchors for Video 1.5 (`keyframes`, max 4).
+    pub keyframes: Vec<VideoKeyframe>,
     pub reference_images: Vec<MediaRef>,
-    /// Preset `voice_id`s for Video 1.5 R2V (`reference_audios`). Max 3.
+    /// Preset `voice_id`s for Video 1.5 (`reference_audios`). Max 3.
     pub reference_audios: Vec<String>,
     pub duration: Option<u32>,
     pub aspect_ratio: Option<String>,
@@ -229,6 +240,32 @@ impl ImagineClient {
                     "url": format!("data:{mime};base64,{b64}"),
                     "type": "image_url"
                 }))
+            }
+        }
+    }
+
+    pub(crate) async fn media_ref_to_video_image_field(&self, media: &MediaRef) -> Result<Value> {
+        match media {
+            MediaRef::Url { url } => Ok(json!({ "url": url })),
+            MediaRef::FileId { file_id } => Ok(json!({ "file_id": file_id })),
+            MediaRef::Path { path } => {
+                let p = Path::new(path);
+                let raw = std::fs::read(p).map_err(|e| {
+                    Error::other(format!("failed to read image {}: {e}", p.display()))
+                })?;
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("png")
+                    .to_ascii_lowercase();
+                let mime = match ext.as_str() {
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "webp" => "image/webp",
+                    "gif" => "image/gif",
+                    _ => "image/png",
+                };
+                let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+                Ok(json!({ "url": format!("data:{mime};base64,{b64}") }))
             }
         }
     }
@@ -439,93 +476,13 @@ impl ImagineClient {
 
     // ── Video ──────────────────────────────────────────────────────────
 
-    pub async fn video_generate(
+    pub(crate) async fn build_video_generate_payload(
         &self,
-        req: VideoGenerateRequest,
-        library: &Library,
-        store: Option<&JobStore>,
-        wait: bool,
-    ) -> Result<JobResult> {
-        if req.image.is_some()
-            && (!req.reference_images.is_empty() || !req.reference_audios.is_empty())
-        {
-            return Err(Error::invalid_mode(
-                "cannot combine image (I2V) with reference_images / reference_audios (R2V)",
-            ));
-        }
-
-        let mode = if req.image.is_some() {
-            VideoMode::ImageToVideo
-        } else if !req.reference_images.is_empty() || !req.reference_audios.is_empty() {
-            VideoMode::ReferenceToVideo
-        } else {
-            VideoMode::TextToVideo
-        };
-
-        let model = if req.explicit_model {
-            req.model
-                .unwrap_or_else(|| models::default_video_model_for(mode))
-        } else {
-            req.model
-                .filter(|m| {
-                    // Allow explicit-looking catalog pick only when valid; else auto.
-                    validate_video_generate(
-                        *m,
-                        mode,
-                        req.resolution.as_deref(),
-                        req.duration,
-                        req.reference_images.len(),
-                        req.reference_audios.len(),
-                    )
-                    .is_ok()
-                })
-                .unwrap_or_else(|| models::default_video_model_for(mode))
-        };
-
-        if mode == VideoMode::TextToVideo
-            && req
-                .prompt
-                .as_ref()
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(true)
-        {
-            return Err(Error::invalid_mode(
-                "text-to-video requires a non-empty prompt",
-            ));
-        }
-        if mode == VideoMode::ReferenceToVideo
-            && req
-                .prompt
-                .as_ref()
-                .map(|s| s.trim().is_empty())
-                .unwrap_or(true)
-        {
-            return Err(Error::invalid_mode(
-                "reference-to-video requires a non-empty prompt",
-            ));
-        }
-
-        validate_video_generate(
-            model,
-            mode,
-            req.resolution.as_deref(),
-            req.duration,
-            req.reference_images.len(),
-            req.reference_audios.len(),
-        )?;
-
-        let duration = req.duration.unwrap_or(8).clamp(1, 15);
-        let cost = estimate::estimate_video(model, duration, req.resolution.as_deref());
-        self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
-        let prompt = req.prompt.clone().unwrap_or_default();
-        let mut job =
-            jobs::pending_job(JobMode::VideoGenerate, model.as_str(), Some(prompt.clone()));
-        job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
-
+        req: &VideoGenerateRequest,
+        model: ModelId,
+        duration: u32,
+        prompt: &str,
+    ) -> Result<Value> {
         let mut payload = json!({
             "model": model.as_str(),
             "duration": duration,
@@ -549,17 +506,37 @@ impl ImagineClient {
                 .insert("resolution".into(), json!(res));
         }
         if let Some(img) = &req.image {
-            let field = self.media_ref_to_image_field(img).await?;
-            // generations accepts image.url / image.file_id (type optional)
+            let field = self.media_ref_to_video_image_field(img).await?;
             payload
                 .as_object_mut()
                 .unwrap()
                 .insert("image".into(), field);
         }
+        if let Some(lf) = &req.last_frame {
+            let field = self.media_ref_to_video_image_field(lf).await?;
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("last_frame".into(), field);
+        }
+        if !req.keyframes.is_empty() {
+            let mut kfs = Vec::with_capacity(req.keyframes.len());
+            for kf in &req.keyframes {
+                let img_field = self.media_ref_to_video_image_field(&kf.image).await?;
+                kfs.push(json!({
+                    "image": img_field,
+                    "timestamp_s": kf.timestamp_s,
+                }));
+            }
+            payload
+                .as_object_mut()
+                .unwrap()
+                .insert("keyframes".into(), Value::Array(kfs));
+        }
         if !req.reference_images.is_empty() {
             let mut refs = Vec::new();
             for r in &req.reference_images {
-                refs.push(self.media_ref_to_image_field(r).await?);
+                refs.push(self.media_ref_to_video_image_field(r).await?);
             }
             payload
                 .as_object_mut()
@@ -583,6 +560,81 @@ impl ImagineClient {
                 .unwrap()
                 .insert("storage_options".into(), storage);
         }
+        Ok(payload)
+    }
+
+    pub async fn video_generate(
+        &self,
+        req: VideoGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        let mode = if !req.reference_images.is_empty() || !req.reference_audios.is_empty() {
+            VideoMode::ReferenceToVideo
+        } else if req.image.is_some() {
+            VideoMode::ImageToVideo
+        } else {
+            VideoMode::TextToVideo
+        };
+
+        let keyframe_timestamps: Vec<f64> = req.keyframes.iter().map(|k| k.timestamp_s).collect();
+        let make_validation = |m: ModelId| VideoValidation {
+            model: m,
+            has_image: req.image.is_some(),
+            has_last_frame: req.last_frame.is_some(),
+            keyframe_timestamps: &keyframe_timestamps,
+            reference_count: req.reference_images.len(),
+            audio_count: req.reference_audios.len(),
+            aspect_ratio: req.aspect_ratio.as_deref(),
+            resolution: req.resolution.as_deref(),
+            duration: req.duration,
+        };
+
+        let model = if req.explicit_model {
+            req.model
+                .unwrap_or_else(|| models::default_video_model_for(mode))
+        } else {
+            req.model
+                .filter(|m| validate_video(&make_validation(*m)).is_ok())
+                .unwrap_or_else(|| models::default_video_model_for(mode))
+        };
+
+        let has_any_pin =
+            req.image.is_some() || req.last_frame.is_some() || !req.keyframes.is_empty();
+        if !has_any_pin
+            && req
+                .prompt
+                .as_ref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+        {
+            return Err(Error::invalid_mode(
+                if mode == VideoMode::ReferenceToVideo {
+                    "reference-to-video requires a non-empty prompt unless a frame is pinned"
+                } else {
+                    "text-to-video requires a non-empty prompt"
+                },
+            ));
+        }
+
+        validate_video(&make_validation(model))?;
+
+        let duration = req.duration.unwrap_or(8).clamp(1, 15);
+        let cost = estimate::estimate_video(model, duration, req.resolution.as_deref());
+        self.check_rate()?;
+        self.check_spend(store, cost.estimated_usd)?;
+        let prompt = req.prompt.clone().unwrap_or_default();
+        let mut job =
+            jobs::pending_job(JobMode::VideoGenerate, model.as_str(), Some(prompt.clone()));
+        job.status = JobStatus::Running;
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+
+        let payload = self
+            .build_video_generate_payload(&req, model, duration, &prompt)
+            .await?;
 
         let request_id = self
             .submit_video("generations", payload)
@@ -1332,6 +1384,7 @@ pub fn models_table_json() -> Value {
         "image_quality_levels": models::IMAGE_QUALITY_LEVELS,
         "video_resolutions": models::VIDEO_RESOLUTIONS,
         "preset_voice_ids": models::PRESET_VOICE_IDS,
+        "max_video_keyframes": models::MAX_VIDEO_KEYFRAMES,
     })
 }
 
@@ -1420,5 +1473,71 @@ mod tests {
         let dest = dir.path().join("00.png");
         assert!(write_b64_image(&dest, "%%%not-b64%%%").is_err());
         assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn video_generate_payload_includes_pinned_frames_and_refs() {
+        let client = dummy_client(true);
+        let req = VideoGenerateRequest {
+            prompt: Some("Camera glides from <IMAGE_0> past <IMAGE_1>".into()),
+            model: Some(ModelId::Video15),
+            explicit_model: true,
+            image: Some(MediaRef::Url {
+                url: "https://example.test/start.png".into(),
+            }),
+            last_frame: Some(MediaRef::FileId {
+                file_id: "file_end123".into(),
+            }),
+            keyframes: vec![
+                VideoKeyframe {
+                    image: MediaRef::Url {
+                        url: "https://example.test/mid1.png".into(),
+                    },
+                    timestamp_s: 2.0,
+                },
+                VideoKeyframe {
+                    image: MediaRef::Url {
+                        url: "https://example.test/mid2.png".into(),
+                    },
+                    timestamp_s: 5.5,
+                },
+            ],
+            reference_images: vec![MediaRef::Url {
+                url: "https://example.test/cast.png".into(),
+            }],
+            reference_audios: vec!["eve".into()],
+            duration: Some(8),
+            aspect_ratio: Some("21:9".into()),
+            resolution: Some("720p".into()),
+        };
+
+        let payload = client
+            .build_video_generate_payload(
+                &req,
+                ModelId::Video15,
+                8,
+                req.prompt.as_deref().unwrap_or(""),
+            )
+            .await
+            .unwrap();
+        assert_eq!(payload["model"], "grok-imagine-video-1.5");
+        assert_eq!(payload["aspect_ratio"], "21:9");
+        assert_eq!(
+            payload["image"],
+            json!({"url": "https://example.test/start.png"})
+        );
+        assert_eq!(payload["last_frame"], json!({"file_id": "file_end123"}));
+        assert_eq!(
+            payload["keyframes"],
+            json!([
+                {"image": {"url": "https://example.test/mid1.png"}, "timestamp_s": 2.0},
+                {"image": {"url": "https://example.test/mid2.png"}, "timestamp_s": 5.5}
+            ])
+        );
+        assert_eq!(
+            payload["reference_images"],
+            json!([{"url": "https://example.test/cast.png"}])
+        );
+        assert_eq!(payload["reference_audios"], json!([{"voice_id": "eve"}]));
     }
 }

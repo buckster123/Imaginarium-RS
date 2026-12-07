@@ -16,7 +16,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "enum": ["image", "video"] },
-                    "model": { "type": "string", "description": "Model id or alias (image, quality, 2.0, video, 1.5)" },
+                    "model": { "type": "string", "description": "Model id or alias (image, quality, 2.0, video, 1.5, 1.5-lite)" },
                     "n": { "type": "integer", "description": "Image count" },
                     "duration": { "type": "integer", "description": "Video seconds" },
                     "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"], "description": "Video only. Omitted → 720p (not the 480p floor)." }
@@ -33,8 +33,8 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "prompt": { "type": "string" },
                     "model": { "type": "string", "description": "image | quality | 2.0 | full model id" },
                     "n": { "type": "integer", "default": 1 },
-                    "aspect_ratio": { "type": "string" },
-                    "resolution": { "type": "string", "enum": ["1k", "2k"] },
+                    "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, auto" },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k"] },
                     "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" }
                 },
                 "required": ["prompt"]
@@ -42,16 +42,16 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_image_edit",
-            "Edit 1–3 source images with a text prompt. images: library:{job_id} refs (chain a previous generation — preferred, never expires), URLs, data: URLs, or file_ids. library:{job_id}#2 addresses the n-th image of a batch.",
+            "Edit 1–5 source images (up to 5 on Image 2.0, up to 3 on 1.x) with a text prompt. images: library:{job_id} refs (chain a previous generation — preferred, never expires), URLs, data: URLs, or file_ids. library:{job_id}#2 addresses the n-th image of a batch.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string" },
-                    "images": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 3 },
+                    "images": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 5 },
                     "model": { "type": "string" },
                     "n": { "type": "integer", "default": 1 },
-                    "aspect_ratio": { "type": "string" },
-                    "resolution": { "type": "string" },
+                    "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, auto" },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k"] },
                     "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" }
                 },
                 "required": ["prompt", "images"]
@@ -59,18 +59,32 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_video_generate",
-            "Generate video via grok-imagine-video-1.5 by default. Modes: text-to-video (prompt only), image-to-video (image=), reference-to-video (reference_images and/or reference_audios). Audio-only R2V is valid (prompt + voices, no images). Tag refs in the prompt as <IMAGE_0>… and <AUDIO_0>…. Do not combine image + reference_*. 1080p is T2V/I2V only; R2V + voices cap at 720p. For I2V from a previous generation pass image=library:{job_id}. Defaults wait until done; set no_wait=true then job_status/job_wait.",
+            "Generate video via grok-imagine-video-1.5 by default (or 1.5-lite for budget T2V/I2V at $0.02–0.03/s, or legacy video). Video 1.5 supports T2V, I2V (image=), pinned closing frame (last_frame=), up to 4 mid-video keyframes ([{image, timestamp_s}]), up to 14 reference_images, and up to 3 preset voice_ids (reference_audios), and all may be combined in one request! prompt is optional whenever any frame is pinned (image, last_frame, or keyframes). Tag refs in the prompt as <IMAGE_0>… (image takes <IMAGE_0> when combined) and <AUDIO_0>…. 1080p is solo T2V/I2V only; references, voices, last_frame, or keyframes cap at 720p. Supports cinema aspect ratios 21:9 and 5:2. For chaining pass library:{job_id}. Defaults wait until done; set no_wait=true then job_status/job_wait.",
             json!({
                 "type": "object",
                 "properties": {
-                    "prompt": { "type": "string" },
-                    "image": { "type": "string", "description": "Start frame for I2V: library:{job_id}, URL, data: URL, or file_id" },
-                    "reference_images": { "type": "array", "items": { "type": "string" } },
+                    "prompt": { "type": "string", "description": "Optional when image, last_frame, or keyframes is set; required for pure T2V/R2V." },
+                    "image": { "type": "string", "description": "First frame pin / I2V start frame: library:{job_id}, URL, data: URL, or file_id" },
+                    "last_frame": { "type": "string", "description": "Closing frame pin (Video 1.5 only): library:{job_id}, URL, data: URL, or file_id. Same image as image makes a loop." },
+                    "keyframes": {
+                        "type": "array",
+                        "maxItems": 4,
+                        "description": "Mid-video keyframe anchors (Video 1.5 only, max 4, 0 < timestamp_s < duration, >= 1/3s apart).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "image": { "type": "string", "description": "library:{job_id}, URL, data: URL, or file_id" },
+                                "timestamp_s": { "type": "number", "description": "Anchor time in seconds strictly inside (0, duration)" }
+                            },
+                            "required": ["image", "timestamp_s"]
+                        }
+                    },
+                    "reference_images": { "type": "array", "items": { "type": "string" }, "maxItems": 14, "description": "Up to 14 on Video 1.5 (7 on legacy video). Combinable with image/last_frame/keyframes on Video 1.5." },
                     "reference_audios": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "Video 1.5 preset voice_ids (eve, ara, leo, rex, …). Tag <AUDIO_0>…" },
                     "voice_id": { "type": "string", "description": "Shorthand for a single reference_audios entry" },
-                    "model": { "type": "string" },
+                    "model": { "type": "string", "description": "1.5 (default) | 1.5-lite (budget T2V/I2V) | video (legacy)" },
                     "duration": { "type": "integer", "minimum": 1, "maximum": 15 },
-                    "aspect_ratio": { "type": "string" },
+                    "aspect_ratio": { "type": "string", "description": "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2" },
                     "resolution": { "type": "string", "enum": ["480p", "720p", "1080p"] },
                     "no_wait": { "type": "boolean", "default": false }
                 }

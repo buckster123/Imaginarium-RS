@@ -13,12 +13,13 @@ pub mod rate_limit;
 pub mod tokens;
 pub mod types;
 
+pub use client::VideoKeyframe;
 pub use config::Config;
 pub use error::{Error, Result};
 pub use models::{
     catalog, default_video_model_for, parse_optional_image_quality, parse_reference_audios,
-    validate_image, validate_image_quality, validate_video_generate, ImageQuality, ModelId,
-    ModelInfo, VideoMode,
+    validate_image, validate_image_quality, validate_video, validate_video_generate, ImageQuality,
+    ModelId, ModelInfo, VideoMode, VideoValidation, MAX_VIDEO_KEYFRAMES,
 };
 pub use rate_limit::{is_paid_upstream, RateLimiter};
 pub use tokens::{

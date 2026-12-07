@@ -6,7 +6,7 @@ use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use imaginarium_core::client::{
     models_table_json, ImageEditRequest, ImageGenerateRequest, ImagineClient, ResponseFormat,
-    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest,
+    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate;
@@ -83,6 +83,32 @@ fn parse_model(s: Option<&str>, default: &str) -> Result<ModelId> {
 
 fn optional_model(s: Option<&str>) -> Result<Option<ModelId>> {
     parse_model_selector(s).map_err(|e| anyhow!(e))
+}
+
+fn parse_mcp_keyframes(args: &Value, lib_root: &std::path::Path) -> Result<Vec<VideoKeyframe>> {
+    let Some(raw) = args.get("keyframes") else {
+        return Ok(Vec::new());
+    };
+    if raw.is_null() {
+        return Ok(Vec::new());
+    }
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| anyhow!("keyframes must be an array of {{image, timestamp_s}}"))?;
+    let mut out = Vec::with_capacity(arr.len());
+    for (idx, item) in arr.iter().enumerate() {
+        let img_str = item
+            .get("image")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("keyframes[{idx}].image must be a string"))?;
+        let timestamp_s = item
+            .get("timestamp_s")
+            .and_then(Value::as_f64)
+            .ok_or_else(|| anyhow!("keyframes[{idx}].timestamp_s must be a number"))?;
+        let image = media_from_node_input(img_str, lib_root).map_err(|e| anyhow!(e))?;
+        out.push(VideoKeyframe { image, timestamp_s });
+    }
+    Ok(out)
 }
 
 fn job_json(r: JobResult) -> Value {
@@ -195,6 +221,12 @@ impl Backend for LocalBackend {
             .map(|s| media_from_node_input(s, &self.library.root))
             .transpose()
             .map_err(|e| anyhow!(e))?;
+        let last_frame = args["last_frame"]
+            .as_str()
+            .map(|s| media_from_node_input(s, &self.library.root))
+            .transpose()
+            .map_err(|e| anyhow!(e))?;
+        let keyframes = parse_mcp_keyframes(args, &self.library.root)?;
         let reference_audios = match args["reference_audios"].as_array() {
             Some(a) => parse_reference_audios(a.iter().filter_map(|v| v.as_str()))
                 .map_err(|e| anyhow!(e))?,
@@ -217,6 +249,8 @@ impl Backend for LocalBackend {
                     model,
                     explicit_model: explicit,
                     image,
+                    last_frame,
+                    keyframes,
                     reference_images: refs,
                     reference_audios,
                     duration: crate::args::optional_u32(args, "duration")?,
@@ -516,6 +550,37 @@ mod tests {
         assert!(optional_model(None).unwrap().is_none());
         assert_eq!(parse_model(Some("auto"), "video").unwrap(), ModelId::Video);
         assert_eq!(optional_model(Some("1.5")).unwrap(), Some(ModelId::Video15));
+        assert_eq!(
+            optional_model(Some("1.5-lite")).unwrap(),
+            Some(ModelId::Video15Lite)
+        );
         assert!(optional_model(Some("nope")).is_err());
+    }
+
+    #[test]
+    fn mcp_keyframes_parse_and_reject_bad_shapes() {
+        let dir = std::env::temp_dir();
+        let ok = json!({
+            "keyframes": [
+                { "image": "https://example.test/a.png", "timestamp_s": 2.0 },
+                { "image": "file_abc", "timestamp_s": 5.5 }
+            ]
+        });
+        let kfs = parse_mcp_keyframes(&ok, &dir).unwrap();
+        assert_eq!(kfs.len(), 2);
+        assert!((kfs[0].timestamp_s - 2.0).abs() < 1e-9);
+        assert!((kfs[1].timestamp_s - 5.5).abs() < 1e-9);
+
+        assert!(parse_mcp_keyframes(&json!({}), &dir).unwrap().is_empty());
+        assert!(parse_mcp_keyframes(&json!({"keyframes": "bad"}), &dir).is_err());
+        assert!(
+            parse_mcp_keyframes(&json!({"keyframes": [{"image": "https://x/y.png"}]}), &dir)
+                .is_err()
+        );
+        assert!(parse_mcp_keyframes(
+            &json!({"keyframes": [{"image": "/etc/passwd", "timestamp_s": 2.0}]}),
+            &dir
+        )
+        .is_err());
     }
 }

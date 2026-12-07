@@ -120,6 +120,14 @@ fn required_scope(path: &str, method: &str) -> TokenScope {
     TokenScope::Write
 }
 
+pub async fn health() -> impl IntoResponse {
+    axum::Json(serde_json::json!({
+        "ok": true,
+        "product": PRODUCT,
+        "version": VERSION,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,12 +146,4 @@ mod tests {
         );
         assert_eq!(required_scope("/v1/tokens", "POST"), TokenScope::Admin);
     }
-}
-
-pub async fn health() -> impl IntoResponse {
-    axum::Json(serde_json::json!({
-        "ok": true,
-        "product": PRODUCT,
-        "version": VERSION,
-    }))
 }

@@ -4,10 +4,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{self, ModelId};
 
-/// Official Video 1.5 output rates (xAI model card, 2026-08).
+/// Official Video 1.5 output rates (xAI model card, 2026-12).
 pub const VIDEO15_USD_480P: f64 = 0.08;
 pub const VIDEO15_USD_720P: f64 = 0.14;
 pub const VIDEO15_USD_1080P: f64 = 0.25;
+
+/// Official Video 1.5 Lite output rates (xAI model card, 2026-12; 1080p upscaled from 720p).
+pub const VIDEO15_LITE_USD_480P: f64 = 0.02;
+pub const VIDEO15_LITE_USD_720P: f64 = 0.03;
+pub const VIDEO15_LITE_USD_1080P: f64 = 0.14;
 
 /// Legacy `grok-imagine-video` (flat-ish; 720p is the top end).
 pub const VIDEO_USD_480P: f64 = 0.05;
@@ -81,6 +86,11 @@ pub fn video_usd_per_sec(model: ModelId, resolution: &str) -> f64 {
             "720p" => VIDEO15_USD_720P,
             _ => VIDEO15_USD_480P,
         },
+        ModelId::Video15Lite => match resolution {
+            "1080p" => VIDEO15_LITE_USD_1080P,
+            "720p" => VIDEO15_LITE_USD_720P,
+            _ => VIDEO15_LITE_USD_480P,
+        },
         ModelId::Video => match resolution {
             "720p" | "1080p" => VIDEO_USD_720P,
             _ => VIDEO_USD_480P,
@@ -119,5 +129,17 @@ mod tests {
         let hi = estimate_video(ModelId::Video, 6, Some("720p"));
         assert!((lo.estimated_usd - 6.0 * VIDEO_USD_480P).abs() < 1e-9);
         assert!((hi.estimated_usd - 6.0 * VIDEO_USD_720P).abs() < 1e-9);
+    }
+
+    #[test]
+    fn video15_lite_rates_match_catalog() {
+        let lo = estimate_video(ModelId::Video15Lite, 10, Some("480p"));
+        let mid = estimate_video(ModelId::Video15Lite, 10, Some("720p"));
+        let hi = estimate_video(ModelId::Video15Lite, 10, Some("1080p"));
+        let omitted = estimate_video(ModelId::Video15Lite, 10, None);
+        assert!((lo.estimated_usd - 0.20).abs() < 1e-9);
+        assert!((mid.estimated_usd - 0.30).abs() < 1e-9);
+        assert!((hi.estimated_usd - 1.40).abs() < 1e-9);
+        assert!((omitted.estimated_usd - mid.estimated_usd).abs() < 1e-9);
     }
 }

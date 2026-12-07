@@ -36,31 +36,7 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
     };
 
     let mut transport = StdioTransport::new();
-
-    let init_req = match transport.read().await? {
-        Frame::Value(v) => v,
-        Frame::Eof => {
-            info!("stdin closed before initialize");
-            return Ok(());
-        }
-        Frame::ParseError(e) => {
-            tracing::error!("malformed initialize: {e}");
-            transport.write(&dispatch::parse_error()).await?;
-            return Ok(());
-        }
-        Frame::Oversized { bytes } => {
-            tracing::error!("oversized initialize ({bytes} bytes)");
-            transport.write(&dispatch::parse_error()).await?;
-            return Ok(());
-        }
-    };
-
-    let init_resp = if init_req["method"].as_str() == Some("initialize") {
-        dispatch::handle_initialize(&init_req)
-    } else {
-        dispatch::method_not_found(&init_req)
-    };
-    transport.write(&init_resp).await?;
+    let mut initialized = false;
 
     loop {
         let msg = match transport.read().await {
@@ -68,7 +44,12 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
                 tracing::error!("transport IO: {e}");
                 break;
             }
-            Ok(Frame::Eof) => break,
+            Ok(Frame::Eof) => {
+                if !initialized {
+                    info!("stdin closed before initialize");
+                }
+                break;
+            }
             Ok(Frame::ParseError(e)) => {
                 tracing::warn!("malformed frame: {e}");
                 transport.write(&dispatch::parse_error()).await?;
@@ -91,10 +72,11 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
             continue;
         }
 
-        let method = msg["method"].as_str().unwrap_or("").to_string();
-        match method.as_str() {
-            "tools/list" => {
-                transport.write(&dispatch::tools_list(&msg)).await?;
+        let method = msg["method"].as_str().unwrap_or("");
+        match method {
+            "initialize" => {
+                initialized = true;
+                transport.write(&dispatch::handle_initialize(&msg)).await?;
             }
             "ping" => {
                 transport
@@ -104,6 +86,12 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
                         "result": {}
                     }))
                     .await?;
+            }
+            _ if !initialized => {
+                transport.write(&dispatch::method_not_found(&msg)).await?;
+            }
+            "tools/list" => {
+                transport.write(&dispatch::tools_list(&msg)).await?;
             }
             "tools/call" => {
                 // Don't hold the stdio loop on a long video wait — hosts send
