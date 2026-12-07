@@ -40,6 +40,12 @@ pub trait Backend: Send + Sync {
     async fn jobs_list(&self, limit: usize) -> Result<Value>;
     /// Render a craft timeline (contract v1) into a library job.
     async fn craft_video(&self, args: &Value) -> Result<Value>;
+    /// Import a local file or base64/data-URL into the media library.
+    async fn import_media(&self, args: &Value) -> Result<Value>;
+    /// Analyze audio BPM, downbeats, energy curve, sections, and beat-locked shots.
+    async fn analyze_audio(&self, args: &Value) -> Result<Value>;
+    /// Extract a lossless PNG frame (first/last/timestamp) into the media library.
+    async fn extract_frame(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -109,6 +115,48 @@ fn parse_mcp_keyframes(args: &Value, lib_root: &std::path::Path) -> Result<Vec<V
         out.push(VideoKeyframe { image, timestamp_s });
     }
     Ok(out)
+}
+
+fn resolve_local_or_library_path(
+    raw: &str,
+    lib_root: &std::path::Path,
+) -> Result<(std::path::PathBuf, Option<String>)> {
+    if let Some((job_id, idx)) = imaginarium_core::library::parse_library_ref(raw) {
+        let p = imaginarium_core::library::resolve_job_asset(lib_root, &job_id, idx)
+            .ok_or_else(|| anyhow!("library asset not found: {job_id}#{idx}"))?;
+        return Ok((p, Some(job_id)));
+    }
+    let trimmed = raw.trim();
+    if imaginarium_core::library::is_safe_asset_id(trimmed) {
+        if let Some(p) = imaginarium_core::library::resolve_job_asset(lib_root, trimmed, 0) {
+            return Ok((p, Some(trimmed.to_string())));
+        }
+    }
+    let p = std::path::PathBuf::from(trimmed);
+    if p.is_file() {
+        return Ok((p, None));
+    }
+    Err(anyhow!(
+        "source not found as library job_id or local file: {trimmed}"
+    ))
+}
+
+fn parse_frame_position(args: &Value) -> Result<imaginarium_core::craft_video::FramePosition> {
+    let pos = args["position"].as_str().map(str::trim);
+    let ts = crate::args::optional_f64(args, "timestamp_s")?;
+    match (pos, ts) {
+        (Some("first"), _) => Ok(imaginarium_core::craft_video::FramePosition::First),
+        (Some("last"), None) | (None, None) => {
+            Ok(imaginarium_core::craft_video::FramePosition::Last)
+        }
+        (Some("timestamp") | None, Some(t)) => {
+            Ok(imaginarium_core::craft_video::FramePosition::Timestamp(t))
+        }
+        (Some("timestamp"), None) => Err(anyhow!("timestamp_s required when position=timestamp")),
+        (Some(other), _) => Err(anyhow!(
+            "invalid position {other:?} (use first, last, or timestamp)"
+        )),
+    }
 }
 
 fn job_json(r: JobResult) -> Value {
@@ -410,6 +458,100 @@ impl Backend for LocalBackend {
         });
         Ok(job_json(pending))
     }
+
+    async fn import_media(&self, args: &Value) -> Result<Value> {
+        let note = args["note"].as_str().map(str::to_string);
+        let filename_arg = args["filename"].as_str().map(str::to_string);
+        let (bytes, filename) = if let Some(path_str) = args["path"].as_str() {
+            let p = std::path::Path::new(path_str);
+            let meta =
+                std::fs::metadata(p).with_context(|| format!("failed to stat {}", p.display()))?;
+            if meta.len() as usize > imaginarium_core::library::IMPORT_MAX_BYTES {
+                return Err(anyhow!(
+                    "file exceeds max 40MB import limit ({} bytes)",
+                    meta.len()
+                ));
+            }
+            let bytes =
+                std::fs::read(p).with_context(|| format!("failed to read {}", p.display()))?;
+            let fname = filename_arg.unwrap_or_else(|| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("import.bin")
+                    .to_string()
+            });
+            (bytes, fname)
+        } else if let Some(data_str) = args["data"].as_str() {
+            let (bytes, ext) = imaginarium_core::library::decode_data_url_or_b64(data_str)
+                .map_err(|e| anyhow!(e))?;
+            if bytes.len() > imaginarium_core::library::IMPORT_MAX_BYTES {
+                return Err(anyhow!("import exceeds max 40MB limit"));
+            }
+            let fname = filename_arg.unwrap_or_else(|| format!("import.{ext}"));
+            (bytes, fname)
+        } else {
+            return Err(anyhow!("either path or data is required"));
+        };
+
+        let jobs = self.jobs()?;
+        let r = self
+            .library
+            .import_bytes(&jobs, &bytes, &filename, note.as_deref(), None, None)
+            .map_err(|e| anyhow!(e))?;
+        Ok(job_json(r))
+    }
+
+    async fn analyze_audio(&self, args: &Value) -> Result<Value> {
+        let source = args["source"]
+            .as_str()
+            .or_else(|| args["job_id"].as_str())
+            .ok_or_else(|| {
+                anyhow!("source required (library:{{job_id}}, job_id, or local path)")
+            })?;
+        let (path, _job_id) = resolve_local_or_library_path(source, &self.library.root)?;
+        let mut opts = imaginarium_core::audio_analysis::AudioAnalysisOptions::default();
+        if let Some(v) = crate::args::optional_f64(args, "min_shot_s")? {
+            opts.min_shot_s = v;
+        }
+        if let Some(v) = crate::args::optional_f64(args, "max_shot_s")? {
+            opts.max_shot_s = v;
+        }
+        if let Some(v) = crate::args::optional_bool(args, "include_beats")? {
+            opts.include_beats = v;
+        }
+        let analysis = tokio::task::spawn_blocking(move || {
+            imaginarium_core::audio_analysis::analyze_audio_file(&path, &opts)
+        })
+        .await
+        .map_err(|e| anyhow!("audio analysis task: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(serde_json::to_value(analysis)?)
+    }
+
+    async fn extract_frame(&self, args: &Value) -> Result<Value> {
+        let video = args["video"]
+            .as_str()
+            .ok_or_else(|| anyhow!("video required (library:{{job_id}}, job_id, or local path)"))?;
+        let (path, source_job_id) = resolve_local_or_library_path(video, &self.library.root)?;
+        let position = parse_frame_position(args)?;
+        let note = args["note"].as_str().map(str::to_string);
+        let jobs = self.jobs()?;
+        let library = self.library.clone();
+        let r = tokio::task::spawn_blocking(move || {
+            imaginarium_core::craft_video::extract_frame(
+                &library,
+                &jobs,
+                &path,
+                position,
+                note.as_deref(),
+                source_job_id.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("extract frame task: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(job_json(r))
+    }
 }
 
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
@@ -536,6 +678,50 @@ impl Backend for ProxyBackend {
             "/v1/craft/video/render?no_wait=true".to_string()
         };
         self.post(&path, timeline).await
+    }
+
+    async fn import_media(&self, args: &Value) -> Result<Value> {
+        let filename_arg = args["filename"].as_str().map(str::to_string);
+        let note = args["note"].as_str().map(str::to_string);
+        let (data, filename) = if let Some(path_str) = args["path"].as_str() {
+            let p = std::path::Path::new(path_str);
+            let meta =
+                std::fs::metadata(p).with_context(|| format!("failed to stat {}", p.display()))?;
+            if meta.len() as usize > imaginarium_core::library::IMPORT_MAX_BYTES {
+                return Err(anyhow!("file exceeds max 40MB import limit"));
+            }
+            let bytes =
+                std::fs::read(p).with_context(|| format!("failed to read {}", p.display()))?;
+            let fname = filename_arg.unwrap_or_else(|| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("import.bin")
+                    .to_string()
+            });
+            let data_url = imaginarium_core::library::encode_bytes_to_data_url(&bytes, &fname);
+            (data_url, Some(fname))
+        } else if let Some(data_str) = args["data"].as_str() {
+            (data_str.to_string(), filename_arg)
+        } else {
+            return Err(anyhow!("either path or data is required"));
+        };
+        self.post(
+            "/v1/library/import",
+            json!({
+                "data": data,
+                "filename": filename,
+                "note": note,
+            }),
+        )
+        .await
+    }
+
+    async fn analyze_audio(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio/analyze", args.clone()).await
+    }
+
+    async fn extract_frame(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/videos/extract-frame", args.clone()).await
     }
 }
 

@@ -1,5 +1,6 @@
 //! Imaginarium core — xAI Imagine client, capability matrix, config, jobs, local library.
 
+pub mod audio_analysis;
 pub mod client;
 pub mod config;
 pub mod craft_video;

@@ -37,6 +37,21 @@ pub fn bool_or(args: &Value, key: &str, fallback: bool) -> Result<bool> {
     Ok(optional_bool(args, key)?.unwrap_or(fallback))
 }
 
+pub fn optional_f64(args: &Value, key: &str) -> Result<Option<f64>> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => Ok(Some(
+            n.as_f64()
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| anyhow!("{key} must be a finite number"))?,
+        )),
+        Some(other) => Err(anyhow!(
+            "{key} must be a number, not {ty}",
+            ty = type_name(other)
+        )),
+    }
+}
+
 fn type_name(v: &Value) -> &'static str {
     match v {
         Value::Null => "null",
