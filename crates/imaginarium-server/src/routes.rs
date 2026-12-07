@@ -79,8 +79,12 @@ fn client_err(e: imaginarium_core::Error) -> Response {
     err_response(status, e)
 }
 
-async fn models() -> impl IntoResponse {
-    Json(imaginarium_core::client::models_table_json())
+async fn models(State(state): State<AppState>) -> impl IntoResponse {
+    let mut doc = imaginarium_core::client::models_table_json();
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("providers".into(), json!(state.client.provider_statuses()));
+    }
+    Json(doc)
 }
 
 #[derive(Debug, Deserialize)]

@@ -4,7 +4,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{Error, Result};
 
-/// Known Imagine model identifiers.
+/// Upstream media provider backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProviderId {
+    Xai,
+    Google,
+}
+
+impl ProviderId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Xai => "xai",
+            Self::Google => "google",
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Known media model identifiers across configured providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ModelId {
     #[serde(rename = "grok-imagine-image")]
@@ -19,6 +42,14 @@ pub enum ModelId {
     Video15,
     #[serde(rename = "grok-imagine-video-1.5-lite")]
     Video15Lite,
+    #[serde(rename = "gemini-nano-banana-2.1")]
+    GeminiNanoBanana21,
+    #[serde(rename = "gemini-3.1-flash-lite-image")]
+    Gemini31FlashLiteImage,
+    #[serde(rename = "gemini-3-pro-image")]
+    Gemini3ProImage,
+    #[serde(rename = "gemini-omni-1.2-flash")]
+    GeminiOmni12Flash,
 }
 
 impl ModelId {
@@ -30,6 +61,25 @@ impl ModelId {
             Self::Video => "grok-imagine-video",
             Self::Video15 => "grok-imagine-video-1.5",
             Self::Video15Lite => "grok-imagine-video-1.5-lite",
+            Self::GeminiNanoBanana21 => "gemini-nano-banana-2.1",
+            Self::Gemini31FlashLiteImage => "gemini-3.1-flash-lite-image",
+            Self::Gemini3ProImage => "gemini-3-pro-image",
+            Self::GeminiOmni12Flash => "gemini-omni-1.2-flash",
+        }
+    }
+
+    pub fn provider(self) -> ProviderId {
+        match self {
+            Self::Image
+            | Self::ImageQuality
+            | Self::Image20
+            | Self::Video
+            | Self::Video15
+            | Self::Video15Lite => ProviderId::Xai,
+            Self::GeminiNanoBanana21
+            | Self::Gemini31FlashLiteImage
+            | Self::Gemini3ProImage
+            | Self::GeminiOmni12Flash => ProviderId::Google,
         }
     }
 
@@ -48,12 +98,40 @@ impl ModelId {
             "grok-imagine-video-1.5-lite" | "video-1.5-lite" | "1.5-lite" | "lite" => {
                 Ok(Self::Video15Lite)
             }
+            "gemini-nano-banana-2.1"
+            | "gemini-3.1-flash-image"
+            | "nano-banana-2.1"
+            | "nano-banana"
+            | "nb-2.1"
+            | "gemini-image"
+            | "google-image" => Ok(Self::GeminiNanoBanana21),
+            "gemini-3.1-flash-lite-image"
+            | "nano-banana-lite"
+            | "nb-lite"
+            | "gemini-image-lite" => Ok(Self::Gemini31FlashLiteImage),
+            "gemini-3-pro-image" | "nano-banana-pro" | "nb-pro" | "gemini-pro-image" => {
+                Ok(Self::Gemini3ProImage)
+            }
+            "gemini-omni-1.2-flash"
+            | "gemini-omni-1.1-flash"
+            | "omni-1.2"
+            | "omni"
+            | "gemini-video"
+            | "google-video" => Ok(Self::GeminiOmni12Flash),
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
     }
 
     pub fn is_image(self) -> bool {
-        matches!(self, Self::Image | Self::ImageQuality | Self::Image20)
+        matches!(
+            self,
+            Self::Image
+                | Self::ImageQuality
+                | Self::Image20
+                | Self::GeminiNanoBanana21
+                | Self::Gemini31FlashLiteImage
+                | Self::Gemini3ProImage
+        )
     }
 }
 
@@ -90,6 +168,7 @@ pub struct ModelCapabilities {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelInfo {
     pub id: &'static str,
+    pub provider: ProviderId,
     pub display: &'static str,
     pub kind: &'static str,
     pub notes: &'static str,
@@ -111,9 +190,10 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 6] = [
+static CATALOG: [ModelInfo; 10] = [
     ModelInfo {
         id: "grok-imagine-image",
+        provider: ProviderId::Xai,
         display: "Grok Imagine Image",
         kind: "image",
         notes: "Fast text-to-image and edits; cheaper tier.",
@@ -140,6 +220,7 @@ static CATALOG: [ModelInfo; 6] = [
     },
     ModelInfo {
         id: "grok-imagine-image-quality",
+        provider: ProviderId::Xai,
         display: "Grok Imagine Image Quality",
         kind: "image",
         notes: "Retired Nov 2, 2026 (xAI redirects to grok-imagine-image-2.0 with quality=low). Prefer 2.0.",
@@ -166,6 +247,7 @@ static CATALOG: [ModelInfo; 6] = [
     },
     ModelInfo {
         id: "grok-imagine-image-2.0",
+        provider: ProviderId::Xai,
         display: "Grok Imagine Image 2.0",
         kind: "image",
         notes: "Image 2.0: up to 5 edit source images, 1k/1.5k/2k, cinema 21:9 & 5:2, optional quality=low|medium (default medium).",
@@ -192,6 +274,7 @@ static CATALOG: [ModelInfo; 6] = [
     },
     ModelInfo {
         id: "grok-imagine-video",
+        provider: ProviderId::Xai,
         display: "Grok Imagine Video",
         kind: "video",
         notes: "Legacy T2V/I2V/R2V (max 7 refs, 10s R2V) plus edit/extend. Max 720p. No voices or pinned frames.",
@@ -218,6 +301,7 @@ static CATALOG: [ModelInfo; 6] = [
     },
     ModelInfo {
         id: "grok-imagine-video-1.5",
+        provider: ProviderId::Xai,
         display: "Grok Imagine Video 1.5",
         kind: "video",
         notes: "T2V, I2V, R2V, pinned first/last/key frames (max 4 keyframes). Up to 14 reference_images + 3 preset voices, combinable with image/last_frame/keyframes. Native 1080p on solo T2V/I2V; refs/voices/pinned frames cap 720p. Output ~$0.08/0.14/0.25 per s at 480/720/1080p.",
@@ -244,6 +328,7 @@ static CATALOG: [ModelInfo; 6] = [
     },
     ModelInfo {
         id: "grok-imagine-video-1.5-lite",
+        provider: ProviderId::Xai,
         display: "Grok Imagine Video 1.5 Lite",
         kind: "video",
         notes: "Budget T2V and I2V with native lip-synced speech. 1–15s, 480p/720p/1080p (upscaled from 720p). No references, voices, pinned frames, edit, or extend. Output ~$0.02/0.03/0.14 per s at 480/720/1080p.",
@@ -268,9 +353,117 @@ static CATALOG: [ModelInfo; 6] = [
             quality_param: false,
         },
     },
+    ModelInfo {
+        id: "gemini-nano-banana-2.1",
+        provider: ProviderId::Google,
+        display: "Google Nano Banana 2.1 (Gemini Image)",
+        kind: "image",
+        notes: "Google Interactions API workhorse image generation & editing (up to 14 source images, 1k/2k/4k). Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.04,
+        unit: "image",
+        capabilities: ModelCapabilities {
+            text_to_image: true,
+            image_edit: true,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: Some("4k"),
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: Some(14),
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+        },
+    },
+    ModelInfo {
+        id: "gemini-3.1-flash-lite-image",
+        provider: ProviderId::Google,
+        display: "Google Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)",
+        kind: "image",
+        notes: "Fast, low-cost Google image generation & single-image edit (1k/2k). Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.02,
+        unit: "image",
+        capabilities: ModelCapabilities {
+            text_to_image: true,
+            image_edit: true,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: Some("2k"),
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: Some(3),
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+        },
+    },
+    ModelInfo {
+        id: "gemini-3-pro-image",
+        provider: ProviderId::Google,
+        display: "Google Nano Banana Pro (Gemini 3 Pro Image)",
+        kind: "image",
+        notes: "Premium Google image generation & high-fidelity multi-reference editing (up to 14 source images, 1k/2k/4k). Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.08,
+        unit: "image",
+        capabilities: ModelCapabilities {
+            text_to_image: true,
+            image_edit: true,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: Some("4k"),
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: Some(14),
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+        },
+    },
+    ModelInfo {
+        id: "gemini-omni-1.2-flash",
+        provider: ProviderId::Google,
+        display: "Google Gemini Omni 1.2 Flash (Video)",
+        kind: "video",
+        notes: "Google Interactions API video (successor to Veo 3.1 Preview): T2V, I2V, first+last frame (3–10s), up to 6 reference images, video edit & extend, native audio. 3–15s, 360p/720p/1080p/4k. Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.10,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: true,
+            video_edit: true,
+            video_extend: true,
+            max_image_resolution: None,
+            max_video_resolution: Some("4k"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: Some(6),
+            max_reference_audios: None,
+            pinned_frames: true,
+            max_keyframes: None,
+            quality_param: false,
+        },
+    },
 ];
 
-/// Supported image aspect ratios (from xAI docs).
+/// Supported image aspect ratios.
 pub const IMAGE_ASPECT_RATIOS: &[&str] = &[
     "1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "9:19.5", "19.5:9", "9:20", "20:9", "1:2",
     "2:1", "21:9", "5:2", "auto",
@@ -280,8 +473,8 @@ pub const VIDEO_ASPECT_RATIOS: &[&str] = &[
     "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2",
 ];
 
-pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k"];
-pub const VIDEO_RESOLUTIONS: &[&str] = &["480p", "720p", "1080p"];
+pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k", "4k"];
+pub const VIDEO_RESOLUTIONS: &[&str] = &["360p", "480p", "720p", "1080p", "4k"];
 /// Common built-in TTS / Imagine voice ids (case-insensitive). Unknown ids are
 /// forwarded upstream; xAI 400s with the live roster.
 pub const PRESET_VOICE_IDS: &[&str] = &["ara", "eve", "leo", "rex"];
@@ -444,7 +637,7 @@ pub fn validate_image(
         let res_l = res.to_ascii_lowercase();
         if !IMAGE_RESOLUTIONS.contains(&res_l.as_str()) {
             return Err(Error::invalid_mode(format!(
-                "invalid image resolution: {res} (use 1k, 1.5k, or 2k)"
+                "invalid image resolution: {res} (use 1k, 1.5k, 2k, or 4k)"
             )));
         }
         if let Some(max) = caps.max_image_resolution {
@@ -452,6 +645,7 @@ pub fn validate_image(
                 "1k" => 1,
                 "1.5k" => 2,
                 "2k" => 3,
+                "4k" => 4,
                 _ => 0,
             };
             if rank(&res_l) > rank(max) {
@@ -504,9 +698,10 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
     let has_refs = v.reference_count > 0 || v.audio_count > 0;
     let has_pinned_extras = v.has_last_frame || !v.keyframe_timestamps.is_empty();
 
-    if v.has_image && has_refs && v.model != ModelId::Video15 {
+    if v.has_image && has_refs && !matches!(v.model, ModelId::Video15 | ModelId::GeminiOmni12Flash)
+    {
         return Err(Error::invalid_mode(format!(
-            "cannot combine image with reference_images / reference_audios on {} (supported on grok-imagine-video-1.5)",
+            "cannot combine image with reference_images / reference_audios on {} (supported on grok-imagine-video-1.5 and gemini-omni-1.2-flash)",
             v.model.as_str()
         )));
     }
@@ -538,8 +733,16 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
     }
 
     if let Some(d) = v.duration {
-        if d < 1 {
-            return Err(Error::invalid_mode("duration must be >= 1"));
+        let min_d = if v.model == ModelId::GeminiOmni12Flash {
+            3
+        } else {
+            1
+        };
+        if d < min_d {
+            return Err(Error::invalid_mode(format!(
+                "{} duration must be >= {min_d}s",
+                v.model.as_str()
+            )));
         }
         if let Some(max) = caps.max_duration_s {
             if d > max {
@@ -550,6 +753,11 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
             return Err(Error::invalid_mode(format!(
                 "grok-imagine-video reference-to-video max duration is {LEGACY_R2V_MAX_DURATION_S}s (use grok-imagine-video-1.5 for up to 15s)"
             )));
+        }
+        if v.model == ModelId::GeminiOmni12Flash && v.has_image && v.has_last_frame && d > 10 {
+            return Err(Error::invalid_mode(
+                "gemini-omni-1.2-flash first+last frame interpolation supports 3–10s",
+            ));
         }
     }
 
@@ -638,28 +846,44 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
     }
 
     if let Some(res) = v.resolution.map(str::trim).filter(|s| !s.is_empty()) {
-        if !VIDEO_RESOLUTIONS.contains(&res) {
+        let res_l = res.to_ascii_lowercase();
+        if !VIDEO_RESOLUTIONS.contains(&res_l.as_str()) {
             return Err(Error::invalid_mode(format!(
                 "invalid video resolution: {res}"
             )));
         }
+        if v.model.provider() == ProviderId::Xai && res_l == "360p" {
+            return Err(Error::invalid_mode(
+                "360p is only supported on gemini-omni-1.2-flash (use 480p, 720p, or 1080p on xAI)",
+            ));
+        }
+        if v.model == ModelId::GeminiOmni12Flash && res_l == "480p" {
+            return Err(Error::invalid_mode(
+                "gemini-omni-1.2-flash supports 360p, 720p, 1080p, or 4k (not 480p)",
+            ));
+        }
         if let Some(max) = caps.max_video_resolution {
             let rank = |r: &str| match r {
-                "480p" => 1,
-                "720p" => 2,
-                "1080p" => 3,
+                "360p" => 1,
+                "480p" => 2,
+                "720p" => 3,
+                "1080p" => 4,
+                "4k" => 5,
                 _ => 0,
             };
-            if rank(res) > rank(max) {
+            if rank(&res_l) > rank(max) {
                 return Err(Error::invalid_mode(format!(
                     "{} max resolution is {max}",
                     v.model.as_str()
                 )));
             }
         }
-        if res == "1080p" && (has_refs || has_pinned_extras) {
+        if v.model.provider() == ProviderId::Xai
+            && res_l == "1080p"
+            && (has_refs || has_pinned_extras)
+        {
             return Err(Error::invalid_mode(
-                "1080p is not supported with reference_images, reference_audios, last_frame, or keyframes (max 720p)",
+                "1080p is not supported with reference_images, reference_audios, last_frame, or keyframes on xAI (max 720p)",
             ));
         }
     }
@@ -866,10 +1090,58 @@ mod tests {
             ModelId::Video,
             ModelId::Video15,
             ModelId::Video15Lite,
+            ModelId::GeminiNanoBanana21,
+            ModelId::Gemini31FlashLiteImage,
+            ModelId::Gemini3ProImage,
+            ModelId::GeminiOmni12Flash,
         ] {
             assert_eq!(get(id).id, id.as_str());
+            assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 6);
+        assert_eq!(catalog().len(), 10);
+        assert_eq!(ModelId::GeminiOmni12Flash.provider(), ProviderId::Google);
+        assert_eq!(ModelId::Video15.provider(), ProviderId::Xai);
+        assert!(ModelId::GeminiNanoBanana21.is_image());
+        assert!(!ModelId::GeminiOmni12Flash.is_image());
+        assert_eq!(ModelId::parse("omni").unwrap(), ModelId::GeminiOmni12Flash);
+        assert_eq!(
+            ModelId::parse("nano-banana").unwrap(),
+            ModelId::GeminiNanoBanana21
+        );
+        assert!(validate_image(
+            ModelId::GeminiNanoBanana21,
+            true,
+            Some("16:9"),
+            Some("4k"),
+            None,
+            1,
+            10
+        )
+        .is_ok());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::GeminiOmni12Flash,
+            has_image: true,
+            has_last_frame: true,
+            keyframe_timestamps: &[],
+            reference_count: 2,
+            audio_count: 0,
+            aspect_ratio: Some("16:9"),
+            resolution: Some("1080p"),
+            duration: Some(8),
+        })
+        .is_ok());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::GeminiOmni12Flash,
+            has_image: true,
+            has_last_frame: true,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: Some("16:9"),
+            resolution: Some("720p"),
+            duration: Some(12), // first+last max 10s
+        })
+        .is_err());
         assert!((get(ModelId::Image20).approx_usd_unit - 0.04).abs() < f64::EPSILON);
         assert!(get(ModelId::Image20).capabilities.quality_param);
         assert_eq!(
