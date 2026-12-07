@@ -420,6 +420,17 @@ pub fn decode_data_url_or_b64(input: &str) -> Result<(Vec<u8>, String)> {
     Ok((bytes, ext))
 }
 
+/// Encode raw bytes as a `data:<mime>;base64,...` URL using the filename extension
+/// (or magic-byte sniff fallback). Used by proxy clients uploading local files.
+pub fn encode_bytes_to_data_url(bytes: &[u8], filename_hint: &str) -> String {
+    let ext = extension_from_name(filename_hint)
+        .unwrap_or_else(|| sniff_ext(bytes).unwrap_or("bin").to_string());
+    let mime = mime_for_ext(&ext);
+    use base64::Engine as _;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    format!("data:{mime};base64,{b64}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

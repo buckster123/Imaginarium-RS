@@ -112,9 +112,9 @@ fn required_scope(path: &str, method: &str) -> TokenScope {
     if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
         return TokenScope::Read;
     }
-    // Estimate spends nothing. Wait only advances an existing job — same as
-    // GET /v1/jobs/{id} polling — so a Read token can do both.
-    if path == "/v1/estimate" || path.contains("/wait") {
+    // Estimate, audio analysis, and wait spend nothing and write nothing —
+    // same as GET /v1/jobs/{id} polling — so a Read token can call them.
+    if path == "/v1/estimate" || path == "/v1/audio/analyze" || path.contains("/wait") {
         return TokenScope::Read;
     }
     TokenScope::Write
@@ -135,6 +135,14 @@ mod tests {
     #[test]
     fn estimate_and_wait_are_read() {
         assert_eq!(required_scope("/v1/estimate", "POST"), TokenScope::Read);
+        assert_eq!(
+            required_scope("/v1/audio/analyze", "POST"),
+            TokenScope::Read
+        );
+        assert_eq!(
+            required_scope("/v1/videos/extract-frame", "POST"),
+            TokenScope::Write
+        );
         assert_eq!(
             required_scope("/v1/jobs/abc/wait", "POST"),
             TokenScope::Read
