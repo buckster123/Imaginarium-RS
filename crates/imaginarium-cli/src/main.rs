@@ -6,7 +6,7 @@ use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use imaginarium_core::client::{
     models_table_json, ImageEditRequest, ImageGenerateRequest, ImagineClient, ResponseFormat,
-    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest,
+    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate::{self, CostEstimate};
@@ -139,11 +139,11 @@ enum ImageCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Edit one or more images (max 3)
+    /// Edit one or more images (max 5 on Image 2.0, max 3 on 1.x)
     Edit {
         #[arg(short = 'p', long)]
         prompt: String,
-        /// Source image path, URL, data URI, or file_id (repeatable, max 3)
+        /// Source image path, URL, data URI, or file_id (repeatable, max 5 on 2.0)
         #[arg(long = "image", required = true)]
         images: Vec<String>,
         #[arg(long, default_value = "image")]
@@ -166,10 +166,10 @@ enum ImageCmd {
 
 #[derive(Subcommand, Debug)]
 enum VideoCmd {
-    /// Text-to-video (or voice-only R2V when --voice is set)
+    /// Text-to-video (or pinned-frame / voice R2V on Video 1.5)
     Gen {
         #[arg(short = 'p', long)]
-        prompt: String,
+        prompt: Option<String>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long, default_value_t = 8)]
@@ -178,6 +178,12 @@ enum VideoCmd {
         aspect_ratio: Option<String>,
         #[arg(long = "res")]
         resolution: Option<String>,
+        /// Video 1.5 closing frame pin (path, library:{job_id}, URL, or file_id)
+        #[arg(long = "last-frame")]
+        last_frame: Option<String>,
+        /// Video 1.5 mid-video keyframe anchor as TIMESTAMP_S=IMAGE (repeatable, max 4)
+        #[arg(long = "keyframe")]
+        keyframes: Vec<String>,
         /// Video 1.5 preset voice_id (repeatable, max 3). Makes this R2V.
         #[arg(long = "voice")]
         voices: Vec<String>,
@@ -187,7 +193,7 @@ enum VideoCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Image-to-video (defaults to grok-imagine-video-1.5)
+    /// Image-to-video (defaults to grok-imagine-video-1.5; combinable with last-frame/keyframes/refs on 1.5)
     I2v {
         #[arg(long)]
         image: String,
@@ -201,17 +207,38 @@ enum VideoCmd {
         aspect_ratio: Option<String>,
         #[arg(long = "res")]
         resolution: Option<String>,
+        /// Video 1.5 closing frame pin (same as --image creates a loop)
+        #[arg(long = "last-frame")]
+        last_frame: Option<String>,
+        /// Video 1.5 mid-video keyframe anchor as TIMESTAMP_S=IMAGE (repeatable, max 4)
+        #[arg(long = "keyframe")]
+        keyframes: Vec<String>,
+        /// Video 1.5 reference images (repeatable, max 14)
+        #[arg(long = "ref")]
+        references: Vec<String>,
+        /// Video 1.5 preset voice_id (repeatable, max 3)
+        #[arg(long = "voice")]
+        voices: Vec<String>,
         #[arg(long)]
         no_wait: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Reference-to-video (one or more --ref images; optional --voice)
+    /// Reference-to-video (one or more --ref images; optional --image/--last-frame/--keyframe/--voice on 1.5)
     Ref {
         #[arg(short = 'p', long)]
-        prompt: String,
+        prompt: Option<String>,
         #[arg(long = "ref", required = true)]
         references: Vec<String>,
+        /// Optional Video 1.5 first frame pin (occupies <IMAGE_0>)
+        #[arg(long)]
+        image: Option<String>,
+        /// Optional Video 1.5 closing frame pin
+        #[arg(long = "last-frame")]
+        last_frame: Option<String>,
+        /// Optional Video 1.5 mid-video keyframe anchor as TIMESTAMP_S=IMAGE (repeatable, max 4)
+        #[arg(long = "keyframe")]
+        keyframes: Vec<String>,
         #[arg(long)]
         model: Option<String>,
         #[arg(long, default_value_t = 8)]
@@ -367,6 +394,30 @@ fn parse_optional_model(s: Option<&str>) -> Result<(Option<ModelId>, bool)> {
         None => Ok((None, false)),
         Some(raw) => Ok((Some(ModelId::parse(raw)?), true)),
     }
+}
+
+fn parse_cli_keyframes(specs: &[String], lib_root: &std::path::Path) -> Result<Vec<VideoKeyframe>> {
+    let mut out = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let (ts_raw, img_raw) = spec.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid --keyframe '{spec}': expected TIMESTAMP_S=IMAGE (e.g. 2.5=frame.png)"
+            )
+        })?;
+        let timestamp_s: f64 = ts_raw
+            .trim()
+            .parse()
+            .with_context(|| format!("invalid keyframe timestamp '{ts_raw}' in '{spec}'"))?;
+        let img = img_raw.trim();
+        if img.is_empty() {
+            bail!("empty image path/url in --keyframe '{spec}'");
+        }
+        out.push(VideoKeyframe {
+            image: media_from_local_input(img, lib_root),
+            timestamp_s,
+        });
+    }
+    Ok(out)
 }
 
 fn print_job_result(result: &imaginarium_core::types::JobResult, json: bool) -> Result<()> {
@@ -577,6 +628,8 @@ async fn main() -> Result<()> {
                     duration,
                     aspect_ratio,
                     resolution,
+                    last_frame,
+                    keyframes,
                     voices,
                     no_wait,
                     json,
@@ -586,13 +639,20 @@ async fn main() -> Result<()> {
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
                     let reference_audios = parse_reference_audios(voices)?;
+                    let lib_dir = cfg.library_dir();
+                    let last_frame = last_frame
+                        .as_deref()
+                        .map(|s| media_from_local_input(s, &lib_dir));
+                    let keyframes = parse_cli_keyframes(keyframes, &lib_dir)?;
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
-                                prompt: Some(prompt.clone()),
+                                prompt: prompt.clone(),
                                 model,
                                 explicit_model: explicit,
                                 image: None,
+                                last_frame,
+                                keyframes,
                                 reference_images: vec![],
                                 reference_audios,
                                 duration: Some(*duration),
@@ -616,6 +676,10 @@ async fn main() -> Result<()> {
                     duration,
                     aspect_ratio,
                     resolution,
+                    last_frame,
+                    keyframes,
+                    references,
+                    voices,
                     no_wait,
                     json,
                 } => {
@@ -623,15 +687,27 @@ async fn main() -> Result<()> {
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
+                    let lib_dir = cfg.library_dir();
+                    let last_frame = last_frame
+                        .as_deref()
+                        .map(|s| media_from_local_input(s, &lib_dir));
+                    let keyframes = parse_cli_keyframes(keyframes, &lib_dir)?;
+                    let refs: Vec<MediaRef> = references
+                        .iter()
+                        .map(|s| media_from_local_input(s, &lib_dir))
+                        .collect();
+                    let reference_audios = parse_reference_audios(voices)?;
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
                                 prompt: prompt.clone(),
                                 model,
                                 explicit_model: explicit,
-                                image: Some(media_from_local_input(image, &cfg.library_dir())),
-                                reference_images: vec![],
-                                reference_audios: vec![],
+                                image: Some(media_from_local_input(image, &lib_dir)),
+                                last_frame,
+                                keyframes,
+                                reference_images: refs,
+                                reference_audios,
                                 duration: Some(*duration),
                                 aspect_ratio: aspect_ratio.clone(),
                                 resolution: resolution.clone(),
@@ -647,6 +723,9 @@ async fn main() -> Result<()> {
                 VideoCmd::Ref {
                     prompt,
                     references,
+                    image,
+                    last_frame,
+                    keyframes,
                     model,
                     duration,
                     aspect_ratio,
@@ -659,18 +738,28 @@ async fn main() -> Result<()> {
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
+                    let lib_dir = cfg.library_dir();
                     let refs: Vec<MediaRef> = references
                         .iter()
-                        .map(|s| media_from_local_input(s, &cfg.library_dir()))
+                        .map(|s| media_from_local_input(s, &lib_dir))
                         .collect();
+                    let image = image
+                        .as_deref()
+                        .map(|s| media_from_local_input(s, &lib_dir));
+                    let last_frame = last_frame
+                        .as_deref()
+                        .map(|s| media_from_local_input(s, &lib_dir));
+                    let keyframes = parse_cli_keyframes(keyframes, &lib_dir)?;
                     let reference_audios = parse_reference_audios(voices)?;
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
-                                prompt: Some(prompt.clone()),
+                                prompt: prompt.clone(),
                                 model,
                                 explicit_model: explicit,
-                                image: None,
+                                image,
+                                last_frame,
+                                keyframes,
                                 reference_images: refs,
                                 reference_audios,
                                 duration: Some(*duration),

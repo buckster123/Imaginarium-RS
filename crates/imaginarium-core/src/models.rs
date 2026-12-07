@@ -17,6 +17,8 @@ pub enum ModelId {
     Video,
     #[serde(rename = "grok-imagine-video-1.5")]
     Video15,
+    #[serde(rename = "grok-imagine-video-1.5-lite")]
+    Video15Lite,
 }
 
 impl ModelId {
@@ -27,6 +29,7 @@ impl ModelId {
             Self::Image20 => "grok-imagine-image-2.0",
             Self::Video => "grok-imagine-video",
             Self::Video15 => "grok-imagine-video-1.5",
+            Self::Video15Lite => "grok-imagine-video-1.5-lite",
         }
     }
 
@@ -42,6 +45,9 @@ impl ModelId {
             | "imagine-2" => Ok(Self::Image20),
             "grok-imagine-video" | "video" => Ok(Self::Video),
             "grok-imagine-video-1.5" | "video-1.5" | "1.5" | "i2v" => Ok(Self::Video15),
+            "grok-imagine-video-1.5-lite" | "video-1.5-lite" | "1.5-lite" | "lite" => {
+                Ok(Self::Video15Lite)
+            }
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
     }
@@ -73,6 +79,10 @@ pub struct ModelCapabilities {
     pub max_reference_images: Option<u32>,
     /// Preset `voice_id`s on `reference_audios` (Video 1.5 R2V).
     pub max_reference_audios: Option<u32>,
+    /// Pinned endpoint/interior frames (`last_frame` + `keyframes`, Video 1.5 only).
+    pub pinned_frames: bool,
+    /// Maximum mid-video `keyframes` anchors (Video 1.5: 4).
+    pub max_keyframes: Option<u32>,
     /// Upstream `quality` (`low` | `medium`) — Image 2.0 only.
     pub quality_param: bool,
 }
@@ -101,7 +111,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 5] = [
+static CATALOG: [ModelInfo; 6] = [
     ModelInfo {
         id: "grok-imagine-image",
         display: "Grok Imagine Image",
@@ -123,6 +133,8 @@ static CATALOG: [ModelInfo; 5] = [
             max_source_images: Some(3),
             max_reference_images: None,
             max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
             quality_param: false,
         },
     },
@@ -130,7 +142,7 @@ static CATALOG: [ModelInfo; 5] = [
         id: "grok-imagine-image-quality",
         display: "Grok Imagine Image Quality",
         kind: "image",
-        notes: "Higher fidelity stills and edits (1.x quality tier).",
+        notes: "Retired Nov 2, 2026 (xAI redirects to grok-imagine-image-2.0 with quality=low). Prefer 2.0.",
         approx_usd_unit: 0.05,
         unit: "image",
         capabilities: ModelCapabilities {
@@ -147,6 +159,8 @@ static CATALOG: [ModelInfo; 5] = [
             max_source_images: Some(3),
             max_reference_images: None,
             max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
             quality_param: false,
         },
     },
@@ -154,7 +168,7 @@ static CATALOG: [ModelInfo; 5] = [
         id: "grok-imagine-image-2.0",
         display: "Grok Imagine Image 2.0",
         kind: "image",
-        notes: "Aug 2026 image model. Optional quality=low|medium (default medium).",
+        notes: "Image 2.0: up to 5 edit source images, 1k/1.5k/2k, cinema 21:9 & 5:2, optional quality=low|medium (default medium).",
         approx_usd_unit: 0.04,
         unit: "image",
         capabilities: ModelCapabilities {
@@ -168,9 +182,11 @@ static CATALOG: [ModelInfo; 5] = [
             max_image_resolution: Some("2k"),
             max_video_resolution: None,
             max_duration_s: None,
-            max_source_images: Some(3),
+            max_source_images: Some(5),
             max_reference_images: None,
             max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
             quality_param: true,
         },
     },
@@ -178,7 +194,7 @@ static CATALOG: [ModelInfo; 5] = [
         id: "grok-imagine-video",
         display: "Grok Imagine Video",
         kind: "video",
-        notes: "Legacy T2V/I2V/R2V plus edit/extend. Max 720p. No reference_audios.",
+        notes: "Legacy T2V/I2V/R2V (max 7 refs, 10s R2V) plus edit/extend. Max 720p. No voices or pinned frames.",
         approx_usd_unit: 0.05,
         unit: "second",
         capabilities: ModelCapabilities {
@@ -195,6 +211,8 @@ static CATALOG: [ModelInfo; 5] = [
             max_source_images: None,
             max_reference_images: Some(7),
             max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
             quality_param: false,
         },
     },
@@ -202,7 +220,7 @@ static CATALOG: [ModelInfo; 5] = [
         id: "grok-imagine-video-1.5",
         display: "Grok Imagine Video 1.5",
         kind: "video",
-        notes: "T2V, I2V, R2V. 1080p on T2V/I2V; R2V + voices cap 720p. Preset voice_id via reference_audios (max 3). Output ~$0.08/0.14/0.25 per s at 480/720/1080p.",
+        notes: "T2V, I2V, R2V, pinned first/last/key frames (max 4 keyframes). Up to 14 reference_images + 3 preset voices, combinable with image/last_frame/keyframes. Native 1080p on solo T2V/I2V; refs/voices/pinned frames cap 720p. Output ~$0.08/0.14/0.25 per s at 480/720/1080p.",
         approx_usd_unit: 0.08,
         unit: "second",
         capabilities: ModelCapabilities {
@@ -217,8 +235,36 @@ static CATALOG: [ModelInfo; 5] = [
             max_video_resolution: Some("1080p"),
             max_duration_s: Some(15),
             max_source_images: None,
-            max_reference_images: Some(7),
+            max_reference_images: Some(14),
             max_reference_audios: Some(3),
+            pinned_frames: true,
+            max_keyframes: Some(4),
+            quality_param: false,
+        },
+    },
+    ModelInfo {
+        id: "grok-imagine-video-1.5-lite",
+        display: "Grok Imagine Video 1.5 Lite",
+        kind: "video",
+        notes: "Budget T2V and I2V with native lip-synced speech. 1–15s, 480p/720p/1080p (upscaled from 720p). No references, voices, pinned frames, edit, or extend. Output ~$0.02/0.03/0.14 per s at 480/720/1080p.",
+        approx_usd_unit: 0.02,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("1080p"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
             quality_param: false,
         },
     },
@@ -227,17 +273,21 @@ static CATALOG: [ModelInfo; 5] = [
 /// Supported image aspect ratios (from xAI docs).
 pub const IMAGE_ASPECT_RATIOS: &[&str] = &[
     "1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "9:19.5", "19.5:9", "9:20", "20:9", "1:2",
-    "2:1", "auto",
+    "2:1", "21:9", "5:2", "auto",
 ];
 
-pub const VIDEO_ASPECT_RATIOS: &[&str] = &["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"];
+pub const VIDEO_ASPECT_RATIOS: &[&str] = &[
+    "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2",
+];
 
-pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "2k"];
+pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k"];
 pub const VIDEO_RESOLUTIONS: &[&str] = &["480p", "720p", "1080p"];
 /// Common built-in TTS / Imagine voice ids (case-insensitive). Unknown ids are
 /// forwarded upstream; xAI 400s with the live roster.
 pub const PRESET_VOICE_IDS: &[&str] = &["ara", "eve", "leo", "rex"];
 pub const MAX_REFERENCE_AUDIOS: u32 = 3;
+pub const MAX_VIDEO_KEYFRAMES: u32 = 4;
+pub const LEGACY_R2V_MAX_DURATION_S: u32 = 10;
 
 /// Normalize a preset `voice_id`. Empty / junk rejected; unknown names pass.
 pub fn parse_voice_id(s: &str) -> Result<String> {
@@ -394,13 +444,14 @@ pub fn validate_image(
         let res_l = res.to_ascii_lowercase();
         if !IMAGE_RESOLUTIONS.contains(&res_l.as_str()) {
             return Err(Error::invalid_mode(format!(
-                "invalid image resolution: {res} (use 1k or 2k)"
+                "invalid image resolution: {res} (use 1k, 1.5k, or 2k)"
             )));
         }
         if let Some(max) = caps.max_image_resolution {
             let rank = |r: &str| match r {
                 "1k" => 1,
-                "2k" => 2,
+                "1.5k" => 2,
+                "2k" => 3,
                 _ => 0,
             };
             if rank(&res_l) > rank(max) {
@@ -422,62 +473,151 @@ pub enum VideoMode {
     ReferenceToVideo,
 }
 
-/// Validate a video generation request against the capability matrix.
-pub fn validate_video_generate(
-    model: ModelId,
-    mode: VideoMode,
-    resolution: Option<&str>,
-    duration: Option<u32>,
-    reference_count: usize,
-    audio_count: usize,
-) -> Result<()> {
-    let info = get(model);
+/// Full video generation validation input (Dec 2026 xAI Imagine spec).
+#[derive(Debug, Clone, Copy)]
+pub struct VideoValidation<'a> {
+    pub model: ModelId,
+    pub has_image: bool,
+    pub has_last_frame: bool,
+    pub keyframe_timestamps: &'a [f64],
+    pub reference_count: usize,
+    pub audio_count: usize,
+    pub aspect_ratio: Option<&'a str>,
+    pub resolution: Option<&'a str>,
+    pub duration: Option<u32>,
+}
+
+/// Validate a video generation request against the capability matrix (including
+/// Video 1.5 `last_frame`, `keyframes`, combined I2V+R2V, cinema aspect ratios,
+/// 1.5-lite limits, and legacy R2V 10s cap).
+pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
+    let info = get(v.model);
     let caps = &info.capabilities;
 
-    match mode {
-        VideoMode::TextToVideo if !caps.text_to_video => {
-            return Err(Error::invalid_mode(format!(
-                "{} does not support text-to-video",
-                model.as_str()
-            )));
-        }
-        VideoMode::ImageToVideo if !caps.image_to_video => {
-            return Err(Error::invalid_mode(format!(
-                "{} does not support image-to-video",
-                model.as_str()
-            )));
-        }
-        VideoMode::ReferenceToVideo if !caps.reference_to_video => {
-            return Err(Error::invalid_mode(format!(
-                "{} does not support reference-to-video",
-                model.as_str()
-            )));
-        }
-        _ => {}
-    }
-
-    if let Some(max_refs) = caps.max_reference_images {
-        if reference_count as u32 > max_refs {
-            return Err(Error::invalid_mode(format!(
-                "at most {max_refs} reference images allowed"
-            )));
-        }
-    } else if reference_count > 0 && mode == VideoMode::ReferenceToVideo {
+    if v.model.is_image() {
         return Err(Error::invalid_mode(format!(
-            "{} does not accept reference images",
-            model.as_str()
+            "{} is not a video model",
+            v.model.as_str()
         )));
     }
 
-    if audio_count > 0 {
+    let has_refs = v.reference_count > 0 || v.audio_count > 0;
+    let has_pinned_extras = v.has_last_frame || !v.keyframe_timestamps.is_empty();
+
+    if v.has_image && has_refs && v.model != ModelId::Video15 {
+        return Err(Error::invalid_mode(format!(
+            "cannot combine image with reference_images / reference_audios on {} (supported on grok-imagine-video-1.5)",
+            v.model.as_str()
+        )));
+    }
+
+    if has_refs && !caps.reference_to_video {
+        return Err(Error::invalid_mode(format!(
+            "{} does not support reference-to-video",
+            v.model.as_str()
+        )));
+    }
+    if v.has_image && !caps.image_to_video {
+        return Err(Error::invalid_mode(format!(
+            "{} does not support image-to-video",
+            v.model.as_str()
+        )));
+    }
+    if !v.has_image && !has_refs && !has_pinned_extras && !caps.text_to_video {
+        return Err(Error::invalid_mode(format!(
+            "{} does not support text-to-video",
+            v.model.as_str()
+        )));
+    }
+
+    if v.has_last_frame && !caps.pinned_frames {
+        return Err(Error::invalid_mode(format!(
+            "{} does not support last_frame (grok-imagine-video-1.5 only)",
+            v.model.as_str()
+        )));
+    }
+
+    if let Some(d) = v.duration {
+        if d < 1 {
+            return Err(Error::invalid_mode("duration must be >= 1"));
+        }
+        if let Some(max) = caps.max_duration_s {
+            if d > max {
+                return Err(Error::invalid_mode(format!("duration max is {max}s")));
+            }
+        }
+        if v.model == ModelId::Video && has_refs && d > LEGACY_R2V_MAX_DURATION_S {
+            return Err(Error::invalid_mode(format!(
+                "grok-imagine-video reference-to-video max duration is {LEGACY_R2V_MAX_DURATION_S}s (use grok-imagine-video-1.5 for up to 15s)"
+            )));
+        }
+    }
+
+    if !v.keyframe_timestamps.is_empty() {
+        let Some(max_kf) = caps.max_keyframes else {
+            return Err(Error::invalid_mode(format!(
+                "{} does not support keyframes (grok-imagine-video-1.5 only)",
+                v.model.as_str()
+            )));
+        };
+        if v.keyframe_timestamps.len() as u32 > max_kf {
+            return Err(Error::invalid_mode(format!(
+                "at most {max_kf} keyframes allowed (got {})",
+                v.keyframe_timestamps.len()
+            )));
+        }
+        let dur_s = v.duration.unwrap_or(8);
+        let dur_f = f64::from(dur_s);
+        let max_slot = i64::from(dur_s) * 3;
+        let mut seen_slots: Vec<(i64, f64)> = Vec::with_capacity(v.keyframe_timestamps.len());
+        for &t in v.keyframe_timestamps {
+            if !t.is_finite() || t <= 0.0 || t >= dur_f {
+                return Err(Error::invalid_mode(format!(
+                    "keyframe timestamp_s must be strictly inside (0, {dur_s}) (got {t})"
+                )));
+            }
+            let slot = (t * 3.0).round() as i64;
+            if slot <= 0 || slot >= max_slot {
+                return Err(Error::invalid_mode(format!(
+                    "keyframe timestamp_s={t} snaps onto clip endpoint on the 1/3s grid (use image / last_frame for endpoints)"
+                )));
+            }
+            if let Some((_, prev_t)) = seen_slots.iter().find(|(s, _)| *s == slot) {
+                return Err(Error::invalid_mode(format!(
+                    "keyframes at {prev_t}s and {t}s round to the same 1/3s grid slot; keep anchors at least 1/3s apart"
+                )));
+            }
+            seen_slots.push((slot, t));
+        }
+    }
+
+    if v.reference_count > 0 {
+        match caps.max_reference_images {
+            None => {
+                return Err(Error::invalid_mode(format!(
+                    "{} does not accept reference images",
+                    v.model.as_str()
+                )));
+            }
+            Some(max_refs) if v.reference_count as u32 > max_refs => {
+                return Err(Error::invalid_mode(format!(
+                    "at most {max_refs} reference images allowed on {}",
+                    v.model.as_str()
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+
+    if v.audio_count > 0 {
         match caps.max_reference_audios {
             None => {
                 return Err(Error::invalid_mode(format!(
-                    "{} does not accept reference_audios (preset voices are Video 1.5 R2V)",
-                    model.as_str()
+                    "{} does not accept reference_audios (preset voices are Video 1.5 only)",
+                    v.model.as_str()
                 )));
             }
-            Some(max) if audio_count as u32 > max => {
+            Some(max) if v.audio_count as u32 > max => {
                 return Err(Error::invalid_mode(format!(
                     "at most {max} reference voices allowed"
                 )));
@@ -486,23 +626,22 @@ pub fn validate_video_generate(
         }
     }
 
-    if let Some(res) = resolution {
+    if let Some(ar) = v.aspect_ratio.map(str::trim).filter(|s| !s.is_empty()) {
+        if !VIDEO_ASPECT_RATIOS
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(ar))
+        {
+            return Err(Error::invalid_mode(format!(
+                "invalid video aspect_ratio: {ar}"
+            )));
+        }
+    }
+
+    if let Some(res) = v.resolution.map(str::trim).filter(|s| !s.is_empty()) {
         if !VIDEO_RESOLUTIONS.contains(&res) {
             return Err(Error::invalid_mode(format!(
                 "invalid video resolution: {res}"
             )));
-        }
-        if res == "1080p" {
-            if model != ModelId::Video15 {
-                return Err(Error::invalid_mode(
-                    "1080p is only supported on grok-imagine-video-1.5 (text-to-video and image-to-video)",
-                ));
-            }
-            if mode == VideoMode::ReferenceToVideo {
-                return Err(Error::invalid_mode(
-                    "1080p is not supported on reference-to-video (max 720p)",
-                ));
-            }
         }
         if let Some(max) = caps.max_video_resolution {
             let rank = |r: &str| match r {
@@ -514,24 +653,48 @@ pub fn validate_video_generate(
             if rank(res) > rank(max) {
                 return Err(Error::invalid_mode(format!(
                     "{} max resolution is {max}",
-                    model.as_str()
+                    v.model.as_str()
                 )));
             }
         }
-    }
-
-    if let Some(d) = duration {
-        if d < 1 {
-            return Err(Error::invalid_mode("duration must be >= 1"));
-        }
-        if let Some(max) = caps.max_duration_s {
-            if d > max {
-                return Err(Error::invalid_mode(format!("duration max is {max}s")));
-            }
+        if res == "1080p" && (has_refs || has_pinned_extras) {
+            return Err(Error::invalid_mode(
+                "1080p is not supported with reference_images, reference_audios, last_frame, or keyframes (max 720p)",
+            ));
         }
     }
 
     Ok(())
+}
+
+/// Validate a video generation request against the capability matrix (legacy
+/// positional signature; prefer [`validate_video`] for pinned-frame checks).
+pub fn validate_video_generate(
+    model: ModelId,
+    mode: VideoMode,
+    resolution: Option<&str>,
+    duration: Option<u32>,
+    reference_count: usize,
+    audio_count: usize,
+) -> Result<()> {
+    let has_image = mode == VideoMode::ImageToVideo;
+    let effective_refs =
+        if mode == VideoMode::ReferenceToVideo && reference_count == 0 && audio_count == 0 {
+            1
+        } else {
+            reference_count
+        };
+    validate_video(&VideoValidation {
+        model,
+        has_image,
+        has_last_frame: false,
+        keyframe_timestamps: &[],
+        reference_count: effective_refs,
+        audio_count,
+        aspect_ratio: None,
+        resolution,
+        duration,
+    })
 }
 
 pub const VIDEO_EXTEND_MIN_S: u32 = 2;
@@ -673,6 +836,12 @@ mod tests {
     fn model_aliases_parse() {
         assert_eq!(ModelId::parse("quality").unwrap(), ModelId::ImageQuality);
         assert_eq!(ModelId::parse("1.5").unwrap(), ModelId::Video15);
+        assert_eq!(ModelId::parse("1.5-lite").unwrap(), ModelId::Video15Lite);
+        assert_eq!(ModelId::parse("lite").unwrap(), ModelId::Video15Lite);
+        assert_eq!(
+            ModelId::parse("grok-imagine-video-1.5-lite").unwrap(),
+            ModelId::Video15Lite
+        );
         assert_eq!(ModelId::parse("2.0").unwrap(), ModelId::Image20);
         assert_eq!(ModelId::parse("image-2.0").unwrap(), ModelId::Image20);
         assert_eq!(
@@ -685,6 +854,7 @@ mod tests {
         );
         assert!(ModelId::Image20.is_image());
         assert!(!ModelId::Video.is_image());
+        assert!(!ModelId::Video15Lite.is_image());
     }
 
     #[test]
@@ -695,19 +865,34 @@ mod tests {
             ModelId::Image20,
             ModelId::Video,
             ModelId::Video15,
+            ModelId::Video15Lite,
         ] {
             assert_eq!(get(id).id, id.as_str());
         }
-        assert_eq!(catalog().len(), 5);
+        assert_eq!(catalog().len(), 6);
         assert!((get(ModelId::Image20).approx_usd_unit - 0.04).abs() < f64::EPSILON);
         assert!(get(ModelId::Image20).capabilities.quality_param);
+        assert_eq!(
+            get(ModelId::Image20).capabilities.max_source_images,
+            Some(5)
+        );
         assert!(!get(ModelId::ImageQuality).capabilities.quality_param);
         assert!(get(ModelId::Video15).capabilities.text_to_video);
         assert!(get(ModelId::Video15).capabilities.reference_to_video);
+        assert!(get(ModelId::Video15).capabilities.pinned_frames);
+        assert_eq!(get(ModelId::Video15).capabilities.max_keyframes, Some(4));
+        assert_eq!(
+            get(ModelId::Video15).capabilities.max_reference_images,
+            Some(14)
+        );
         assert_eq!(
             get(ModelId::Video15).capabilities.max_reference_audios,
             Some(3)
         );
+        assert!(get(ModelId::Video15Lite).capabilities.text_to_video);
+        assert!(get(ModelId::Video15Lite).capabilities.image_to_video);
+        assert!(!get(ModelId::Video15Lite).capabilities.reference_to_video);
+        assert!(!get(ModelId::Video15Lite).capabilities.pinned_frames);
     }
 
     #[test]
@@ -723,6 +908,26 @@ mod tests {
             0
         )
         .is_ok());
+        assert!(validate_image(
+            ModelId::Image20,
+            false,
+            Some("21:9"),
+            Some("1.5k"),
+            None,
+            1,
+            0
+        )
+        .is_ok());
+        assert!(validate_image(
+            ModelId::Image20,
+            false,
+            Some("5:2"),
+            Some("1.5K"),
+            None,
+            1,
+            0
+        )
+        .is_ok());
         assert!(
             validate_image(ModelId::Image, false, Some("16:9"), Some("1K"), None, 1, 0).is_ok()
         );
@@ -731,7 +936,7 @@ mod tests {
             validate_image(ModelId::Video15, false, None, None, None, 1, 0).is_err(),
             "video model is not an image model"
         );
-        assert!(validate_image(ModelId::Image, false, Some("21:9"), None, None, 1, 0).is_err());
+        assert!(validate_image(ModelId::Image, false, Some("7:3"), None, None, 1, 0).is_err());
         assert!(validate_image(ModelId::Image, false, None, Some("4k"), None, 1, 0).is_err());
         assert!(validate_image(ModelId::Image, false, None, None, None, 0, 0).is_err());
         assert!(validate_image(ModelId::Image, false, None, None, None, 11, 0).is_err());
@@ -746,8 +951,195 @@ mod tests {
         )
         .is_err());
         assert!(validate_image(ModelId::Image20, true, None, None, None, 1, 0).is_err());
-        assert!(validate_image(ModelId::Image20, true, None, None, None, 1, 4).is_err());
-        assert!(validate_image(ModelId::Image20, true, None, None, None, 1, 3).is_ok());
+        assert!(validate_image(ModelId::Image20, true, None, None, None, 1, 5).is_ok());
+        assert!(validate_image(ModelId::Image20, true, None, None, None, 1, 6).is_err());
+        assert!(validate_image(ModelId::Image, true, None, None, None, 1, 3).is_ok());
+        assert!(validate_image(ModelId::Image, true, None, None, None, 1, 4).is_err());
+    }
+
+    #[test]
+    fn video_15_dec_2026_pinned_frames_refs_and_cinema_ratios() {
+        // Video 1.5 allows combining image + last_frame + keyframes + 14 refs + 3 voices @ 720p in 21:9 / 5:2
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: true,
+            has_last_frame: true,
+            keyframe_timestamps: &[1.0, 3.0, 5.0, 7.0],
+            reference_count: 14,
+            audio_count: 3,
+            aspect_ratio: Some("21:9"),
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_ok());
+
+        // 5:2 cinema ratio accepted
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: Some("5:2"),
+            resolution: Some("1080p"),
+            duration: Some(15),
+        })
+        .is_ok());
+
+        // 15 refs rejected on 1.5
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 15,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // 1080p rejected when last_frame or keyframes are present
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: true,
+            has_last_frame: true,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("1080p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // Keyframe grid collisions & bounds
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[2.0, 2.1],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[0.0],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[0.1], // snaps to slot 0
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[1.0, 2.0, 3.0, 4.0, 5.0], // > 4
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // Video 1.5 Lite allows 1080p T2V/I2V, rejects refs/voices/last_frame/keyframes
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15Lite,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: Some("21:9"),
+            resolution: Some("1080p"),
+            duration: Some(15),
+        })
+        .is_ok());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15Lite,
+            has_image: false,
+            has_last_frame: true,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15Lite,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 1,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // Legacy Video caps R2V at 10s & 7 refs, rejects combining image + refs
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 7,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(10),
+        })
+        .is_ok());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 1,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(11),
+        })
+        .is_err());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 1,
+            audio_count: 0,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
     }
 
     #[test]

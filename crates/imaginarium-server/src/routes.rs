@@ -9,7 +9,7 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use imaginarium_core::client::{
     ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest, VideoExtendRequest,
-    VideoGenerateRequest,
+    VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
@@ -236,13 +236,27 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
 }
 
 #[derive(Debug, Deserialize)]
+struct VideoKeyframeBody {
+    image: String,
+    timestamp_s: f64,
+}
+
+#[derive(Debug, Deserialize)]
 struct VideoGenBody {
     prompt: Option<String>,
     model: Option<String>,
     image: Option<String>,
+    /// Video 1.5 closing frame pin (`last_frame`).
+    last_frame: Option<String>,
+    /// Video 1.5 mid-video keyframe anchors (max 4, 0 < timestamp_s < duration).
+    keyframes: Option<Vec<VideoKeyframeBody>>,
     reference_images: Option<Vec<String>>,
     /// Video 1.5 preset voice_ids (max 3). Audio-only R2V is valid.
     reference_audios: Option<Vec<String>>,
+    /// Shorthand for a single `reference_audios` entry (MCP parity).
+    voice_id: Option<String>,
+    /// Alias for `voice_id`.
+    voice: Option<String>,
     duration: Option<u32>,
     aspect_ratio: Option<String>,
     resolution: Option<String>,
@@ -277,7 +291,38 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
-    let reference_audios = match parse_reference_audios(body.reference_audios.unwrap_or_default()) {
+    let last_frame = match body
+        .last_frame
+        .as_deref()
+        .map(|s| media_from_node_input(s, &lib_root))
+        .transpose()
+    {
+        Ok(v) => v,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let keyframes = match body
+        .keyframes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|kf| {
+            media_from_node_input(&kf.image, &lib_root).map(|img| VideoKeyframe {
+                image: img,
+                timestamp_s: kf.timestamp_s,
+            })
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        Ok(v) => v,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let raw_audios = match body.reference_audios {
+        Some(v) if !v.is_empty() => v,
+        _ => match body.voice_id.or(body.voice) {
+            Some(one) => vec![one],
+            None => Vec::new(),
+        },
+    };
+    let reference_audios = match parse_reference_audios(raw_audios) {
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
@@ -293,6 +338,8 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
                 model,
                 explicit_model: explicit,
                 image,
+                last_frame,
+                keyframes,
                 reference_images: refs,
                 reference_audios,
                 duration: body.duration,
