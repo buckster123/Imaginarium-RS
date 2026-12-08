@@ -12,8 +12,8 @@ use serde_json::{json, Value};
 use tracing::{debug, info};
 
 use crate::client::{
-    ImageEditRequest, ImageGenerateRequest, VideoEditRequest, VideoExtendRequest,
-    VideoGenerateRequest,
+    ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest, ImageUpscaleRequest,
+    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest,
 };
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -21,8 +21,8 @@ use crate::estimate;
 use crate::jobs::{self, JobStore};
 use crate::library::{self, Library};
 use crate::models::{
-    self, validate_image, validate_image_extras, validate_video, ImageBackground, ModelId,
-    ProviderId, ThinkingLevel, VideoValidation,
+    self, validate_image, validate_image_extras, validate_image_power_options, validate_video,
+    ImageBackground, ImageOutputFormat, ModelId, ProviderId, ThinkingLevel, VideoValidation,
 };
 use crate::provider::MediaProvider;
 use crate::rate_limit::RateLimiter;
@@ -223,9 +223,21 @@ impl GoogleClient {
         thinking_level: Option<ThinkingLevel>,
         google_search: bool,
         previous_interaction_id: Option<&str>,
+        output_format: ImageOutputFormat,
     ) {
         if let Some(bg) = background {
             rf["background"] = json!(bg.as_str());
+        }
+        if output_format == ImageOutputFormat::Svg {
+            rf["mime_type"] = json!("image/svg+xml");
+            if !payload
+                .get("generation_config")
+                .is_some_and(Value::is_object)
+            {
+                payload["generation_config"] = json!({});
+            }
+            payload["generation_config"]["image_config"] = json!({ "task": "svg_layering" });
+            payload["response_modalities"] = json!(["text", "image"]);
         }
         if let Some(tl) = thinking_level {
             if !payload
@@ -245,6 +257,50 @@ impl GoogleClient {
         {
             payload["previous_interaction_id"] = json!(prev);
         }
+    }
+
+    fn read_inline_bytes(media: &MediaRef) -> Result<Option<Vec<u8>>> {
+        match media {
+            MediaRef::Path { path } => {
+                let raw = std::fs::read(path)
+                    .map_err(|e| Error::other(format!("failed to read media {path}: {e}")))?;
+                Ok(Some(raw))
+            }
+            MediaRef::Url { url } => {
+                if let Some(rest) = url.trim().strip_prefix("data:") {
+                    let (_, b64) = rest
+                        .split_once(',')
+                        .ok_or_else(|| Error::other("malformed data URL"))?;
+                    let raw = base64::engine::general_purpose::STANDARD
+                        .decode(b64.trim())
+                        .map_err(|e| Error::other(format!("malformed data URL base64: {e}")))?;
+                    Ok(Some(raw))
+                } else {
+                    Ok(None)
+                }
+            }
+            MediaRef::FileId { .. } => Ok(None),
+        }
+    }
+
+    fn validate_hard_mask(base: &MediaRef, mask: &MediaRef) -> Result<()> {
+        if let Some(mask_bytes) = Self::read_inline_bytes(mask)? {
+            let Some((mw, mh)) = library::png_dimensions(&mask_bytes) else {
+                return Err(Error::invalid_mode(
+                    "hard mask must be a lossless PNG image (white >127 = edit, black <=127 = keep)",
+                ));
+            };
+            if let Some(base_bytes) = Self::read_inline_bytes(base)? {
+                if let Some((bw, bh)) = library::png_dimensions(&base_bytes) {
+                    if (mw, mh) != (bw, bh) {
+                        return Err(Error::invalid_mode(format!(
+                            "mask dimensions ({mw}x{mh}) must match base image dimensions ({bw}x{bh})"
+                        )));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn build_image_generate_payload(
@@ -278,6 +334,7 @@ impl GoogleClient {
             req.thinking_level,
             req.google_search,
             resolved_prev_id,
+            req.output_format,
         );
         payload["response_format"] = rf;
         payload
@@ -288,9 +345,31 @@ impl GoogleClient {
         req: &ImageEditRequest,
         resolved_prev_id: Option<&str>,
     ) -> Result<Value> {
-        let mut input_parts = Vec::with_capacity(req.images.len() + 1);
-        for img in &req.images {
-            input_parts.push(self.media_ref_to_part(img, "image")?);
+        let mut input_parts = Vec::with_capacity(req.images.len() + 2);
+        if let Some(mask_ref) = &req.mask {
+            let base = req
+                .images
+                .first()
+                .ok_or_else(|| Error::invalid_mode("image edit with mask requires a base image"))?;
+            Self::validate_hard_mask(base, mask_ref)?;
+            let mut base_part = self.media_ref_to_part(base, "image")?;
+            base_part["annotations"] =
+                json!([{ "type": "image_metadata", "reference_type": "base_image" }]);
+            input_parts.push(base_part);
+
+            let mut mask_part = self.media_ref_to_part(mask_ref, "image")?;
+            mask_part["mime_type"] = json!("image/png");
+            mask_part["annotations"] =
+                json!([{ "type": "image_metadata", "reference_type": "mask" }]);
+            input_parts.push(mask_part);
+
+            for extra in req.images.iter().skip(1) {
+                input_parts.push(self.media_ref_to_part(extra, "image")?);
+            }
+        } else {
+            for img in &req.images {
+                input_parts.push(self.media_ref_to_part(img, "image")?);
+            }
         }
         input_parts.push(json!({ "type": "text", "text": req.prompt }));
 
@@ -320,9 +399,288 @@ impl GoogleClient {
             req.thinking_level,
             req.google_search,
             resolved_prev_id,
+            req.output_format,
         );
         payload["response_format"] = rf;
         Ok(payload)
+    }
+
+    pub(crate) fn build_image_decompose_payload(
+        &self,
+        req: &ImageDecomposeRequest,
+    ) -> Result<Value> {
+        let prompt_text = req
+            .prompt
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(
+                "Decompose this flat image into separate full-canvas visual layers: clean inpainted background (layer 0), foreground subjects, objects, and text elements.",
+            );
+        let img_part = self.media_ref_to_part(&req.image, "image")?;
+        let mut rf = json!({
+            "type": "image",
+            "task": "layer_decomposition",
+            "mime_type": "image/png",
+        });
+        if let Some(sz) = Self::map_google_image_size(req.resolution.as_deref()) {
+            rf["image_size"] = json!(sz);
+        }
+        let tl = req.thinking_level.unwrap_or(ThinkingLevel::High);
+        Ok(json!({
+            "model": req.model.as_str(),
+            "input": [
+                img_part,
+                { "type": "text", "text": prompt_text }
+            ],
+            "generation_config": {
+                "thinking_level": tl.as_str(),
+                "image_config": { "task": "layer_decomposition" }
+            },
+            "response_format": rf,
+        }))
+    }
+
+    pub(crate) fn build_image_upscale_payload(&self, req: &ImageUpscaleRequest) -> Result<Value> {
+        let img_part = self.media_ref_to_part(&req.image, "image")?;
+        let sz = Self::map_google_image_size(Some(&req.resolution)).ok_or_else(|| {
+            Error::invalid_mode(format!(
+                "upscale resolution must be 2k, 4k, or 8k (got {})",
+                req.resolution
+            ))
+        })?;
+        if sz == "1K" {
+            return Err(Error::invalid_mode(
+                "upscale target resolution must be 2k, 4k, or 8k",
+            ));
+        }
+        let mut rf = json!({
+            "type": "image",
+            "mime_type": "image/png",
+            "image_size": sz,
+        });
+        if let Some(gcs) = req
+            .gcs_uri
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            rf["delivery"] = json!("uri");
+            rf["gcs_uri"] = json!(gcs);
+        }
+        Ok(json!({
+            "model": req.model.as_str(),
+            "input": [img_part],
+            "generation_config": {
+                "image_config": { "task": "upscale" }
+            },
+            "response_format": rf,
+        }))
+    }
+
+    async fn persist_extracted_images(
+        &self,
+        job_id: &JobId,
+        job_dir: &Path,
+        extracted: Vec<ExtractedMedia>,
+    ) -> Result<Vec<Asset>> {
+        let mut assets = Vec::with_capacity(extracted.len());
+        let mut wrote_thumb = false;
+        for (i, item) in extracted.into_iter().enumerate() {
+            let bytes = if let Some(b64) = &item.data_b64 {
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| Error::other(format!("google image base64 decode: {e}")))?
+            } else if let Some(uri) = &item.uri {
+                if uri.starts_with("gs://") {
+                    assets.push(Asset {
+                        id: AssetId::new(),
+                        kind: AssetKind::Image,
+                        local_path: None,
+                        content_url: None,
+                        upstream_url: Some(uri.clone()),
+                        file_id: None,
+                        public_url: None,
+                        mime_type: Some(item.mime_type.unwrap_or_else(|| "image/png".into())),
+                    });
+                    continue;
+                }
+                self.download_uri_bytes(uri).await?
+            } else {
+                continue;
+            };
+            let ext = match item.mime_type.as_deref() {
+                Some("image/svg+xml") => "svg",
+                Some("image/jpeg") | Some("image/jpg") => "jpg",
+                Some("image/webp") => "webp",
+                _ => library::sniff_ext(&bytes).unwrap_or("png"),
+            };
+            let dest = job_dir.join(format!("{i:02}.{ext}"));
+            std::fs::write(&dest, &bytes)?;
+            if !wrote_thumb && ext != "svg" {
+                let _ = crate::craft_video::generate_thumb(&dest, &job_dir.join("thumb.jpg"));
+                wrote_thumb = true;
+            }
+            let mime = item
+                .mime_type
+                .unwrap_or_else(|| library::mime_for_ext(ext).to_string());
+            assets.push(Asset {
+                id: AssetId::new(),
+                kind: AssetKind::Image,
+                local_path: Some(dest.display().to_string()),
+                content_url: Some(Library::content_url(job_id, i)),
+                upstream_url: item.uri,
+                file_id: None,
+                public_url: None,
+                mime_type: Some(mime),
+            });
+        }
+        Ok(assets)
+    }
+
+    pub async fn image_decompose(
+        &self,
+        req: ImageDecomposeRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        if !models::get(req.model).capabilities.layer_decomposition {
+            return Err(Error::invalid_mode(format!(
+                "layer decomposition is only supported on gemini-nano-banana-3 (got {})",
+                req.model.as_str()
+            )));
+        }
+        validate_image(req.model, true, None, req.resolution.as_deref(), None, 1, 1)?;
+        let pre_cost =
+            estimate::estimate_image_with_resolution(req.model, 4, req.resolution.as_deref());
+        self.check_rate()?;
+        self.check_spend(store, pre_cost.estimated_usd)?;
+
+        let prompt_label = req
+            .prompt
+            .clone()
+            .unwrap_or_else(|| "layer decomposition".into());
+        let mut job = jobs::pending_job(
+            JobMode::ImageEdit,
+            req.model.as_str(),
+            Some(prompt_label.clone()),
+        );
+        job.status = JobStatus::Running;
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+
+        let payload = match self.build_image_decompose_payload(&req) {
+            Ok(p) => p,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
+        let body = match self.post_interaction(&payload).await {
+            Ok(v) => v,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
+        job.upstream_request_id = body.get("id").and_then(Value::as_str).map(str::to_string);
+        let extracted = extract_interaction_media(&body, "image");
+        if extracted.is_empty() {
+            return self.fail_job_err(
+                job,
+                store,
+                Error::other("Google layer decomposition succeeded but returned no layer images"),
+            );
+        }
+
+        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let _ = library.write_prompt(&job_dir, &prompt_label);
+        let assets = self
+            .persist_extracted_images(&job.job_id, &job_dir, extracted)
+            .await?;
+        let actual_cost = estimate::estimate_image_with_resolution(
+            req.model,
+            assets.len().max(1) as u32,
+            req.resolution.as_deref(),
+        );
+
+        job.ok = true;
+        job.status = JobStatus::Done;
+        job.assets = assets;
+        job.usage = Some(UsageInfo {
+            estimated_usd: Some(actual_cost.estimated_usd),
+            upstream_ticks: None,
+        });
+        job.completed_at = Some(Utc::now());
+        let _ = library.write_meta(&job_dir, &job);
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+        info!(job_id = %job.job_id, layers = job.assets.len(), "Google image decompose done");
+        Ok(job)
+    }
+
+    pub async fn image_upscale(
+        &self,
+        req: ImageUpscaleRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        if !models::get(req.model).capabilities.upscale {
+            return Err(Error::invalid_mode(format!(
+                "direct upscale is only supported on gemini-nano-banana-3 (got {})",
+                req.model.as_str()
+            )));
+        }
+        validate_image(req.model, true, None, Some(&req.resolution), None, 1, 1)?;
+        let cost = estimate::estimate_image_with_resolution(req.model, 1, Some(&req.resolution));
+        self.check_rate()?;
+        self.check_spend(store, cost.estimated_usd)?;
+
+        let prompt_label = format!("upscale to {}", req.resolution);
+        let mut job = jobs::pending_job(
+            JobMode::ImageEdit,
+            req.model.as_str(),
+            Some(prompt_label.clone()),
+        );
+        job.status = JobStatus::Running;
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+
+        let payload = match self.build_image_upscale_payload(&req) {
+            Ok(p) => p,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
+        let body = match self.post_interaction(&payload).await {
+            Ok(v) => v,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
+        job.upstream_request_id = body.get("id").and_then(Value::as_str).map(str::to_string);
+        let extracted = extract_interaction_media(&body, "image");
+        if extracted.is_empty() {
+            return self.fail_job_err(
+                job,
+                store,
+                Error::other("Google image upscale succeeded but returned no image data"),
+            );
+        }
+
+        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let _ = library.write_prompt(&job_dir, &prompt_label);
+        let assets = self
+            .persist_extracted_images(&job.job_id, &job_dir, extracted)
+            .await?;
+
+        job.ok = true;
+        job.status = JobStatus::Done;
+        job.assets = assets;
+        job.usage = Some(UsageInfo {
+            estimated_usd: Some(cost.estimated_usd),
+            upstream_ticks: None,
+        });
+        job.completed_at = Some(Utc::now());
+        let _ = library.write_meta(&job_dir, &job);
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+        info!(job_id = %job.job_id, res = %req.resolution, "Google image upscale done");
+        Ok(job)
     }
 
     pub(crate) fn build_video_generate_payload(
@@ -661,6 +1019,22 @@ pub(crate) fn extract_interaction_media(body: &Value, expected_type: &str) -> Ve
         }
     }
     if out.is_empty() {
+        if let Some(imgs) = body.get("output_images").and_then(Value::as_array) {
+            for part in imgs {
+                if expected_type == "image" {
+                    out.push(ExtractedMedia {
+                        data_b64: part.get("data").and_then(Value::as_str).map(str::to_string),
+                        uri: part.get("uri").and_then(Value::as_str).map(str::to_string),
+                        mime_type: part
+                            .get("mime_type")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    });
+                }
+            }
+        }
+    }
+    if out.is_empty() {
         let key = if expected_type == "video" {
             "output_video"
         } else {
@@ -710,6 +1084,13 @@ impl MediaProvider for GoogleClient {
             req.google_search,
             resolved_prev.is_some(),
         )?;
+        validate_image_power_options(
+            req.model,
+            req.output_format,
+            false,
+            req.google_search,
+            resolved_prev.is_some(),
+        )?;
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
@@ -749,38 +1130,9 @@ impl MediaProvider for GoogleClient {
 
         let job_dir = library.ensure_job_dir(&job.job_id)?;
         let _ = library.write_prompt(&job_dir, &req.prompt);
-        let mut assets = Vec::with_capacity(extracted.len());
-        for (i, item) in extracted.into_iter().enumerate() {
-            let bytes = if let Some(b64) = &item.data_b64 {
-                base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map_err(|e| Error::other(format!("google image base64 decode: {e}")))?
-            } else if let Some(uri) = &item.uri {
-                self.download_uri_bytes(uri).await?
-            } else {
-                continue;
-            };
-            let ext = match item.mime_type.as_deref() {
-                Some("image/jpeg") | Some("image/jpg") => "jpg",
-                Some("image/webp") => "webp",
-                _ => "png",
-            };
-            let dest = job_dir.join(format!("{i:02}.{ext}"));
-            std::fs::write(&dest, &bytes)?;
-            if i == 0 {
-                let _ = crate::craft_video::generate_thumb(&dest, &job_dir.join("thumb.jpg"));
-            }
-            assets.push(Asset {
-                id: AssetId::new(),
-                kind: AssetKind::Image,
-                local_path: Some(dest.display().to_string()),
-                content_url: Some(Library::content_url(&job.job_id, i)),
-                upstream_url: item.uri,
-                file_id: None,
-                public_url: None,
-                mime_type: Some(item.mime_type.unwrap_or_else(|| "image/png".into())),
-            });
-        }
+        let assets = self
+            .persist_extracted_images(&job.job_id, &job_dir, extracted)
+            .await?;
 
         job.ok = true;
         job.status = JobStatus::Done;
@@ -819,6 +1171,13 @@ impl MediaProvider for GoogleClient {
             req.model,
             req.background,
             req.thinking_level,
+            req.google_search,
+            resolved_prev.is_some(),
+        )?;
+        validate_image_power_options(
+            req.model,
+            req.output_format,
+            req.mask.is_some(),
             req.google_search,
             resolved_prev.is_some(),
         )?;
@@ -864,38 +1223,9 @@ impl MediaProvider for GoogleClient {
 
         let job_dir = library.ensure_job_dir(&job.job_id)?;
         let _ = library.write_prompt(&job_dir, &req.prompt);
-        let mut assets = Vec::with_capacity(extracted.len());
-        for (i, item) in extracted.into_iter().enumerate() {
-            let bytes = if let Some(b64) = &item.data_b64 {
-                base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map_err(|e| Error::other(format!("google image base64 decode: {e}")))?
-            } else if let Some(uri) = &item.uri {
-                self.download_uri_bytes(uri).await?
-            } else {
-                continue;
-            };
-            let ext = match item.mime_type.as_deref() {
-                Some("image/jpeg") | Some("image/jpg") => "jpg",
-                Some("image/webp") => "webp",
-                _ => "png",
-            };
-            let dest = job_dir.join(format!("{i:02}.{ext}"));
-            std::fs::write(&dest, &bytes)?;
-            if i == 0 {
-                let _ = crate::craft_video::generate_thumb(&dest, &job_dir.join("thumb.jpg"));
-            }
-            assets.push(Asset {
-                id: AssetId::new(),
-                kind: AssetKind::Image,
-                local_path: Some(dest.display().to_string()),
-                content_url: Some(Library::content_url(&job.job_id, i)),
-                upstream_url: item.uri,
-                file_id: None,
-                public_url: None,
-                mime_type: Some(item.mime_type.unwrap_or_else(|| "image/png".into())),
-            });
-        }
+        let assets = self
+            .persist_extracted_images(&job.job_id, &job_dir, extracted)
+            .await?;
 
         job.ok = true;
         job.status = JobStatus::Done;
@@ -1309,6 +1639,7 @@ mod tests {
             thinking_level: Some(ThinkingLevel::High),
             google_search: true,
             previous_interaction_id: Some("v1_prev_turn".into()),
+            output_format: ImageOutputFormat::Png,
         };
         let p = g.build_image_generate_payload(&img_req, Some("v1_prev_turn"));
         assert_eq!(p["model"], "gemini-nano-banana-3");
@@ -1319,6 +1650,116 @@ mod tests {
         assert_eq!(p["generation_config"]["thinking_level"], "high");
         assert_eq!(p["tools"][0]["type"], "google_search");
         assert_eq!(p["previous_interaction_id"], "v1_prev_turn");
+
+        let svg_req = ImageGenerateRequest {
+            prompt: "editorial poster".into(),
+            model: ModelId::GeminiNanoBanana3,
+            n: 1,
+            aspect_ratio: Some("3:4".into()),
+            resolution: Some("2k".into()),
+            quality: None,
+            response_format: crate::client::ResponseFormat::Url,
+            background: None,
+            thinking_level: Some(ThinkingLevel::Medium),
+            google_search: false,
+            previous_interaction_id: None,
+            output_format: ImageOutputFormat::Svg,
+        };
+        let sp = g.build_image_generate_payload(&svg_req, None);
+        assert_eq!(sp["response_format"]["mime_type"], "image/svg+xml");
+        assert_eq!(
+            sp["generation_config"]["image_config"]["task"],
+            "svg_layering"
+        );
+        assert_eq!(sp["response_modalities"], json!(["text", "image"]));
+
+        let make_png = |w: u32, h: u32| -> String {
+            let mut buf = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+            buf.extend_from_slice(&13u32.to_be_bytes());
+            buf.extend_from_slice(b"IHDR");
+            buf.extend_from_slice(&w.to_be_bytes());
+            buf.extend_from_slice(&h.to_be_bytes());
+            buf.extend_from_slice(&[8, 6, 0, 0, 0]);
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(buf)
+            )
+        };
+        let mask_ok = ImageEditRequest {
+            prompt: "replace masked area with brass compass".into(),
+            model: ModelId::GeminiNanoBanana3,
+            images: vec![MediaRef::Url {
+                url: make_png(64, 64),
+            }],
+            mask: Some(MediaRef::Url {
+                url: make_png(64, 64),
+            }),
+            n: 1,
+            aspect_ratio: None,
+            resolution: Some("2k".into()),
+            quality: None,
+            response_format: crate::client::ResponseFormat::Url,
+            background: None,
+            thinking_level: None,
+            google_search: false,
+            previous_interaction_id: None,
+            output_format: ImageOutputFormat::Png,
+        };
+        let mp = g.build_image_edit_payload(&mask_ok, None).unwrap();
+        assert_eq!(
+            mp["input"][0]["annotations"][0]["reference_type"],
+            "base_image"
+        );
+        assert_eq!(mp["input"][1]["annotations"][0]["reference_type"], "mask");
+
+        let mut mask_bad = mask_ok.clone();
+        mask_bad.mask = Some(MediaRef::Url {
+            url: make_png(32, 32),
+        });
+        assert!(g.build_image_edit_payload(&mask_bad, None).is_err());
+
+        let decomp = g
+            .build_image_decompose_payload(&ImageDecomposeRequest {
+                image: MediaRef::Url {
+                    url: make_png(64, 64),
+                },
+                prompt: None,
+                model: ModelId::GeminiNanoBanana3,
+                resolution: Some("2k".into()),
+                thinking_level: None,
+            })
+            .unwrap();
+        assert_eq!(decomp["response_format"]["task"], "layer_decomposition");
+        assert!(decomp["response_format"].get("background").is_none());
+        assert_eq!(decomp["generation_config"]["thinking_level"], "high");
+
+        let up = g
+            .build_image_upscale_payload(&ImageUpscaleRequest {
+                image: MediaRef::Url {
+                    url: make_png(64, 64),
+                },
+                model: ModelId::GeminiNanoBanana3,
+                resolution: "8k".into(),
+                gcs_uri: Some("gs://my-bucket/out".into()),
+            })
+            .unwrap();
+        assert_eq!(up["generation_config"]["image_config"]["task"], "upscale");
+        assert_eq!(up["response_format"]["image_size"], "8K");
+        assert_eq!(up["response_format"]["delivery"], "uri");
+        assert_eq!(up["response_format"]["gcs_uri"], "gs://my-bucket/out");
+
+        let layers_body = json!({
+            "id": "v1_layers",
+            "output_images": [
+                { "mime_type": "image/png", "data": "LAYER0" },
+                { "mime_type": "image/png", "data": "LAYER1" },
+                { "mime_type": "image/png", "data": "LAYER2" }
+            ]
+        });
+        let layers = extract_interaction_media(&layers_body, "image");
+        assert_eq!(layers.len(), 3);
+        assert_eq!(layers[0].data_b64.as_deref(), Some("LAYER0"));
+        assert_eq!(layers[2].data_b64.as_deref(), Some("LAYER2"));
 
         let vid_req = VideoGenerateRequest {
             prompt: Some("dolly zoom".into()),

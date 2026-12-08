@@ -8,16 +8,16 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use imaginarium_core::client::{
-    ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest, VideoExtendRequest,
-    VideoGenerateRequest, VideoKeyframe,
+    ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest, ImageUpscaleRequest,
+    ResponseFormat, VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
 use imaginarium_core::library::media_from_node_input;
 use imaginarium_core::models::{
-    parse_model_selector, parse_optional_image_background, parse_optional_image_quality,
-    parse_optional_thinking_level, parse_reference_audios, validate_image, validate_image_extras,
-    ModelId,
+    parse_model_selector, parse_optional_image_background, parse_optional_image_output_format,
+    parse_optional_image_quality, parse_optional_thinking_level, parse_reference_audios,
+    validate_image, validate_image_extras, validate_image_power_options, ModelId,
 };
 use imaginarium_core::tokens::TokenScope;
 use imaginarium_core::types::{JobId, JobMode, JobResult, JobStatus, MediaRef};
@@ -37,6 +37,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/estimate", post(estimate_handler))
         .route("/v1/images/generations", post(image_gen))
         .route("/v1/images/edits", post(image_edit))
+        .route("/v1/images/decompose", post(image_decompose))
+        .route("/v1/images/upscale", post(image_upscale))
         .route("/v1/videos/generations", post(video_gen))
         .route("/v1/videos/edits", post(video_edit))
         .route("/v1/videos/extensions", post(video_extend))
@@ -137,6 +139,8 @@ struct ImageGenBody {
     /// Multi-turn continuation (`job_id` / `library:{job_id}` or raw Google interaction id).
     #[serde(alias = "previous_interaction_id")]
     continue_job: Option<String>,
+    /// Output format: `png` (default) or `svg` (Nano Banana 3 `svg_layering`).
+    output_format: Option<String>,
 }
 
 async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>) -> Response {
@@ -156,7 +160,16 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
         Ok(t) => t,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
+    let output_format = match parse_optional_image_output_format(body.output_format.as_deref()) {
+        Ok(f) => f,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
     let n = body.n.unwrap_or(1);
+    let has_prev = body
+        .continue_job
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
     if let Err(e) = validate_image(
         model,
         false,
@@ -173,11 +186,13 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
         background,
         thinking_level,
         body.google_search,
-        body.continue_job
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty()),
+        has_prev,
     ) {
+        return err_response(StatusCode::BAD_REQUEST, e);
+    }
+    if let Err(e) =
+        validate_image_power_options(model, output_format, false, body.google_search, has_prev)
+    {
         return err_response(StatusCode::BAD_REQUEST, e);
     }
     let jobs = match JobStore::open(&state.cfg.db_path()) {
@@ -199,6 +214,7 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
                 thinking_level,
                 google_search: body.google_search,
                 previous_interaction_id: body.continue_job,
+                output_format,
             },
             &state.library,
             Some(&jobs),
@@ -214,6 +230,8 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
 struct ImageEditBody {
     prompt: String,
     images: Vec<String>,
+    /// Optional binary PNG mask (`library:{job_id}`, data URL, or URL — Nano Banana 3 only).
+    mask: Option<String>,
     model: Option<String>,
     n: Option<u32>,
     aspect_ratio: Option<String>,
@@ -230,6 +248,8 @@ struct ImageEditBody {
     /// Multi-turn continuation (`job_id` / `library:{job_id}` or raw Google interaction id).
     #[serde(alias = "previous_interaction_id")]
     continue_job: Option<String>,
+    /// Output format: `png` (default) or `svg` (Nano Banana 3 `svg_layering`).
+    output_format: Option<String>,
 }
 
 async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBody>) -> Response {
@@ -249,7 +269,21 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
         Ok(t) => t,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
+    let output_format = match parse_optional_image_output_format(body.output_format.as_deref()) {
+        Ok(f) => f,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
     let n = body.n.unwrap_or(1);
+    let has_prev = body
+        .continue_job
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
+    let has_mask = body
+        .mask
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty());
     if let Err(e) = validate_image(
         model,
         true,
@@ -266,11 +300,13 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
         background,
         thinking_level,
         body.google_search,
-        body.continue_job
-            .as_deref()
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty()),
+        has_prev,
     ) {
+        return err_response(StatusCode::BAD_REQUEST, e);
+    }
+    if let Err(e) =
+        validate_image_power_options(model, output_format, has_mask, body.google_search, has_prev)
+    {
         return err_response(StatusCode::BAD_REQUEST, e);
     }
     let lib_root = state.cfg.library_dir();
@@ -281,6 +317,17 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
         .collect::<std::result::Result<Vec<_>, _>>()
     {
         Ok(r) => r,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let mask_ref = match body
+        .mask
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| media_from_node_input(s, &lib_root))
+        .transpose()
+    {
+        Ok(m) => m,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
     let jobs = match JobStore::open(&state.cfg.db_path()) {
@@ -294,6 +341,7 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
                 prompt: body.prompt,
                 model,
                 images: refs,
+                mask: mask_ref,
                 n,
                 aspect_ratio: body.aspect_ratio,
                 resolution: body.resolution,
@@ -303,6 +351,101 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
                 thinking_level,
                 google_search: body.google_search,
                 previous_interaction_id: body.continue_job,
+                output_format,
+            },
+            &state.library,
+            Some(&jobs),
+        )
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ImageDecomposeBody {
+    image: String,
+    prompt: Option<String>,
+    model: Option<String>,
+    resolution: Option<String>,
+    thinking_level: Option<String>,
+}
+
+async fn image_decompose(
+    State(state): State<AppState>,
+    Json(body): Json<ImageDecomposeBody>,
+) -> Response {
+    let model = match parse_model_selector(body.model.as_deref()) {
+        Ok(m) => m.unwrap_or(ModelId::GeminiNanoBanana3),
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let thinking_level = match parse_optional_thinking_level(body.thinking_level.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let lib_root = state.cfg.library_dir();
+    let img_ref = match media_from_node_input(&body.image, &lib_root) {
+        Ok(r) => r,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match state
+        .client
+        .image_decompose(
+            ImageDecomposeRequest {
+                image: img_ref,
+                prompt: body.prompt,
+                model,
+                resolution: body.resolution,
+                thinking_level,
+            },
+            &state.library,
+            Some(&jobs),
+        )
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ImageUpscaleBody {
+    image: String,
+    model: Option<String>,
+    resolution: Option<String>,
+    gcs_uri: Option<String>,
+}
+
+async fn image_upscale(
+    State(state): State<AppState>,
+    Json(body): Json<ImageUpscaleBody>,
+) -> Response {
+    let model = match parse_model_selector(body.model.as_deref()) {
+        Ok(m) => m.unwrap_or(ModelId::GeminiNanoBanana3),
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let lib_root = state.cfg.library_dir();
+    let img_ref = match media_from_node_input(&body.image, &lib_root) {
+        Ok(r) => r,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match state
+        .client
+        .image_upscale(
+            ImageUpscaleRequest {
+                image: img_ref,
+                model,
+                resolution: body.resolution.unwrap_or_else(|| "4k".into()),
+                gcs_uri: body.gcs_uri,
             },
             &state.library,
             Some(&jobs),

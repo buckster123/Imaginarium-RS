@@ -18,8 +18,9 @@ use crate::estimate;
 use crate::jobs::{self, JobStore};
 use crate::library::{self, Library};
 use crate::models::{
-    self, validate_image, validate_image_extras, validate_video, ImageBackground, ImageQuality,
-    ModelId, ThinkingLevel, VideoMode, VideoValidation,
+    self, validate_image, validate_image_extras, validate_image_power_options, validate_video,
+    ImageBackground, ImageOutputFormat, ImageQuality, ModelId, ThinkingLevel, VideoMode,
+    VideoValidation,
 };
 use crate::rate_limit::RateLimiter;
 use crate::types::*;
@@ -73,6 +74,8 @@ pub struct ImageGenerateRequest {
     pub google_search: bool,
     /// Stateful multi-turn continuation (local `job_id` / `library:{job_id}` or raw Google `interaction.id`).
     pub previous_interaction_id: Option<String>,
+    /// Output format: `png` (default raster) or `svg` (Nano Banana 3 `svg_layering` with live text).
+    pub output_format: ImageOutputFormat,
 }
 
 #[derive(Debug, Clone)]
@@ -80,6 +83,8 @@ pub struct ImageEditRequest {
     pub prompt: String,
     pub model: ModelId,
     pub images: Vec<MediaRef>,
+    /// Optional lossless binary PNG mask matching `images[0]` dimensions (Nano Banana 3 hard mask).
+    pub mask: Option<MediaRef>,
     pub n: u32,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
@@ -94,6 +99,29 @@ pub struct ImageEditRequest {
     pub google_search: bool,
     /// Stateful multi-turn continuation (local `job_id` / `library:{job_id}` or raw Google `interaction.id`).
     pub previous_interaction_id: Option<String>,
+    /// Output format: `png` (default raster) or `svg` (Nano Banana 3 `svg_layering` with live text).
+    pub output_format: ImageOutputFormat,
+}
+
+/// Layer decomposition request (Nano Banana 3 `task: "layer_decomposition"`).
+#[derive(Debug, Clone)]
+pub struct ImageDecomposeRequest {
+    pub image: MediaRef,
+    pub prompt: Option<String>,
+    pub model: ModelId,
+    pub resolution: Option<String>,
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// Direct resolution upscale request (Nano Banana 3 `task: "upscale"` → 2K / 4K / 8K).
+#[derive(Debug, Clone)]
+pub struct ImageUpscaleRequest {
+    pub image: MediaRef,
+    pub model: ModelId,
+    /// Target resolution: `2k`, `4k`, or `8k`.
+    pub resolution: String,
+    /// Optional Google Cloud Storage URI (`gs://...`) for Vertex Enterprise 8K URI delivery.
+    pub gcs_uri: Option<String>,
 }
 
 /// Interior keyframe anchor for `grok-imagine-video-1.5` (`keyframes[]`).
@@ -327,15 +355,24 @@ impl ImagineClient {
             req.n,
             0,
         )?;
+        let has_prev = req
+            .previous_interaction_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         validate_image_extras(
             req.model,
             req.background,
             req.thinking_level,
             req.google_search,
-            req.previous_interaction_id
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty()),
+            has_prev,
+        )?;
+        validate_image_power_options(
+            req.model,
+            req.output_format,
+            false,
+            req.google_search,
+            has_prev,
         )?;
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
@@ -417,15 +454,24 @@ impl ImagineClient {
             req.n,
             req.images.len(),
         )?;
+        let has_prev = req
+            .previous_interaction_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
         validate_image_extras(
             req.model,
             req.background,
             req.thinking_level,
             req.google_search,
-            req.previous_interaction_id
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|s| !s.is_empty()),
+            has_prev,
+        )?;
+        validate_image_power_options(
+            req.model,
+            req.output_format,
+            req.mask.is_some(),
+            req.google_search,
+            has_prev,
         )?;
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
@@ -1422,6 +1468,7 @@ pub fn models_table_json() -> Value {
         "image_resolutions": models::IMAGE_RESOLUTIONS,
         "image_quality_levels": models::IMAGE_QUALITY_LEVELS,
         "image_backgrounds": models::IMAGE_BACKGROUNDS,
+        "image_output_formats": models::IMAGE_OUTPUT_FORMATS,
         "thinking_levels": models::THINKING_LEVELS,
         "video_resolutions": models::VIDEO_RESOLUTIONS,
         "preset_voice_ids": models::PRESET_VOICE_IDS,

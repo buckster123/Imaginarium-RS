@@ -616,6 +616,7 @@ pub const VIDEO_ASPECT_RATIOS: &[&str] = &[
 
 pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k", "4k", "8k"];
 pub const IMAGE_BACKGROUNDS: &[&str] = &["auto", "transparent"];
+pub const IMAGE_OUTPUT_FORMATS: &[&str] = &["png", "svg"];
 pub const THINKING_LEVELS: &[&str] = &["minimal", "medium", "high"];
 pub const VIDEO_RESOLUTIONS: &[&str] = &["360p", "480p", "720p", "1080p", "4k"];
 /// Common built-in TTS / Imagine voice ids (case-insensitive). Unknown ids are
@@ -778,6 +779,77 @@ pub fn parse_optional_thinking_level(s: Option<&str>) -> Result<Option<ThinkingL
         None | Some("") | Some("auto") => Ok(None),
         Some(v) => ThinkingLevel::parse(v).map(Some),
     }
+}
+
+/// Output format for image generate/edit (`png` raster vs `svg` layered editable vector on NB3).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageOutputFormat {
+    #[default]
+    Png,
+    Svg,
+}
+
+impl ImageOutputFormat {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Svg => "svg",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "png" | "raster" | "image/png" => Ok(Self::Png),
+            "svg" | "svg_layering" | "image/svg+xml" => Ok(Self::Svg),
+            other => Err(Error::invalid_mode(format!(
+                "output_format must be png or svg (got {other})"
+            ))),
+        }
+    }
+}
+
+pub fn parse_optional_image_output_format(s: Option<&str>) -> Result<ImageOutputFormat> {
+    match s.map(str::trim) {
+        None | Some("") => Ok(ImageOutputFormat::Png),
+        Some(v) => ImageOutputFormat::parse(v),
+    }
+}
+
+/// Validate Nano Banana 3 power-tool constraints (SVG layering & hard binary masks).
+pub fn validate_image_power_options(
+    model: ModelId,
+    output_format: ImageOutputFormat,
+    has_mask: bool,
+    google_search: bool,
+    has_previous_interaction: bool,
+) -> Result<()> {
+    let caps = &get(model).capabilities;
+    if output_format == ImageOutputFormat::Svg {
+        if !caps.svg_layering {
+            return Err(Error::invalid_mode(format!(
+                "output_format=svg (svg_layering) is only supported on gemini-nano-banana-3 (got {})",
+                model.as_str()
+            )));
+        }
+        if has_previous_interaction {
+            return Err(Error::invalid_mode(
+                "svg_layering is single-turn only; omit continue_job / previous_interaction_id",
+            ));
+        }
+        if google_search {
+            return Err(Error::invalid_mode(
+                "svg_layering cannot be combined with google_search grounding",
+            ));
+        }
+    }
+    if has_mask && !caps.hard_mask {
+        return Err(Error::invalid_mode(format!(
+            "hard binary mask editing is only supported on gemini-nano-banana-3 (got {})",
+            model.as_str()
+        )));
+    }
+    Ok(())
 }
 
 /// Validate Nano Banana 3 / Google Interactions extended image parameters against the catalog.

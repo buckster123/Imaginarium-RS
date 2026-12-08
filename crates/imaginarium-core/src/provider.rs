@@ -10,8 +10,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::client::{
-    ImageEditRequest, ImageGenerateRequest, ImagineClient, VideoEditRequest, VideoExtendRequest,
-    VideoGenerateRequest,
+    ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest, ImageUpscaleRequest,
+    ImagineClient, VideoEditRequest, VideoExtendRequest, VideoGenerateRequest,
 };
 use crate::config::Config;
 use crate::error::{Error, Result};
@@ -257,6 +257,36 @@ impl ProviderRouter {
         self.provider_for(req.model.provider())?
             .image_edit(req, library, store)
             .await
+    }
+
+    pub async fn image_decompose(
+        &self,
+        req: ImageDecomposeRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        if !models::get(req.model).capabilities.layer_decomposition {
+            return Err(Error::invalid_mode(format!(
+                "layer decomposition is only supported on gemini-nano-banana-3 (got {})",
+                req.model.as_str()
+            )));
+        }
+        self.google()?.image_decompose(req, library, store).await
+    }
+
+    pub async fn image_upscale(
+        &self,
+        req: ImageUpscaleRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        if !models::get(req.model).capabilities.upscale {
+            return Err(Error::invalid_mode(format!(
+                "direct upscale is only supported on gemini-nano-banana-3 (got {})",
+                req.model.as_str()
+            )));
+        }
+        self.google()?.image_upscale(req, library, store).await
     }
 
     pub async fn video_generate(

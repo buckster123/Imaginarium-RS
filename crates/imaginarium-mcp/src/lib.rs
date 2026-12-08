@@ -150,6 +150,8 @@ mod tests {
         let tools = resp["result"]["tools"].as_array().unwrap();
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         assert!(names.contains(&"imaginarium_image_generate"));
+        assert!(names.contains(&"imaginarium_image_decompose"));
+        assert!(names.contains(&"imaginarium_image_upscale"));
         assert!(names.contains(&"imaginarium_video_generate"));
         assert!(names.contains(&"imaginarium_job_wait"));
         assert!(names.contains(&"imaginarium_import_media"));

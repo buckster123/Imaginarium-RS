@@ -3,16 +3,17 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use imaginarium_core::client::{
-    models_table_json, ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest,
-    VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
+    models_table_json, ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest,
+    ImageUpscaleRequest, ResponseFormat, VideoEditRequest, VideoExtendRequest,
+    VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
 use imaginarium_core::library::{media_from_node_input, Library};
 use imaginarium_core::models::{
-    parse_model_selector, parse_optional_image_background, parse_optional_image_quality,
-    parse_optional_thinking_level, parse_reference_audios, ModelId,
+    parse_model_selector, parse_optional_image_background, parse_optional_image_output_format,
+    parse_optional_image_quality, parse_optional_thinking_level, parse_reference_audios, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::{JobId, JobResult};
@@ -32,6 +33,8 @@ pub trait Backend: Send + Sync {
     ) -> Result<Value>;
     async fn image_generate(&self, args: &Value) -> Result<Value>;
     async fn image_edit(&self, args: &Value) -> Result<Value>;
+    async fn image_decompose(&self, args: &Value) -> Result<Value>;
+    async fn image_upscale(&self, args: &Value) -> Result<Value>;
     async fn video_generate(&self, args: &Value) -> Result<Value>;
     async fn video_edit(&self, args: &Value) -> Result<Value>;
     async fn video_extend(&self, args: &Value) -> Result<Value>;
@@ -195,6 +198,7 @@ impl Backend for LocalBackend {
             .as_str()
             .or_else(|| args["previous_interaction_id"].as_str())
             .map(str::to_string);
+        let output_format = parse_optional_image_output_format(args["output_format"].as_str())?;
         let jobs = self.jobs()?;
         let r = self
             .router
@@ -211,6 +215,7 @@ impl Backend for LocalBackend {
                     thinking_level,
                     google_search,
                     previous_interaction_id,
+                    output_format,
                 },
                 &self.library,
                 Some(&jobs),
@@ -233,6 +238,11 @@ impl Backend for LocalBackend {
             .map(|s| media_from_node_input(s, &self.library.root))
             .collect::<std::result::Result<Vec<_>, _>>()
             .map_err(|e| anyhow!(e))?;
+        let mask = args["mask"]
+            .as_str()
+            .map(|s| media_from_node_input(s, &self.library.root))
+            .transpose()
+            .map_err(|e| anyhow!(e))?;
         let model = parse_model(args["model"].as_str(), "image")?;
         let quality = parse_optional_image_quality(args["quality"].as_str())?;
         let background = parse_optional_image_background(args["background"].as_str())?;
@@ -242,6 +252,7 @@ impl Backend for LocalBackend {
             .as_str()
             .or_else(|| args["previous_interaction_id"].as_str())
             .map(str::to_string);
+        let output_format = parse_optional_image_output_format(args["output_format"].as_str())?;
         let jobs = self.jobs()?;
         let r = self
             .router
@@ -250,6 +261,7 @@ impl Backend for LocalBackend {
                     prompt,
                     model,
                     images,
+                    mask,
                     n: crate::args::u32_or(args, "n", 1)?,
                     aspect_ratio: args["aspect_ratio"].as_str().map(str::to_string),
                     resolution: args["resolution"].as_str().map(str::to_string),
@@ -259,6 +271,58 @@ impl Backend for LocalBackend {
                     thinking_level,
                     google_search,
                     previous_interaction_id,
+                    output_format,
+                },
+                &self.library,
+                Some(&jobs),
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
+        Ok(job_json(r))
+    }
+
+    async fn image_decompose(&self, args: &Value) -> Result<Value> {
+        let image_raw = args["image"]
+            .as_str()
+            .ok_or_else(|| anyhow!("image required (library:{{job_id}}, data: URL, or URL)"))?;
+        let image = media_from_node_input(image_raw, &self.library.root).map_err(|e| anyhow!(e))?;
+        let model = parse_model(args["model"].as_str(), "nb3")?;
+        let thinking_level = parse_optional_thinking_level(args["thinking_level"].as_str())?;
+        let jobs = self.jobs()?;
+        let r = self
+            .router
+            .image_decompose(
+                ImageDecomposeRequest {
+                    image,
+                    prompt: args["prompt"].as_str().map(str::to_string),
+                    model,
+                    resolution: args["resolution"].as_str().map(str::to_string),
+                    thinking_level,
+                },
+                &self.library,
+                Some(&jobs),
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
+        Ok(job_json(r))
+    }
+
+    async fn image_upscale(&self, args: &Value) -> Result<Value> {
+        let image_raw = args["image"]
+            .as_str()
+            .ok_or_else(|| anyhow!("image required (library:{{job_id}}, data: URL, or URL)"))?;
+        let image = media_from_node_input(image_raw, &self.library.root).map_err(|e| anyhow!(e))?;
+        let model = parse_model(args["model"].as_str(), "nb3")?;
+        let resolution = args["resolution"].as_str().unwrap_or("4k").to_string();
+        let jobs = self.jobs()?;
+        let r = self
+            .router
+            .image_upscale(
+                ImageUpscaleRequest {
+                    image,
+                    model,
+                    resolution,
+                    gcs_uri: args["gcs_uri"].as_str().map(str::to_string),
                 },
                 &self.library,
                 Some(&jobs),
@@ -655,6 +719,14 @@ impl Backend for ProxyBackend {
 
     async fn image_edit(&self, args: &Value) -> Result<Value> {
         self.post("/v1/images/edits", args.clone()).await
+    }
+
+    async fn image_decompose(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/images/decompose", args.clone()).await
+    }
+
+    async fn image_upscale(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/images/upscale", args.clone()).await
     }
 
     async fn video_generate(&self, args: &Value) -> Result<Value> {
