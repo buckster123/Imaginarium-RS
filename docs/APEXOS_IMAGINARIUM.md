@@ -3,7 +3,7 @@
 **Audience:** ApexOS-RS specialized developer agent  
 **Source of truth for Imagine API:** Imaginarium-RS `openapi/imaginarium-v1.yaml` + running `imaginarium serve`  
 **Native reference client:** Imaginarium-RS `crates/imaginarium-slint` (standalone winit; GPL)  
-**Date:** 2026-07-28 · rematch **2026-08-12**
+**Date:** 2026-07-28 · rematch **2026-12-08**
 
 This doc is a **feature implementation brief** for embedding Imagine studio capabilities inside ApexOS-RS `ui-slint`. It is not an Imaginarium-RS task list.
 
@@ -35,7 +35,7 @@ ApexOS ui-slint
          or X-Imaginarium-Token
     → (optional) agentd tool bridge that proxies same routes
 
-Imaginarium serve holds XAI_API_KEY (BYOK). ApexOS must NOT require the xAI key in-process for v1.
+Imaginarium serve holds provider keys (`XAI_API_KEY`, optional `GEMINI_API_KEY` — BYOK). ApexOS must NOT require upstream keys in-process for v1.
 ```
 
 Auth model matches ApexOS agentd LAN tokens (Bearer / header / query). Prefer storing token in ApexOS secure config, not chat logs.
@@ -68,7 +68,9 @@ Auth model matches ApexOS agentd LAN tokens (Bearer / header / query). Prefer st
 | Library bytes | `GET /v1/library/{id}/content` |
 | Poster thumb | `GET /v1/library/{id}/thumb` (480px JPEG; lazy-built, eager on import) |
 | Craft import | `POST /v1/library/import` (≤40 MB decoded; 64 MB body limit; images, video, **audio** — music beds) |
-| Video craft render | `POST /v1/craft/video/render` (ffmpeg on node) |
+| Audio analyze | `POST /v1/audio/analyze` (read scope — BPM, energy sections, beat-locked shot boundaries) |
+| Frame extract | `POST /v1/videos/extract-frame` (write scope — first/last/timestamp PNG into library for I2V chaining) |
+| Video craft render | `POST /v1/craft/video/render` (ffmpeg on node; up to 96 segments, transitions, uniform H.264 `High` / `yuv420p`) |
 
 **Craft engine (U2a+U2b, 2026-07-29 — timeline contract `version: 1`).** The
 render pipeline normalizes every segment onto one canvas (aspect-fit + pad,
@@ -107,13 +109,15 @@ reference.
 
 Body size: server `DefaultBodyLimit` is **64 MB** (craft/edit data-URLs). `POST /v1/library/import` additionally caps the **decoded** payload at **40 MB** (413 above that) — so the effective import ceiling is 40 MB decoded, not 64.
 
-Full route/param/auth reference: **`openapi/imaginarium-v1.yaml`** (rematched to shipped code, 2026-08-12).
+Full route/param/auth reference: **`openapi/imaginarium-v1.yaml`** (rematched to shipped code, 2026-12-08).
 
-### Contract notes (verified against code 2026-08-12)
+### Contract notes (verified against code 2026-12-08)
 
+- **Multi-provider routing** — 10 models across xAI Imagine (`XAI_API_KEY`) and Google Gemini Interactions (`GEMINI_API_KEY`, optional). Providers initialize lazily on first model use; configure whichever key(s) the fat node needs.
 - **`model: "auto"`** — accepted on image/video/estimate (or omit `model`). Image default is `grok-imagine-image`. **Every generate mode** (T2V / I2V / R2V) defaults to `grok-imagine-video-1.5`. Edit/extend stay on legacy `grok-imagine-video` unless the caller names a model. Concrete names still validate; unknown names 400.
-- **Image 2.0** (`grok-imagine-image-2.0` / alias `2.0`) accepts optional `quality`=`low`|`medium` (omit → upstream `medium`). That field is 400 on the older image models.
-- **Video 1.5** accepts `reference_audios` (preset `voice_id`s: eve, ara, leo, rex, …; max 3; tag `<AUDIO_0>`). Audio-only R2V is valid. 1080p is T2V/I2V only; R2V + voices cap at 720p.
+- **Image 2.0 & Gemini images** — `grok-imagine-image-2.0` (`2.0`) accepts optional `quality`=`low`|`medium` (400 on other models), `1.5k` resolution, and up to 5 edit refs. Google Gemini image models (`gemini-nano-banana-2.1`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`) support up to 14 edit refs and `4k` resolution.
+- **Video 1.5 & 1.5-lite** — `grok-imagine-video-1.5` and budget `grok-imagine-video-1.5-lite` (`1.5-lite` / `lite`) freely combine `image`, `last_frame`, up to 4 `keyframes` (1/3s grid), up to 14 `reference_images`, and up to 3 `reference_audios` (`voice_id` / `voice` shorthand supported) in one call, plus cinema `21:9` & `5:2` aspect ratios. 1080p is T2V/I2V only; R2V + voices cap at 720p. Google `gemini-omni-1.2-flash` (`omni`) is also available for native audio-visual generation.
+- **Craft engine (Dec 2026)** — up to 96 segments per timeline, per-segment incoming `transition: { kind, dur_s }` (`cut`, `dip_black`, `flash_white`, or allowlisted `xfade` names in bounded batches), and explicit uniform H.264 `High` / `yuv420p` encoding across every segment so `-c copy` concat plays back cleanly without profile resets.
 - **Tokens are not logged.** `?token=` is accepted for browser `<img>`/`<video>` sources; the request-log span records method + path only (never the query string).
 - **`GET /v1/jobs/{id}`** polls upstream once for a non-terminal video job (so `no_wait` + GET works over HTTP / MCP proxy). Terminal, image, and craft rows return as-is. A poll error returns the last known row.
 - **`POST /v1/jobs/{id}/wait`** returns the job as-is for already-terminal / synchronous (image) jobs, `404` for an unknown id, and `502` only on a genuine upstream error.
@@ -198,4 +202,4 @@ token_env = "IMAGINARIUM_TOKEN"
 
 ## Contact assumption
 
-Imaginarium node operators set `XAI_API_KEY` + `IMAGINARIUM_TOKEN` on the fat node. ApexOS only needs URL + LAN token.
+Imaginarium node operators set `XAI_API_KEY` (and optionally `GEMINI_API_KEY`) + `IMAGINARIUM_TOKEN` on the fat node. ApexOS only needs URL + LAN token.
