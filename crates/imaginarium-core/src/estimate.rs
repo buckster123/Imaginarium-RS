@@ -24,6 +24,12 @@ pub const OMNI_USD_720P: f64 = 0.10;
 pub const OMNI_USD_1080P: f64 = 0.16;
 pub const OMNI_USD_4K: f64 = 0.25;
 
+/// Official Google Nano Banana 3 output rates by resolution (Dec 2026 pay-as-you-go).
+pub const NB3_USD_1K: f64 = 0.0336;
+pub const NB3_USD_2K: f64 = 0.0672;
+pub const NB3_USD_4K: f64 = 0.1344;
+pub const NB3_USD_8K: f64 = 0.3402;
+
 /// Studio / config default when the caller omitted resolution.
 pub const DEFAULT_VIDEO_RES: &str = "720p";
 
@@ -39,15 +45,47 @@ pub struct CostEstimate {
 }
 
 pub fn estimate_image(model: ModelId, n: u32) -> CostEstimate {
+    estimate_image_with_resolution(model, n, None)
+}
+
+pub fn estimate_image_with_resolution(
+    model: ModelId,
+    n: u32,
+    resolution: Option<&str>,
+) -> CostEstimate {
     let info = models::get(model);
     let units = f64::from(n.max(1));
+    let res_norm = resolution
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let (per_unit, res_out, note) = if model == ModelId::GeminiNanoBanana3 {
+        let (r, p) = match res_norm.as_deref() {
+            Some("8k") => ("8k", NB3_USD_8K),
+            Some("4k") => ("4k", NB3_USD_4K),
+            Some("2k") | Some("1.5k") => ("2k", NB3_USD_2K),
+            _ => ("1k", NB3_USD_1K),
+        };
+        (
+            p,
+            Some(r.to_string()),
+            format!(
+                "approx ${p:.4}/image at {r} (Nano Banana 3 paid tier; layer decomposition bills per layer)"
+            ),
+        )
+    } else {
+        (
+            info.approx_usd_unit,
+            res_norm,
+            "approx output cost only; input image fees may apply".into(),
+        )
+    };
     CostEstimate {
         model: model.as_str().into(),
         unit: info.unit.into(),
         units,
-        estimated_usd: info.approx_usd_unit * units,
-        note: "approx output cost only; input image fees may apply".into(),
-        resolution: None,
+        estimated_usd: per_unit * units,
+        note,
+        resolution: res_out,
     }
 }
 

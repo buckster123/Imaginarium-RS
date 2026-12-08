@@ -18,7 +18,9 @@ use crate::estimate;
 use crate::jobs::{self, JobStore};
 use crate::library::{self, Library};
 use crate::models::{
-    self, validate_image, validate_video, ImageQuality, ModelId, VideoMode, VideoValidation,
+    self, validate_image, validate_image_extras, validate_image_power_options, validate_video,
+    ImageBackground, ImageOutputFormat, ImageQuality, ModelId, ThinkingLevel, VideoMode,
+    VideoValidation,
 };
 use crate::rate_limit::RateLimiter;
 use crate::types::*;
@@ -64,6 +66,16 @@ pub struct ImageGenerateRequest {
     /// Image 2.0 only (`low` | `medium`). Omitted → upstream default `medium`.
     pub quality: Option<ImageQuality>,
     pub response_format: ResponseFormat,
+    /// Nano Banana 3 only (`auto` | `transparent` RGBA PNG).
+    pub background: Option<ImageBackground>,
+    /// Nano Banana 3 only (`minimal` | `medium` | `high`).
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Grounding with Google Search (Google Nano Banana 3 / 2.1 / 3 Pro).
+    pub google_search: bool,
+    /// Stateful multi-turn continuation (local `job_id` / `library:{job_id}` or raw Google `interaction.id`).
+    pub previous_interaction_id: Option<String>,
+    /// Output format: `png` (default raster) or `svg` (Nano Banana 3 `svg_layering` with live text).
+    pub output_format: ImageOutputFormat,
 }
 
 #[derive(Debug, Clone)]
@@ -71,12 +83,45 @@ pub struct ImageEditRequest {
     pub prompt: String,
     pub model: ModelId,
     pub images: Vec<MediaRef>,
+    /// Optional lossless binary PNG mask matching `images[0]` dimensions (Nano Banana 3 hard mask).
+    pub mask: Option<MediaRef>,
     pub n: u32,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
     /// Image 2.0 only (`low` | `medium`). Omitted → upstream default `medium`.
     pub quality: Option<ImageQuality>,
     pub response_format: ResponseFormat,
+    /// Nano Banana 3 only (`auto` | `transparent` RGBA PNG).
+    pub background: Option<ImageBackground>,
+    /// Nano Banana 3 only (`minimal` | `medium` | `high`).
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Grounding with Google Search (Google Nano Banana 3 / 2.1 / 3 Pro).
+    pub google_search: bool,
+    /// Stateful multi-turn continuation (local `job_id` / `library:{job_id}` or raw Google `interaction.id`).
+    pub previous_interaction_id: Option<String>,
+    /// Output format: `png` (default raster) or `svg` (Nano Banana 3 `svg_layering` with live text).
+    pub output_format: ImageOutputFormat,
+}
+
+/// Layer decomposition request (Nano Banana 3 `task: "layer_decomposition"`).
+#[derive(Debug, Clone)]
+pub struct ImageDecomposeRequest {
+    pub image: MediaRef,
+    pub prompt: Option<String>,
+    pub model: ModelId,
+    pub resolution: Option<String>,
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// Direct resolution upscale request (Nano Banana 3 `task: "upscale"` → 2K / 4K / 8K).
+#[derive(Debug, Clone)]
+pub struct ImageUpscaleRequest {
+    pub image: MediaRef,
+    pub model: ModelId,
+    /// Target resolution: `2k`, `4k`, or `8k`.
+    pub resolution: String,
+    /// Optional Google Cloud Storage URI (`gs://...`) for Vertex Enterprise 8K URI delivery.
+    pub gcs_uri: Option<String>,
 }
 
 /// Interior keyframe anchor for `grok-imagine-video-1.5` (`keyframes[]`).
@@ -310,7 +355,27 @@ impl ImagineClient {
             req.n,
             0,
         )?;
-        let cost = estimate::estimate_image(req.model, req.n);
+        let has_prev = req
+            .previous_interaction_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        validate_image_extras(
+            req.model,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            has_prev,
+        )?;
+        validate_image_power_options(
+            req.model,
+            req.output_format,
+            false,
+            req.google_search,
+            has_prev,
+        )?;
+        let cost =
+            estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
         self.check_spend(store, cost.estimated_usd)?;
         let mut job = jobs::pending_job(
@@ -389,7 +454,27 @@ impl ImagineClient {
             req.n,
             req.images.len(),
         )?;
-        let cost = estimate::estimate_image(req.model, req.n);
+        let has_prev = req
+            .previous_interaction_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+        validate_image_extras(
+            req.model,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            has_prev,
+        )?;
+        validate_image_power_options(
+            req.model,
+            req.output_format,
+            req.mask.is_some(),
+            req.google_search,
+            has_prev,
+        )?;
+        let cost =
+            estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
         self.check_spend(store, cost.estimated_usd)?;
 
@@ -1382,6 +1467,9 @@ pub fn models_table_json() -> Value {
         "video_aspect_ratios": models::VIDEO_ASPECT_RATIOS,
         "image_resolutions": models::IMAGE_RESOLUTIONS,
         "image_quality_levels": models::IMAGE_QUALITY_LEVELS,
+        "image_backgrounds": models::IMAGE_BACKGROUNDS,
+        "image_output_formats": models::IMAGE_OUTPUT_FORMATS,
+        "thinking_levels": models::THINKING_LEVELS,
         "video_resolutions": models::VIDEO_RESOLUTIONS,
         "preset_voice_ids": models::PRESET_VOICE_IDS,
         "max_video_keyframes": models::MAX_VIDEO_KEYFRAMES,

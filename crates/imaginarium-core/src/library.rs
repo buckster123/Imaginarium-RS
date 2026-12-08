@@ -103,7 +103,7 @@ impl Library {
         let file_name = format!("00.{ext}");
         let path = dir.join(&file_name);
         std::fs::write(&path, bytes)?;
-        if matches!(kind, AssetKind::Image | AssetKind::Video) {
+        if matches!(kind, AssetKind::Image | AssetKind::Video) && ext != "svg" {
             // Best-effort poster beside the asset; the /thumb route re-tries
             // lazily if this misses (no ffmpeg, malformed bytes, ...).
             let _ = crate::craft_video::generate_thumb(&path, &dir.join("thumb.jpg"));
@@ -294,7 +294,7 @@ fn extension_from_name(name: &str) -> Option<String> {
         .map(|s| s.to_ascii_lowercase())
 }
 
-fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
+pub fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 8 && &bytes[0..8] == b"\x89PNG\r\n\x1a\n" {
         return Some("png");
     }
@@ -327,7 +327,33 @@ fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
     if bytes.windows(4).any(|w| w == b"ftyp") {
         return Some("mp4");
     }
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .take(64)
+        .collect::<Vec<u8>>();
+    if trimmed.starts_with(b"<svg")
+        || (trimmed.starts_with(b"<?xml") && bytes.windows(4).any(|w| w == b"<svg"))
+    {
+        return Some("svg");
+    }
     None
+}
+
+/// Read `(width, height)` from a lossless PNG IHDR chunk (zero external crates).
+/// Returns `None` if `bytes` is not a valid PNG header.
+pub fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    const SIG: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+    if bytes.len() < 24 || bytes[..8] != SIG || &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    Some((w, h))
 }
 
 /// Content type for a library asset extension — the single map shared by
@@ -338,6 +364,7 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "gif" => "image/gif",
+        "svg" => "image/svg+xml",
         "mp4" => "video/mp4",
         "webm" => "video/webm",
         "mov" => "video/quicktime",
@@ -396,6 +423,7 @@ pub fn decode_data_url_or_b64(input: &str) -> Result<(Vec<u8>, String)> {
             "image/jpeg" | "image/jpg" => "jpg",
             "image/webp" => "webp",
             "image/gif" => "gif",
+            "image/svg+xml" => "svg",
             "video/mp4" => "mp4",
             "video/webm" => "webm",
             "audio/mpeg" | "audio/mp3" => "mp3",

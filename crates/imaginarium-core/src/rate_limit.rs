@@ -31,6 +31,8 @@ pub fn is_paid_upstream(method: &str, path: &str) -> bool {
         path,
         "/v1/images/generations"
             | "/v1/images/edits"
+            | "/v1/images/decompose"
+            | "/v1/images/upscale"
             | "/v1/videos/generations"
             | "/v1/videos/edits"
             | "/v1/videos/extensions"

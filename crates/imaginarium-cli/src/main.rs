@@ -5,15 +5,17 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use imaginarium_core::client::{
-    models_table_json, ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest,
-    VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
+    models_table_json, ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest,
+    ImageUpscaleRequest, ResponseFormat, VideoEditRequest, VideoExtendRequest,
+    VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate::{self, CostEstimate};
 use imaginarium_core::jobs::JobStore;
 use imaginarium_core::library::{media_from_local_input, Library};
 use imaginarium_core::models::{
-    self, parse_optional_image_quality, parse_reference_audios, ModelId,
+    self, parse_optional_image_background, parse_optional_image_quality,
+    parse_optional_thinking_level, parse_reference_audios, ImageOutputFormat, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::MediaRef;
@@ -110,6 +112,8 @@ enum EstimateCmd {
         model: String,
         #[arg(long, default_value_t = 1)]
         n: u32,
+        #[arg(long = "res")]
+        resolution: Option<String>,
     },
     Video {
         #[arg(long, default_value = "1.5")]
@@ -138,18 +142,36 @@ enum ImageCmd {
         /// Image 2.0 only: low | medium (omit for upstream default medium)
         #[arg(long)]
         quality: Option<String>,
+        /// Nano Banana 3 only: auto | transparent (4-channel RGBA PNG)
+        #[arg(long)]
+        background: Option<String>,
+        /// Nano Banana 3 only: minimal | medium | high
+        #[arg(long)]
+        thinking: Option<String>,
+        /// Enable Grounding with Google Search (Google Nano Banana 3 / 2.1 / Pro)
+        #[arg(long)]
+        grounding: bool,
+        /// Continue a prior Google Interactions job (local job_id or raw interaction id)
+        #[arg(long = "continue-job")]
+        continue_job: Option<String>,
+        /// Output layered editable SVG with live text (Nano Banana 3 `svg_layering`, single-turn)
+        #[arg(long)]
+        svg: bool,
         #[arg(long, value_enum, default_value_t = CliResponseFormat::Url)]
         format: CliResponseFormat,
         #[arg(long)]
         json: bool,
     },
-    /// Edit one or more images (max 5 on Image 2.0, max 3 on 1.x)
+    /// Edit one or more images (up to 14 on Google Nano Banana, 5 on Image 2.0, 3 on xAI 1.x)
     Edit {
         #[arg(short = 'p', long)]
         prompt: String,
-        /// Source image path, URL, data URI, or file_id (repeatable, max 5 on 2.0)
+        /// Source image path, URL, data URI, or file_id (repeatable)
         #[arg(long = "image", required = true)]
         images: Vec<String>,
+        /// Optional binary PNG mask matching base image dimensions (Nano Banana 3 hard mask)
+        #[arg(long)]
+        mask: Option<String>,
         #[arg(long, default_value = "image")]
         model: String,
         #[arg(long, default_value_t = 1)]
@@ -161,8 +183,57 @@ enum ImageCmd {
         /// Image 2.0 only: low | medium (omit for upstream default medium)
         #[arg(long)]
         quality: Option<String>,
+        /// Nano Banana 3 only: auto | transparent (4-channel RGBA PNG)
+        #[arg(long)]
+        background: Option<String>,
+        /// Nano Banana 3 only: minimal | medium | high
+        #[arg(long)]
+        thinking: Option<String>,
+        /// Enable Grounding with Google Search (Google Nano Banana 3 / 2.1 / Pro)
+        #[arg(long)]
+        grounding: bool,
+        /// Continue a prior Google Interactions job (local job_id or raw interaction id)
+        #[arg(long = "continue-job")]
+        continue_job: Option<String>,
+        /// Output layered editable SVG with live text (Nano Banana 3 `svg_layering`, single-turn)
+        #[arg(long)]
+        svg: bool,
         #[arg(long, value_enum, default_value_t = CliResponseFormat::Url)]
         format: CliResponseFormat,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Decompose a flat image into 3–6 full-canvas RGBA PNG layers (Nano Banana 3)
+    Decompose {
+        /// Source image path, library:{job_id}, URL, or file_id
+        #[arg(long)]
+        image: String,
+        /// Optional decomposition instructions
+        #[arg(short = 'p', long)]
+        prompt: Option<String>,
+        #[arg(long, default_value = "nb3")]
+        model: String,
+        #[arg(long = "res")]
+        resolution: Option<String>,
+        /// Thinking level (minimal | medium | high; default high)
+        #[arg(long)]
+        thinking: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Upscale an image directly to 2K, 4K, or 8K (Nano Banana 3)
+    Upscale {
+        /// Source image path, library:{job_id}, URL, or file_id
+        #[arg(long)]
+        image: String,
+        #[arg(long, default_value = "nb3")]
+        model: String,
+        /// Target resolution: 2k | 4k | 8k
+        #[arg(long = "res", default_value = "4k")]
+        resolution: String,
+        /// Optional GCS bucket URI (`gs://...`) for Vertex Enterprise URI delivery
+        #[arg(long = "gcs-uri")]
+        gcs_uri: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -576,9 +647,17 @@ async fn main() -> Result<()> {
             }
         },
         Commands::Estimate { kind } => match kind {
-            EstimateCmd::Image { model, n } => {
+            EstimateCmd::Image {
+                model,
+                n,
+                resolution,
+            } => {
                 let m = ModelId::parse(&model)?;
-                print_estimate(&estimate::estimate_image(m, n));
+                print_estimate(&estimate::estimate_image_with_resolution(
+                    m,
+                    n,
+                    resolution.as_deref(),
+                ));
             }
             EstimateCmd::Video {
                 model,
@@ -606,11 +685,23 @@ async fn main() -> Result<()> {
                     aspect_ratio,
                     resolution,
                     quality,
+                    background,
+                    thinking,
+                    grounding,
+                    continue_job,
+                    svg,
                     format,
                     json,
                 } => {
                     let model = ModelId::parse(model)?;
                     let quality = parse_optional_image_quality(quality.as_deref())?;
+                    let background = parse_optional_image_background(background.as_deref())?;
+                    let thinking_level = parse_optional_thinking_level(thinking.as_deref())?;
+                    let output_format = if *svg {
+                        ImageOutputFormat::Svg
+                    } else {
+                        ImageOutputFormat::Png
+                    };
                     let result = client
                         .image_generate(
                             ImageGenerateRequest {
@@ -623,6 +714,11 @@ async fn main() -> Result<()> {
                                     .or_else(|| Some(cfg.defaults.image_resolution.clone())),
                                 quality,
                                 response_format: (*format).into(),
+                                background,
+                                thinking_level,
+                                google_search: *grounding,
+                                previous_interaction_id: continue_job.clone(),
+                                output_format,
                             },
                             &library,
                             Some(&store),
@@ -650,31 +746,53 @@ async fn main() -> Result<()> {
                 ImageCmd::Edit {
                     prompt,
                     images,
+                    mask,
                     model,
                     n,
                     aspect_ratio,
                     resolution,
                     quality,
+                    background,
+                    thinking,
+                    grounding,
+                    continue_job,
+                    svg,
                     format,
                     json,
                 } => {
                     let model = ModelId::parse(model)?;
                     let quality = parse_optional_image_quality(quality.as_deref())?;
+                    let background = parse_optional_image_background(background.as_deref())?;
+                    let thinking_level = parse_optional_thinking_level(thinking.as_deref())?;
+                    let output_format = if *svg {
+                        ImageOutputFormat::Svg
+                    } else {
+                        ImageOutputFormat::Png
+                    };
                     let refs: Vec<MediaRef> = images
                         .iter()
                         .map(|s| media_from_local_input(s, &cfg.library_dir()))
                         .collect();
+                    let mask_ref = mask
+                        .as_deref()
+                        .map(|s| media_from_local_input(s, &cfg.library_dir()));
                     let result = client
                         .image_edit(
                             ImageEditRequest {
                                 prompt: prompt.clone(),
                                 model,
                                 images: refs,
+                                mask: mask_ref,
                                 n: *n,
                                 aspect_ratio: aspect_ratio.clone(),
                                 resolution: resolution.clone(),
                                 quality,
                                 response_format: (*format).into(),
+                                background,
+                                thinking_level,
+                                google_search: *grounding,
+                                previous_interaction_id: continue_job.clone(),
+                                output_format,
                             },
                             &library,
                             Some(&store),
@@ -689,6 +807,57 @@ async fn main() -> Result<()> {
                             println!("  [{i}] local={}", a.local_path.as_deref().unwrap_or("-"));
                         }
                     }
+                }
+                ImageCmd::Decompose {
+                    image,
+                    prompt,
+                    model,
+                    resolution,
+                    thinking,
+                    json,
+                } => {
+                    let model = ModelId::parse(model)?;
+                    let thinking_level = parse_optional_thinking_level(thinking.as_deref())?;
+                    let img_ref = media_from_local_input(image, &cfg.library_dir());
+                    let result = client
+                        .image_decompose(
+                            ImageDecomposeRequest {
+                                image: img_ref,
+                                prompt: prompt.clone(),
+                                model,
+                                resolution: resolution.clone(),
+                                thinking_level,
+                            },
+                            &library,
+                            Some(&store),
+                        )
+                        .await
+                        .context("image decompose failed")?;
+                    print_job_result(&result, *json)?;
+                }
+                ImageCmd::Upscale {
+                    image,
+                    model,
+                    resolution,
+                    gcs_uri,
+                    json,
+                } => {
+                    let model = ModelId::parse(model)?;
+                    let img_ref = media_from_local_input(image, &cfg.library_dir());
+                    let result = client
+                        .image_upscale(
+                            ImageUpscaleRequest {
+                                image: img_ref,
+                                model,
+                                resolution: resolution.clone(),
+                                gcs_uri: gcs_uri.clone(),
+                            },
+                            &library,
+                            Some(&store),
+                        )
+                        .await
+                        .context("image upscale failed")?;
+                    print_job_result(&result, *json)?;
                 }
             }
         }

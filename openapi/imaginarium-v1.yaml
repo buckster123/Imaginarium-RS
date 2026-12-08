@@ -227,11 +227,16 @@ paths:
               required: [prompt]
               properties:
                 prompt: { type: string }
-                model: { type: string, description: "xAI: grok-imagine-image | grok-imagine-image-2.0 (aliases image/2.0; legacy quality redirects to 2.0 low). Google Gemini: gemini-nano-banana-2.1 (nano-banana/banana) | gemini-3.1-flash-lite-image (gemini-flash-image) | gemini-3-pro-image (gemini-pro-image). Or \"auto\" / omit." }
+                model: { type: string, description: "xAI: grok-imagine-image | grok-imagine-image-2.0 (aliases image/2.0). Google Gemini: gemini-nano-banana-3 (nb3/nano-banana/gemini-image) | gemini-nano-banana-2.1 (nb-2.1) | gemini-3.1-flash-lite-image (nb-lite) | gemini-3-pro-image (nb-pro). Or \"auto\" / omit." }
                 n: { type: integer }
-                aspect_ratio: { type: string, description: "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2, 21:9, 19.5:9, 9:19.5, 20:9, 9:20, auto (per-model support validated). Unknown values 400." }
-                resolution: { type: string, enum: ["1k", "1.5k", "2k", "4k"], description: "Unknown or model-unsupported values 400. 1.5k is Image 2.0 only; 4k is Gemini image models only." }
+                aspect_ratio: { type: string, description: "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2, 21:9, 5:2, 1:4, 4:1, 1:8, 8:1, 19.5:9, 9:19.5, 20:9, 9:20, auto (per-model support validated). Unknown values 400." }
+                resolution: { type: string, enum: ["1k", "1.5k", "2k", "4k", "8k"], description: "Unknown or model-unsupported values 400. 1.5k is Image 2.0 only; 4k is Gemini image models; 8k is gemini-nano-banana-3 only." }
                 quality: { type: string, enum: [low, medium], description: "Image 2.0 only. Omitted → upstream default medium. Rejected on other image models." }
+                background: { type: string, enum: [auto, transparent], description: "Nano Banana 3 only: transparent returns 4-channel RGBA PNG." }
+                thinking_level: { type: string, enum: [minimal, medium, high], description: "Nano Banana 3 only." }
+                google_search: { type: boolean, default: false, description: "Enable Grounding with Google Search (Nano Banana 3 / 2.1 / Pro; cannot combine with output_format=svg)." }
+                continue_job: { type: string, description: "Google multi-turn continuation: prior Imaginarium job_id (or raw interaction id; alias previous_interaction_id). Single-turn only for output_format=svg." }
+                output_format: { type: string, enum: [png, svg], default: png, description: "Nano Banana 3 only: svg invokes svg_layering (image/svg+xml with live editable text)." }
       responses:
         "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
         "400": { description: "Invalid model/params (a bare local file path in a media field is rejected here) or spend cap ([limits])" }
@@ -240,7 +245,7 @@ paths:
 
   /v1/images/edits:
     post:
-      summary: Image edit (multi-reference)
+      summary: Image edit (multi-reference, optional Nano Banana 3 hard binary mask & SVG layering)
       requestBody:
         required: true
         content:
@@ -254,14 +259,68 @@ paths:
                   type: array
                   maxItems: 14
                   items: { type: string, description: "library:{job_id} (node-library chain ref — preferred; #n suffix addresses batch asset n), data: URL, http(s) URL, or xAI file_… id. Per-model limits: up to 3 (legacy xAI), up to 5 (Image 2.0), up to 14 (Gemini). Bare local filesystem paths are rejected from the network surface." }
+                mask: { type: string, description: "Nano Banana 3 only: lossless binary PNG mask (white >127 = edit, black <=127 = preserve) matching images[0] dimensions." }
                 model: { type: string }
                 n: { type: integer }
                 aspect_ratio: { type: string }
-                resolution: { type: string }
+                resolution: { type: string, enum: ["1k", "1.5k", "2k", "4k", "8k"] }
                 quality: { type: string, enum: [low, medium], description: "Image 2.0 only. Omitted → upstream default medium." }
+                background: { type: string, enum: [auto, transparent], description: "Nano Banana 3 only." }
+                thinking_level: { type: string, enum: [minimal, medium, high], description: "Nano Banana 3 only." }
+                google_search: { type: boolean, default: false }
+                continue_job: { type: string, description: "Google multi-turn continuation (alias previous_interaction_id)." }
+                output_format: { type: string, enum: [png, svg], default: png, description: "Nano Banana 3 only: svg invokes svg_layering." }
       responses:
         "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
-        "400": { description: Bad request (too many/invalid images, bad model) }
+        "400": { description: "Bad request (too many/invalid images, mask mismatch, bad model) or spend cap ([limits])" }
+        "429": { description: "Paid-request rate limit ([limits] paid_rpm). Retry-After header set." }
+        "502": { description: Upstream provider error }
+
+  /v1/images/decompose:
+    post:
+      summary: Decompose a flat image into 3–6 full-canvas RGBA PNG layers (Nano Banana 3)
+      description: >
+        Splits a flat image into registered full-canvas layers via Google Nano Banana 3
+        (`layer_decomposition`). Layer 0 (`#0`) is the cleanly inpainted opaque background;
+        Layers 1..N (`#1..#N`) are isolated transparent RGBA cutouts. Billed per returned layer.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string, description: "library:{job_id}, data: URL, or http(s) URL" }
+                prompt: { type: string, description: "Optional decomposition instructions" }
+                model: { type: string, default: gemini-nano-banana-3 }
+                resolution: { type: string, enum: ["1k", "2k", "4k"] }
+                thinking_level: { type: string, enum: [minimal, medium, high], default: high }
+      responses:
+        "200": { description: "JobResult with multi-layer assets (#0 background, #1..N cutouts)", content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+        "400": { description: "Invalid input or spend cap ([limits])" }
+        "429": { description: "Paid-request rate limit ([limits] paid_rpm). Retry-After header set." }
+        "502": { description: Upstream provider error }
+
+  /v1/images/upscale:
+    post:
+      summary: Directly upscale an image to 2K, 4K, or 8K (Nano Banana 3)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image: { type: string, description: "library:{job_id}, data: URL, or http(s) URL" }
+                model: { type: string, default: gemini-nano-banana-3 }
+                resolution: { type: string, enum: ["2k", "4k", "8k"], default: 4k }
+                gcs_uri: { type: string, description: "Optional gs://... bucket URI for Vertex Enterprise 8K URI delivery" }
+      responses:
+        "200": { description: JobResult for the upscaled PNG, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+        "400": { description: "Invalid input or spend cap ([limits])" }
+        "429": { description: "Paid-request rate limit ([limits] paid_rpm). Retry-After header set." }
         "502": { description: Upstream provider error }
 
   /v1/videos/generations:
