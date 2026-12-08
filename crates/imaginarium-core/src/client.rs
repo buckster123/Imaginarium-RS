@@ -18,7 +18,8 @@ use crate::estimate;
 use crate::jobs::{self, JobStore};
 use crate::library::{self, Library};
 use crate::models::{
-    self, validate_image, validate_video, ImageQuality, ModelId, VideoMode, VideoValidation,
+    self, validate_image, validate_image_extras, validate_video, ImageBackground, ImageQuality,
+    ModelId, ThinkingLevel, VideoMode, VideoValidation,
 };
 use crate::rate_limit::RateLimiter;
 use crate::types::*;
@@ -64,6 +65,14 @@ pub struct ImageGenerateRequest {
     /// Image 2.0 only (`low` | `medium`). Omitted → upstream default `medium`.
     pub quality: Option<ImageQuality>,
     pub response_format: ResponseFormat,
+    /// Nano Banana 3 only (`auto` | `transparent` RGBA PNG).
+    pub background: Option<ImageBackground>,
+    /// Nano Banana 3 only (`minimal` | `medium` | `high`).
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Grounding with Google Search (Google Nano Banana 3 / 2.1 / 3 Pro).
+    pub google_search: bool,
+    /// Stateful multi-turn continuation (local `job_id` / `library:{job_id}` or raw Google `interaction.id`).
+    pub previous_interaction_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +86,14 @@ pub struct ImageEditRequest {
     /// Image 2.0 only (`low` | `medium`). Omitted → upstream default `medium`.
     pub quality: Option<ImageQuality>,
     pub response_format: ResponseFormat,
+    /// Nano Banana 3 only (`auto` | `transparent` RGBA PNG).
+    pub background: Option<ImageBackground>,
+    /// Nano Banana 3 only (`minimal` | `medium` | `high`).
+    pub thinking_level: Option<ThinkingLevel>,
+    /// Grounding with Google Search (Google Nano Banana 3 / 2.1 / 3 Pro).
+    pub google_search: bool,
+    /// Stateful multi-turn continuation (local `job_id` / `library:{job_id}` or raw Google `interaction.id`).
+    pub previous_interaction_id: Option<String>,
 }
 
 /// Interior keyframe anchor for `grok-imagine-video-1.5` (`keyframes[]`).
@@ -310,7 +327,18 @@ impl ImagineClient {
             req.n,
             0,
         )?;
-        let cost = estimate::estimate_image(req.model, req.n);
+        validate_image_extras(
+            req.model,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            req.previous_interaction_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()),
+        )?;
+        let cost =
+            estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
         self.check_spend(store, cost.estimated_usd)?;
         let mut job = jobs::pending_job(
@@ -389,7 +417,18 @@ impl ImagineClient {
             req.n,
             req.images.len(),
         )?;
-        let cost = estimate::estimate_image(req.model, req.n);
+        validate_image_extras(
+            req.model,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            req.previous_interaction_id
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|s| !s.is_empty()),
+        )?;
+        let cost =
+            estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
         self.check_spend(store, cost.estimated_usd)?;
 
@@ -1382,6 +1421,8 @@ pub fn models_table_json() -> Value {
         "video_aspect_ratios": models::VIDEO_ASPECT_RATIOS,
         "image_resolutions": models::IMAGE_RESOLUTIONS,
         "image_quality_levels": models::IMAGE_QUALITY_LEVELS,
+        "image_backgrounds": models::IMAGE_BACKGROUNDS,
+        "thinking_levels": models::THINKING_LEVELS,
         "video_resolutions": models::VIDEO_RESOLUTIONS,
         "preset_voice_ids": models::PRESET_VOICE_IDS,
         "max_video_keyframes": models::MAX_VIDEO_KEYFRAMES,

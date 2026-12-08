@@ -42,6 +42,8 @@ pub enum ModelId {
     Video15,
     #[serde(rename = "grok-imagine-video-1.5-lite")]
     Video15Lite,
+    #[serde(rename = "gemini-nano-banana-3")]
+    GeminiNanoBanana3,
     #[serde(rename = "gemini-nano-banana-2.1")]
     GeminiNanoBanana21,
     #[serde(rename = "gemini-3.1-flash-lite-image")]
@@ -61,6 +63,7 @@ impl ModelId {
             Self::Video => "grok-imagine-video",
             Self::Video15 => "grok-imagine-video-1.5",
             Self::Video15Lite => "grok-imagine-video-1.5-lite",
+            Self::GeminiNanoBanana3 => "gemini-nano-banana-3",
             Self::GeminiNanoBanana21 => "gemini-nano-banana-2.1",
             Self::Gemini31FlashLiteImage => "gemini-3.1-flash-lite-image",
             Self::Gemini3ProImage => "gemini-3-pro-image",
@@ -76,7 +79,8 @@ impl ModelId {
             | Self::Video
             | Self::Video15
             | Self::Video15Lite => ProviderId::Xai,
-            Self::GeminiNanoBanana21
+            Self::GeminiNanoBanana3
+            | Self::GeminiNanoBanana21
             | Self::Gemini31FlashLiteImage
             | Self::Gemini3ProImage
             | Self::GeminiOmni12Flash => ProviderId::Google,
@@ -98,13 +102,18 @@ impl ModelId {
             "grok-imagine-video-1.5-lite" | "video-1.5-lite" | "1.5-lite" | "lite" => {
                 Ok(Self::Video15Lite)
             }
-            "gemini-nano-banana-2.1"
-            | "gemini-3.1-flash-image"
-            | "nano-banana-2.1"
+            "gemini-nano-banana-3"
+            | "nano-banana-3"
             | "nano-banana"
-            | "nb-2.1"
+            | "nb3"
+            | "nb-3"
+            | "banana-3"
             | "gemini-image"
-            | "google-image" => Ok(Self::GeminiNanoBanana21),
+            | "gemini-image-3"
+            | "google-image" => Ok(Self::GeminiNanoBanana3),
+            "gemini-nano-banana-2.1" | "gemini-3.1-flash-image" | "nano-banana-2.1" | "nb-2.1" => {
+                Ok(Self::GeminiNanoBanana21)
+            }
             "gemini-3.1-flash-lite-image"
             | "nano-banana-lite"
             | "nb-lite"
@@ -128,6 +137,7 @@ impl ModelId {
             Self::Image
                 | Self::ImageQuality
                 | Self::Image20
+                | Self::GeminiNanoBanana3
                 | Self::GeminiNanoBanana21
                 | Self::Gemini31FlashLiteImage
                 | Self::Gemini3ProImage
@@ -163,6 +173,22 @@ pub struct ModelCapabilities {
     pub max_keyframes: Option<u32>,
     /// Upstream `quality` (`low` | `medium`) — Image 2.0 only.
     pub quality_param: bool,
+    /// Native RGBA alpha transparency (`background: "transparent"` — Nano Banana 3).
+    pub transparent_background: bool,
+    /// Multi-layer RGBA decomposition (`task: "layer_decomposition"` — Nano Banana 3).
+    pub layer_decomposition: bool,
+    /// Layered SVG with live editable text (`task: "svg_layering"` — Nano Banana 3).
+    pub svg_layering: bool,
+    /// Hard binary PNG mask inpainting (`reference_type: "mask"` — Nano Banana 3).
+    pub hard_mask: bool,
+    /// Direct resolution upscaling up to 8K (`task: "upscale"` — Nano Banana 3).
+    pub upscale: bool,
+    /// Stateful multi-turn refinement via `previous_interaction_id` (Google Interactions).
+    pub multi_turn: bool,
+    /// Configurable reasoning effort (`minimal` | `medium` | `high` — Nano Banana 3).
+    pub thinking_level: bool,
+    /// Grounding with Google Search (`tools: [{"type": "google_search"}]`).
+    pub google_search: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -190,7 +216,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 10] = [
+static CATALOG: [ModelInfo; 11] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
@@ -216,6 +242,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
         },
     },
     ModelInfo {
@@ -243,6 +277,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
         },
     },
     ModelInfo {
@@ -270,6 +312,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: true,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
         },
     },
     ModelInfo {
@@ -297,6 +347,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
         },
     },
     ModelInfo {
@@ -324,6 +382,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: true,
             max_keyframes: Some(4),
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
         },
     },
     ModelInfo {
@@ -351,6 +417,49 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "gemini-nano-banana-3",
+        provider: ProviderId::Google,
+        display: "Google Nano Banana 3 (Flagship Gemini Image)",
+        kind: "image",
+        notes: "Flagship Google Interactions image model (Dec 2026, paid tier): 1k/2k/4k/8k, ultra-wide 1:4–8:1 & 21:9, native alpha transparency, layer decomposition, editable layered SVG, hard binary mask editing, direct upscale, multi-turn refinement, thinking_level, and Google Search grounding. Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.034,
+        unit: "image",
+        capabilities: ModelCapabilities {
+            text_to_image: true,
+            image_edit: true,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: Some("8k"),
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: Some(14),
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: true,
+            layer_decomposition: true,
+            svg_layering: true,
+            hard_mask: true,
+            upscale: true,
+            multi_turn: true,
+            thinking_level: true,
+            google_search: true,
         },
     },
     ModelInfo {
@@ -358,7 +467,7 @@ static CATALOG: [ModelInfo; 10] = [
         provider: ProviderId::Google,
         display: "Google Nano Banana 2.1 (Gemini Image)",
         kind: "image",
-        notes: "Google Interactions API workhorse image generation & editing (up to 14 source images, 1k/2k/4k). Requires GEMINI_API_KEY.",
+        notes: "Google Interactions API workhorse image generation & editing (up to 14 source images, 1k/2k/4k, multi-turn, Google Search grounding). Requires GEMINI_API_KEY.",
         approx_usd_unit: 0.04,
         unit: "image",
         capabilities: ModelCapabilities {
@@ -378,6 +487,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: true,
+            thinking_level: false,
+            google_search: true,
         },
     },
     ModelInfo {
@@ -405,6 +522,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: true,
+            thinking_level: false,
+            google_search: false,
         },
     },
     ModelInfo {
@@ -412,7 +537,7 @@ static CATALOG: [ModelInfo; 10] = [
         provider: ProviderId::Google,
         display: "Google Nano Banana Pro (Gemini 3 Pro Image)",
         kind: "image",
-        notes: "Premium Google image generation & high-fidelity multi-reference editing (up to 14 source images, 1k/2k/4k). Requires GEMINI_API_KEY.",
+        notes: "Premium Google image generation & high-fidelity multi-reference editing (up to 14 source images, 1k/2k/4k, multi-turn, Google Search grounding). Requires GEMINI_API_KEY.",
         approx_usd_unit: 0.08,
         unit: "image",
         capabilities: ModelCapabilities {
@@ -432,6 +557,14 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: true,
+            thinking_level: false,
+            google_search: true,
         },
     },
     ModelInfo {
@@ -459,21 +592,31 @@ static CATALOG: [ModelInfo; 10] = [
             pinned_frames: true,
             max_keyframes: None,
             quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
         },
     },
 ];
 
-/// Supported image aspect ratios.
+/// Supported image aspect ratios (includes Nano Banana 3 panoramic 1:4–8:1 and cinema 21:9 / 5:2).
 pub const IMAGE_ASPECT_RATIOS: &[&str] = &[
     "1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "9:19.5", "19.5:9", "9:20", "20:9", "1:2",
-    "2:1", "21:9", "5:2", "auto",
+    "2:1", "21:9", "5:2", "1:4", "4:1", "1:8", "8:1", "auto",
 ];
 
 pub const VIDEO_ASPECT_RATIOS: &[&str] = &[
     "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "5:2",
 ];
 
-pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k", "4k"];
+pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k", "4k", "8k"];
+pub const IMAGE_BACKGROUNDS: &[&str] = &["auto", "transparent"];
+pub const THINKING_LEVELS: &[&str] = &["minimal", "medium", "high"];
 pub const VIDEO_RESOLUTIONS: &[&str] = &["360p", "480p", "720p", "1080p", "4k"];
 /// Common built-in TTS / Imagine voice ids (case-insensitive). Unknown ids are
 /// forwarded upstream; xAI 400s with the live roster.
@@ -566,6 +709,113 @@ pub fn validate_image_quality(model: ModelId, quality: Option<ImageQuality>) -> 
     Ok(())
 }
 
+/// Optional background transparency knob (`response_format.background` on Nano Banana 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImageBackground {
+    Auto,
+    Transparent,
+}
+
+impl ImageBackground {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Transparent => "transparent",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "transparent" | "alpha" => Ok(Self::Transparent),
+            other => Err(Error::invalid_mode(format!(
+                "background must be auto or transparent (got {other})"
+            ))),
+        }
+    }
+}
+
+pub fn parse_optional_image_background(s: Option<&str>) -> Result<Option<ImageBackground>> {
+    match s.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(v) => ImageBackground::parse(v).map(Some),
+    }
+}
+
+/// Optional reasoning effort knob (`generation_config.thinking_level` on Nano Banana 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThinkingLevel {
+    Minimal,
+    Medium,
+    High,
+}
+
+impl ThinkingLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Minimal => "minimal",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "minimal" | "low" => Ok(Self::Minimal),
+            "medium" | "med" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            other => Err(Error::invalid_mode(format!(
+                "thinking_level must be minimal, medium, or high (got {other})"
+            ))),
+        }
+    }
+}
+
+pub fn parse_optional_thinking_level(s: Option<&str>) -> Result<Option<ThinkingLevel>> {
+    match s.map(str::trim) {
+        None | Some("") | Some("auto") => Ok(None),
+        Some(v) => ThinkingLevel::parse(v).map(Some),
+    }
+}
+
+/// Validate Nano Banana 3 / Google Interactions extended image parameters against the catalog.
+pub fn validate_image_extras(
+    model: ModelId,
+    background: Option<ImageBackground>,
+    thinking_level: Option<ThinkingLevel>,
+    google_search: bool,
+    has_previous_interaction: bool,
+) -> Result<()> {
+    let caps = &get(model).capabilities;
+    if background == Some(ImageBackground::Transparent) && !caps.transparent_background {
+        return Err(Error::invalid_mode(format!(
+            "background=transparent is only supported on gemini-nano-banana-3 (got {})",
+            model.as_str()
+        )));
+    }
+    if thinking_level.is_some() && !caps.thinking_level {
+        return Err(Error::invalid_mode(format!(
+            "thinking_level is only supported on gemini-nano-banana-3 (got {})",
+            model.as_str()
+        )));
+    }
+    if google_search && !caps.google_search {
+        return Err(Error::invalid_mode(format!(
+            "google_search grounding is not supported on {} (use gemini-nano-banana-3, 2.1, or 3-pro-image)",
+            model.as_str()
+        )));
+    }
+    if has_previous_interaction && !caps.multi_turn {
+        return Err(Error::invalid_mode(format!(
+            "multi-turn continue_job / previous_interaction_id is only supported on Google Interactions image models (got {})",
+            model.as_str()
+        )));
+    }
+    Ok(())
+}
+
 pub const IMAGE_N_MIN: u32 = 1;
 pub const IMAGE_N_MAX: u32 = 10;
 
@@ -637,7 +887,7 @@ pub fn validate_image(
         let res_l = res.to_ascii_lowercase();
         if !IMAGE_RESOLUTIONS.contains(&res_l.as_str()) {
             return Err(Error::invalid_mode(format!(
-                "invalid image resolution: {res} (use 1k, 1.5k, 2k, or 4k)"
+                "invalid image resolution: {res} (use 1k, 1.5k, 2k, 4k, or 8k)"
             )));
         }
         if let Some(max) = caps.max_image_resolution {
@@ -646,6 +896,7 @@ pub fn validate_image(
                 "1.5k" => 2,
                 "2k" => 3,
                 "4k" => 4,
+                "8k" => 5,
                 _ => 0,
             };
             if rank(&res_l) > rank(max) {
@@ -1090,6 +1341,7 @@ mod tests {
             ModelId::Video,
             ModelId::Video15,
             ModelId::Video15Lite,
+            ModelId::GeminiNanoBanana3,
             ModelId::GeminiNanoBanana21,
             ModelId::Gemini31FlashLiteImage,
             ModelId::Gemini3ProImage,
@@ -1098,16 +1350,68 @@ mod tests {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 10);
+        assert_eq!(catalog().len(), 11);
         assert_eq!(ModelId::GeminiOmni12Flash.provider(), ProviderId::Google);
+        assert_eq!(ModelId::GeminiNanoBanana3.provider(), ProviderId::Google);
         assert_eq!(ModelId::Video15.provider(), ProviderId::Xai);
+        assert!(ModelId::GeminiNanoBanana3.is_image());
         assert!(ModelId::GeminiNanoBanana21.is_image());
         assert!(!ModelId::GeminiOmni12Flash.is_image());
         assert_eq!(ModelId::parse("omni").unwrap(), ModelId::GeminiOmni12Flash);
+        // Latest flagship Nano Banana 3 is default for shorthand Google aliases, while 2.1 remains addressable.
         assert_eq!(
             ModelId::parse("nano-banana").unwrap(),
+            ModelId::GeminiNanoBanana3
+        );
+        assert_eq!(ModelId::parse("nb3").unwrap(), ModelId::GeminiNanoBanana3);
+        assert_eq!(
+            ModelId::parse("nano-banana-2.1").unwrap(),
             ModelId::GeminiNanoBanana21
         );
+        assert!(validate_image(
+            ModelId::GeminiNanoBanana3,
+            true,
+            Some("8:1"),
+            Some("8k"),
+            None,
+            1,
+            14
+        )
+        .is_ok());
+        assert!(validate_image(
+            ModelId::GeminiNanoBanana21,
+            false,
+            Some("16:9"),
+            Some("8k"),
+            None,
+            1,
+            0
+        )
+        .is_err());
+        assert!(validate_image_extras(
+            ModelId::GeminiNanoBanana3,
+            Some(ImageBackground::Transparent),
+            Some(ThinkingLevel::High),
+            true,
+            true,
+        )
+        .is_ok());
+        assert!(validate_image_extras(
+            ModelId::Image20,
+            Some(ImageBackground::Transparent),
+            None,
+            false,
+            false,
+        )
+        .is_err());
+        assert!(validate_image_extras(
+            ModelId::GeminiNanoBanana21,
+            None,
+            Some(ThinkingLevel::Medium),
+            false,
+            false,
+        )
+        .is_err());
         assert!(validate_image(
             ModelId::GeminiNanoBanana21,
             true,

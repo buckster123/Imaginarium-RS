@@ -13,7 +13,8 @@ use imaginarium_core::estimate::{self, CostEstimate};
 use imaginarium_core::jobs::JobStore;
 use imaginarium_core::library::{media_from_local_input, Library};
 use imaginarium_core::models::{
-    self, parse_optional_image_quality, parse_reference_audios, ModelId,
+    self, parse_optional_image_background, parse_optional_image_quality,
+    parse_optional_thinking_level, parse_reference_audios, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::MediaRef;
@@ -110,6 +111,8 @@ enum EstimateCmd {
         model: String,
         #[arg(long, default_value_t = 1)]
         n: u32,
+        #[arg(long = "res")]
+        resolution: Option<String>,
     },
     Video {
         #[arg(long, default_value = "1.5")]
@@ -138,16 +141,28 @@ enum ImageCmd {
         /// Image 2.0 only: low | medium (omit for upstream default medium)
         #[arg(long)]
         quality: Option<String>,
+        /// Nano Banana 3 only: auto | transparent (4-channel RGBA PNG)
+        #[arg(long)]
+        background: Option<String>,
+        /// Nano Banana 3 only: minimal | medium | high
+        #[arg(long)]
+        thinking: Option<String>,
+        /// Enable Grounding with Google Search (Google Nano Banana 3 / 2.1 / Pro)
+        #[arg(long)]
+        grounding: bool,
+        /// Continue a prior Google Interactions job (local job_id or raw interaction id)
+        #[arg(long = "continue-job")]
+        continue_job: Option<String>,
         #[arg(long, value_enum, default_value_t = CliResponseFormat::Url)]
         format: CliResponseFormat,
         #[arg(long)]
         json: bool,
     },
-    /// Edit one or more images (max 5 on Image 2.0, max 3 on 1.x)
+    /// Edit one or more images (up to 14 on Google Nano Banana, 5 on Image 2.0, 3 on xAI 1.x)
     Edit {
         #[arg(short = 'p', long)]
         prompt: String,
-        /// Source image path, URL, data URI, or file_id (repeatable, max 5 on 2.0)
+        /// Source image path, URL, data URI, or file_id (repeatable)
         #[arg(long = "image", required = true)]
         images: Vec<String>,
         #[arg(long, default_value = "image")]
@@ -161,6 +176,18 @@ enum ImageCmd {
         /// Image 2.0 only: low | medium (omit for upstream default medium)
         #[arg(long)]
         quality: Option<String>,
+        /// Nano Banana 3 only: auto | transparent (4-channel RGBA PNG)
+        #[arg(long)]
+        background: Option<String>,
+        /// Nano Banana 3 only: minimal | medium | high
+        #[arg(long)]
+        thinking: Option<String>,
+        /// Enable Grounding with Google Search (Google Nano Banana 3 / 2.1 / Pro)
+        #[arg(long)]
+        grounding: bool,
+        /// Continue a prior Google Interactions job (local job_id or raw interaction id)
+        #[arg(long = "continue-job")]
+        continue_job: Option<String>,
         #[arg(long, value_enum, default_value_t = CliResponseFormat::Url)]
         format: CliResponseFormat,
         #[arg(long)]
@@ -576,9 +603,17 @@ async fn main() -> Result<()> {
             }
         },
         Commands::Estimate { kind } => match kind {
-            EstimateCmd::Image { model, n } => {
+            EstimateCmd::Image {
+                model,
+                n,
+                resolution,
+            } => {
                 let m = ModelId::parse(&model)?;
-                print_estimate(&estimate::estimate_image(m, n));
+                print_estimate(&estimate::estimate_image_with_resolution(
+                    m,
+                    n,
+                    resolution.as_deref(),
+                ));
             }
             EstimateCmd::Video {
                 model,
@@ -606,11 +641,17 @@ async fn main() -> Result<()> {
                     aspect_ratio,
                     resolution,
                     quality,
+                    background,
+                    thinking,
+                    grounding,
+                    continue_job,
                     format,
                     json,
                 } => {
                     let model = ModelId::parse(model)?;
                     let quality = parse_optional_image_quality(quality.as_deref())?;
+                    let background = parse_optional_image_background(background.as_deref())?;
+                    let thinking_level = parse_optional_thinking_level(thinking.as_deref())?;
                     let result = client
                         .image_generate(
                             ImageGenerateRequest {
@@ -623,6 +664,10 @@ async fn main() -> Result<()> {
                                     .or_else(|| Some(cfg.defaults.image_resolution.clone())),
                                 quality,
                                 response_format: (*format).into(),
+                                background,
+                                thinking_level,
+                                google_search: *grounding,
+                                previous_interaction_id: continue_job.clone(),
                             },
                             &library,
                             Some(&store),
@@ -655,11 +700,17 @@ async fn main() -> Result<()> {
                     aspect_ratio,
                     resolution,
                     quality,
+                    background,
+                    thinking,
+                    grounding,
+                    continue_job,
                     format,
                     json,
                 } => {
                     let model = ModelId::parse(model)?;
                     let quality = parse_optional_image_quality(quality.as_deref())?;
+                    let background = parse_optional_image_background(background.as_deref())?;
+                    let thinking_level = parse_optional_thinking_level(thinking.as_deref())?;
                     let refs: Vec<MediaRef> = images
                         .iter()
                         .map(|s| media_from_local_input(s, &cfg.library_dir()))
@@ -675,6 +726,10 @@ async fn main() -> Result<()> {
                                 resolution: resolution.clone(),
                                 quality,
                                 response_format: (*format).into(),
+                                background,
+                                thinking_level,
+                                google_search: *grounding,
+                                previous_interaction_id: continue_job.clone(),
                             },
                             &library,
                             Some(&store),

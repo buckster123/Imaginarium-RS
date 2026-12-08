@@ -15,7 +15,8 @@ use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
 use imaginarium_core::library::media_from_node_input;
 use imaginarium_core::models::{
-    parse_model_selector, parse_optional_image_quality, parse_reference_audios, validate_image,
+    parse_model_selector, parse_optional_image_background, parse_optional_image_quality,
+    parse_optional_thinking_level, parse_reference_audios, validate_image, validate_image_extras,
     ModelId,
 };
 use imaginarium_core::tokens::TokenScope;
@@ -108,7 +109,11 @@ async fn estimate_handler(Json(body): Json<EstimateBody>) -> Response {
         "video" => {
             estimate::estimate_video(mid, body.duration.unwrap_or(8), body.resolution.as_deref())
         }
-        _ => estimate::estimate_image(mid, body.n.unwrap_or(1)),
+        _ => estimate::estimate_image_with_resolution(
+            mid,
+            body.n.unwrap_or(1),
+            body.resolution.as_deref(),
+        ),
     };
     Json(est).into_response()
 }
@@ -122,6 +127,16 @@ struct ImageGenBody {
     resolution: Option<String>,
     /// Image 2.0 only: `low` | `medium`.
     quality: Option<String>,
+    /// Nano Banana 3 only: `auto` | `transparent`.
+    background: Option<String>,
+    /// Nano Banana 3 only: `minimal` | `medium` | `high`.
+    thinking_level: Option<String>,
+    /// Grounding with Google Search.
+    #[serde(default)]
+    google_search: bool,
+    /// Multi-turn continuation (`job_id` / `library:{job_id}` or raw Google interaction id).
+    #[serde(alias = "previous_interaction_id")]
+    continue_job: Option<String>,
 }
 
 async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>) -> Response {
@@ -133,6 +148,14 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
         Ok(q) => q,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
+    let background = match parse_optional_image_background(body.background.as_deref()) {
+        Ok(b) => b,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let thinking_level = match parse_optional_thinking_level(body.thinking_level.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
     let n = body.n.unwrap_or(1);
     if let Err(e) = validate_image(
         model,
@@ -142,6 +165,18 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
         quality,
         n,
         0,
+    ) {
+        return err_response(StatusCode::BAD_REQUEST, e);
+    }
+    if let Err(e) = validate_image_extras(
+        model,
+        background,
+        thinking_level,
+        body.google_search,
+        body.continue_job
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty()),
     ) {
         return err_response(StatusCode::BAD_REQUEST, e);
     }
@@ -160,6 +195,10 @@ async fn image_gen(State(state): State<AppState>, Json(body): Json<ImageGenBody>
                 resolution: body.resolution,
                 quality,
                 response_format: ResponseFormat::Url,
+                background,
+                thinking_level,
+                google_search: body.google_search,
+                previous_interaction_id: body.continue_job,
             },
             &state.library,
             Some(&jobs),
@@ -181,6 +220,16 @@ struct ImageEditBody {
     resolution: Option<String>,
     /// Image 2.0 only: `low` | `medium`.
     quality: Option<String>,
+    /// Nano Banana 3 only: `auto` | `transparent`.
+    background: Option<String>,
+    /// Nano Banana 3 only: `minimal` | `medium` | `high`.
+    thinking_level: Option<String>,
+    /// Grounding with Google Search.
+    #[serde(default)]
+    google_search: bool,
+    /// Multi-turn continuation (`job_id` / `library:{job_id}` or raw Google interaction id).
+    #[serde(alias = "previous_interaction_id")]
+    continue_job: Option<String>,
 }
 
 async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBody>) -> Response {
@@ -192,6 +241,14 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
         Ok(q) => q,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
+    let background = match parse_optional_image_background(body.background.as_deref()) {
+        Ok(b) => b,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let thinking_level = match parse_optional_thinking_level(body.thinking_level.as_deref()) {
+        Ok(t) => t,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
     let n = body.n.unwrap_or(1);
     if let Err(e) = validate_image(
         model,
@@ -201,6 +258,18 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
         quality,
         n,
         body.images.len(),
+    ) {
+        return err_response(StatusCode::BAD_REQUEST, e);
+    }
+    if let Err(e) = validate_image_extras(
+        model,
+        background,
+        thinking_level,
+        body.google_search,
+        body.continue_job
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty()),
     ) {
         return err_response(StatusCode::BAD_REQUEST, e);
     }
@@ -230,6 +299,10 @@ async fn image_edit(State(state): State<AppState>, Json(body): Json<ImageEditBod
                 resolution: body.resolution,
                 quality,
                 response_format: ResponseFormat::Url,
+                background,
+                thinking_level,
+                google_search: body.google_search,
+                previous_interaction_id: body.continue_job,
             },
             &state.library,
             Some(&jobs),

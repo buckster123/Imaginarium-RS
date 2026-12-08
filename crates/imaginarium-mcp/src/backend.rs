@@ -11,7 +11,8 @@ use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
 use imaginarium_core::library::{media_from_node_input, Library};
 use imaginarium_core::models::{
-    parse_model_selector, parse_optional_image_quality, parse_reference_audios, ModelId,
+    parse_model_selector, parse_optional_image_background, parse_optional_image_quality,
+    parse_optional_thinking_level, parse_reference_audios, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::{JobId, JobResult};
@@ -175,7 +176,7 @@ impl Backend for LocalBackend {
         let e = if kind == "video" {
             estimate::estimate_video(m, duration, resolution)
         } else {
-            estimate::estimate_image(m, n)
+            estimate::estimate_image_with_resolution(m, n, resolution)
         };
         Ok(serde_json::to_value(e)?)
     }
@@ -187,6 +188,13 @@ impl Backend for LocalBackend {
             .to_string();
         let model = parse_model(args["model"].as_str(), "image")?;
         let quality = parse_optional_image_quality(args["quality"].as_str())?;
+        let background = parse_optional_image_background(args["background"].as_str())?;
+        let thinking_level = parse_optional_thinking_level(args["thinking_level"].as_str())?;
+        let google_search = crate::args::bool_or(args, "google_search", false)?;
+        let previous_interaction_id = args["continue_job"]
+            .as_str()
+            .or_else(|| args["previous_interaction_id"].as_str())
+            .map(str::to_string);
         let jobs = self.jobs()?;
         let r = self
             .router
@@ -199,6 +207,10 @@ impl Backend for LocalBackend {
                     resolution: args["resolution"].as_str().map(str::to_string),
                     quality,
                     response_format: ResponseFormat::Url,
+                    background,
+                    thinking_level,
+                    google_search,
+                    previous_interaction_id,
                 },
                 &self.library,
                 Some(&jobs),
@@ -223,6 +235,13 @@ impl Backend for LocalBackend {
             .map_err(|e| anyhow!(e))?;
         let model = parse_model(args["model"].as_str(), "image")?;
         let quality = parse_optional_image_quality(args["quality"].as_str())?;
+        let background = parse_optional_image_background(args["background"].as_str())?;
+        let thinking_level = parse_optional_thinking_level(args["thinking_level"].as_str())?;
+        let google_search = crate::args::bool_or(args, "google_search", false)?;
+        let previous_interaction_id = args["continue_job"]
+            .as_str()
+            .or_else(|| args["previous_interaction_id"].as_str())
+            .map(str::to_string);
         let jobs = self.jobs()?;
         let r = self
             .router
@@ -236,6 +255,10 @@ impl Backend for LocalBackend {
                     resolution: args["resolution"].as_str().map(str::to_string),
                     quality,
                     response_format: ResponseFormat::Url,
+                    background,
+                    thinking_level,
+                    google_search,
+                    previous_interaction_id,
                 },
                 &self.library,
                 Some(&jobs),

@@ -20,7 +20,10 @@ use crate::error::{Error, Result};
 use crate::estimate;
 use crate::jobs::{self, JobStore};
 use crate::library::{self, Library};
-use crate::models::{self, validate_image, validate_video, ModelId, ProviderId, VideoValidation};
+use crate::models::{
+    self, validate_image, validate_image_extras, validate_video, ImageBackground, ModelId,
+    ProviderId, ThinkingLevel, VideoValidation,
+};
 use crate::provider::MediaProvider;
 use crate::rate_limit::RateLimiter;
 use crate::types::{
@@ -54,7 +57,7 @@ impl GoogleClient {
         let http = Client::builder()
             .user_agent(USER_AGENT_VALUE)
             .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(360))
+            .timeout(Duration::from_secs(420))
             .build()?;
         Ok(Self {
             http,
@@ -176,11 +179,79 @@ impl GoogleClient {
             Some("1k") => Some("1K"),
             Some("1.5k") | Some("2k") => Some("2K"),
             Some("4k") => Some("4K"),
+            Some("8k") => Some("8K"),
             _ => None,
         }
     }
 
-    pub(crate) fn build_image_generate_payload(&self, req: &ImageGenerateRequest) -> Value {
+    fn resolve_previous_interaction(
+        raw: Option<&str>,
+        store: Option<&JobStore>,
+    ) -> Result<Option<String>> {
+        let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let candidate = library::parse_library_ref(raw)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| raw.to_string());
+        if let Some(s) = store {
+            if let Some(prior) = s.get(&JobId(candidate.clone()))? {
+                if let Ok(m) = ModelId::parse(&prior.model) {
+                    if m.provider() != ProviderId::Google {
+                        return Err(Error::invalid_mode(format!(
+                            "continue_job {candidate} is a {} job ({}); multi-turn continuation requires a Google Interactions job",
+                            m.provider(),
+                            prior.model
+                        )));
+                    }
+                }
+                let upstream = prior.upstream_request_id.ok_or_else(|| {
+                    Error::invalid_mode(format!(
+                        "continue_job {candidate} has no upstream Google interaction id"
+                    ))
+                })?;
+                return Ok(Some(upstream));
+            }
+        }
+        Ok(Some(raw.to_string()))
+    }
+
+    fn apply_image_extras_to_payload(
+        payload: &mut Value,
+        rf: &mut Value,
+        background: Option<ImageBackground>,
+        thinking_level: Option<ThinkingLevel>,
+        google_search: bool,
+        previous_interaction_id: Option<&str>,
+    ) {
+        if let Some(bg) = background {
+            rf["background"] = json!(bg.as_str());
+        }
+        if let Some(tl) = thinking_level {
+            if !payload
+                .get("generation_config")
+                .is_some_and(Value::is_object)
+            {
+                payload["generation_config"] = json!({});
+            }
+            payload["generation_config"]["thinking_level"] = json!(tl.as_str());
+        }
+        if google_search {
+            payload["tools"] = json!([{ "type": "google_search" }]);
+        }
+        if let Some(prev) = previous_interaction_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            payload["previous_interaction_id"] = json!(prev);
+        }
+    }
+
+    pub(crate) fn build_image_generate_payload(
+        &self,
+        req: &ImageGenerateRequest,
+        resolved_prev_id: Option<&str>,
+    ) -> Value {
         let mut rf = json!({
             "type": "image",
             "mime_type": "image/png",
@@ -196,14 +267,27 @@ impl GoogleClient {
         if let Some(sz) = Self::map_google_image_size(req.resolution.as_deref()) {
             rf["image_size"] = json!(sz);
         }
-        json!({
+        let mut payload = json!({
             "model": req.model.as_str(),
             "input": req.prompt,
-            "response_format": rf,
-        })
+        });
+        Self::apply_image_extras_to_payload(
+            &mut payload,
+            &mut rf,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            resolved_prev_id,
+        );
+        payload["response_format"] = rf;
+        payload
     }
 
-    pub(crate) fn build_image_edit_payload(&self, req: &ImageEditRequest) -> Result<Value> {
+    pub(crate) fn build_image_edit_payload(
+        &self,
+        req: &ImageEditRequest,
+        resolved_prev_id: Option<&str>,
+    ) -> Result<Value> {
         let mut input_parts = Vec::with_capacity(req.images.len() + 1);
         for img in &req.images {
             input_parts.push(self.media_ref_to_part(img, "image")?);
@@ -225,11 +309,20 @@ impl GoogleClient {
         if let Some(sz) = Self::map_google_image_size(req.resolution.as_deref()) {
             rf["image_size"] = json!(sz);
         }
-        Ok(json!({
+        let mut payload = json!({
             "model": req.model.as_str(),
             "input": input_parts,
-            "response_format": rf,
-        }))
+        });
+        Self::apply_image_extras_to_payload(
+            &mut payload,
+            &mut rf,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            resolved_prev_id,
+        );
+        payload["response_format"] = rf;
+        Ok(payload)
     }
 
     pub(crate) fn build_video_generate_payload(
@@ -608,7 +701,17 @@ impl MediaProvider for GoogleClient {
             req.n,
             0,
         )?;
-        let cost = estimate::estimate_image(req.model, req.n);
+        let resolved_prev =
+            Self::resolve_previous_interaction(req.previous_interaction_id.as_deref(), store)?;
+        validate_image_extras(
+            req.model,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            resolved_prev.is_some(),
+        )?;
+        let cost =
+            estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
         self.check_spend(store, cost.estimated_usd)?;
 
@@ -622,7 +725,7 @@ impl MediaProvider for GoogleClient {
             s.upsert_result(&job)?;
         }
 
-        let payload = self.build_image_generate_payload(&req);
+        let payload = self.build_image_generate_payload(&req, resolved_prev.as_deref());
         let n = req.n.max(1) as usize;
         let mut extracted = Vec::new();
         for _ in 0..n {
@@ -710,7 +813,17 @@ impl MediaProvider for GoogleClient {
             req.n,
             req.images.len(),
         )?;
-        let cost = estimate::estimate_image(req.model, req.n);
+        let resolved_prev =
+            Self::resolve_previous_interaction(req.previous_interaction_id.as_deref(), store)?;
+        validate_image_extras(
+            req.model,
+            req.background,
+            req.thinking_level,
+            req.google_search,
+            resolved_prev.is_some(),
+        )?;
+        let cost =
+            estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
         self.check_spend(store, cost.estimated_usd)?;
 
@@ -724,7 +837,7 @@ impl MediaProvider for GoogleClient {
             s.upsert_result(&job)?;
         }
 
-        let payload = match self.build_image_edit_payload(&req) {
+        let payload = match self.build_image_edit_payload(&req, resolved_prev.as_deref()) {
             Ok(p) => p,
             Err(e) => return self.fail_job_err(job, store, e),
         };
@@ -1186,18 +1299,26 @@ mod tests {
         let g = dummy_google();
         let img_req = ImageGenerateRequest {
             prompt: "a neon owl".into(),
-            model: ModelId::GeminiNanoBanana21,
+            model: ModelId::GeminiNanoBanana3,
             n: 1,
-            aspect_ratio: Some("16:9".into()),
-            resolution: Some("4k".into()),
+            aspect_ratio: Some("8:1".into()),
+            resolution: Some("8k".into()),
             quality: None,
             response_format: crate::client::ResponseFormat::Url,
+            background: Some(ImageBackground::Transparent),
+            thinking_level: Some(ThinkingLevel::High),
+            google_search: true,
+            previous_interaction_id: Some("v1_prev_turn".into()),
         };
-        let p = g.build_image_generate_payload(&img_req);
-        assert_eq!(p["model"], "gemini-nano-banana-2.1");
+        let p = g.build_image_generate_payload(&img_req, Some("v1_prev_turn"));
+        assert_eq!(p["model"], "gemini-nano-banana-3");
         assert_eq!(p["response_format"]["type"], "image");
-        assert_eq!(p["response_format"]["aspect_ratio"], "16:9");
-        assert_eq!(p["response_format"]["image_size"], "4K");
+        assert_eq!(p["response_format"]["aspect_ratio"], "8:1");
+        assert_eq!(p["response_format"]["image_size"], "8K");
+        assert_eq!(p["response_format"]["background"], "transparent");
+        assert_eq!(p["generation_config"]["thinking_level"], "high");
+        assert_eq!(p["tools"][0]["type"], "google_search");
+        assert_eq!(p["previous_interaction_id"], "v1_prev_turn");
 
         let vid_req = VideoGenerateRequest {
             prompt: Some("dolly zoom".into()),

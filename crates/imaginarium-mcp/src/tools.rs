@@ -16,43 +16,51 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "type": "object",
                 "properties": {
                     "kind": { "type": "string", "enum": ["image", "video"] },
-                    "model": { "type": "string", "description": "Model id or alias (xAI: image, quality, 2.0, video, 1.5, 1.5-lite · Google: nano-banana, nb-lite, nb-pro, omni)" },
+                    "model": { "type": "string", "description": "Model id or alias (xAI: image, quality, 2.0, video, 1.5, 1.5-lite · Google: nb3/nano-banana, nb-2.1, nb-lite, nb-pro, omni)" },
                     "n": { "type": "integer", "description": "Image count" },
                     "duration": { "type": "integer", "description": "Video seconds" },
-                    "resolution": { "type": "string", "enum": ["360p", "480p", "720p", "1080p", "4k"], "description": "Video only. Omitted → 720p." }
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k", "8k", "360p", "480p", "720p", "1080p"], "description": "Image (1k/2k/4k/8k on nb3) or Video (360p/480p/720p/1080p/4k; video omitted → 720p)." }
                 },
                 "required": ["kind"]
             }),
         ),
         tool(
             "imaginarium_image_generate",
-            "Text-to-image via xAI Grok Imagine or Google Gemini Nano Banana (gemini-nano-banana-2.1 / nb-lite / nb-pro). Returns job_id, local paths, upstream URLs. Auto-downloads to library.",
+            "Text-to-image (or stateful Google multi-turn refinement via continue_job) via xAI Grok Imagine or Google Gemini Nano Banana 3 (nb3 / nano-banana, nb-2.1, nb-lite, nb-pro). Nano Banana 3 supports 1k/2k/4k/8k, ultra-wide 1:4–8:1 & 21:9, background='transparent' (RGBA PNG), thinking_level (minimal|medium|high), google_search grounding, and continue_job multi-turn refinement.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string" },
-                    "model": { "type": "string", "description": "xAI: image | quality | 2.0 · Google: nano-banana | nb-lite | nb-pro | full model id" },
+                    "model": { "type": "string", "description": "xAI: image | quality | 2.0 · Google: nb3 / nano-banana (Nano Banana 3) | nb-2.1 | nb-lite | nb-pro | full model id" },
                     "n": { "type": "integer", "default": 1 },
-                    "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, auto" },
-                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k"] },
-                    "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" }
+                    "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, 1:4, 4:1, 1:8, 8:1, auto" },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k", "8k"] },
+                    "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" },
+                    "background": { "type": "string", "enum": ["auto", "transparent"], "description": "Nano Banana 3 only: 'transparent' returns 4-channel RGBA PNG" },
+                    "thinking_level": { "type": "string", "enum": ["minimal", "medium", "high"], "description": "Nano Banana 3 only: reasoning effort before rendering" },
+                    "google_search": { "type": "boolean", "default": false, "description": "Enable Grounding with Google Search (Nano Banana 3 / 2.1 / Pro)" },
+                    "continue_job": { "type": "string", "description": "Google multi-turn continuation: prior Imaginarium job_id (or raw Google interaction id) to refine statefully without re-uploading" }
                 },
                 "required": ["prompt"]
             }),
         ),
         tool(
             "imaginarium_image_edit",
-            "Edit 1–14 source images (up to 14 on Google Nano Banana 2.1/Pro, up to 5 on xAI Image 2.0, up to 3 on xAI 1.x) with a text prompt. images: library:{job_id} refs (chain a previous generation — preferred, never expires), URLs, data: URLs, or file_ids. library:{job_id}#2 addresses the n-th image of a batch.",
+            "Edit 1–14 source images (up to 14 on Google Nano Banana 3/2.1/Pro, up to 5 on xAI Image 2.0, up to 3 on xAI 1.x) with a text prompt. images: library:{job_id} refs (chain a previous generation — preferred, never expires), URLs, data: URLs, or file_ids. library:{job_id}#2 addresses the n-th image of a batch. Nano Banana 3 also supports background='transparent', thinking_level, google_search, continue_job, and up to 8k resolution.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string" },
                     "images": { "type": "array", "items": { "type": "string" }, "minItems": 1, "maxItems": 14 },
-                    "model": { "type": "string", "description": "xAI: image | 2.0 · Google: nano-banana | nb-lite | nb-pro" },
+                    "model": { "type": "string", "description": "xAI: image | 2.0 · Google: nb3 / nano-banana | nb-2.1 | nb-lite | nb-pro" },
                     "n": { "type": "integer", "default": 1 },
-                    "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, auto" },
-                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k"] },
-                    "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" }
+                    "aspect_ratio": { "type": "string", "description": "e.g. 16:9, 9:16, 1:1, 21:9, 5:2, 1:4, 4:1, 1:8, 8:1, auto" },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k", "8k"] },
+                    "quality": { "type": "string", "enum": ["low", "medium"], "description": "Image 2.0 only; omit for upstream default medium" },
+                    "background": { "type": "string", "enum": ["auto", "transparent"], "description": "Nano Banana 3 only: 'transparent' returns 4-channel RGBA PNG" },
+                    "thinking_level": { "type": "string", "enum": ["minimal", "medium", "high"], "description": "Nano Banana 3 only" },
+                    "google_search": { "type": "boolean", "default": false, "description": "Enable Grounding with Google Search (Nano Banana 3 / 2.1 / Pro)" },
+                    "continue_job": { "type": "string", "description": "Google multi-turn continuation: prior Imaginarium job_id (or raw Google interaction id)" }
                 },
                 "required": ["prompt", "images"]
             }),
