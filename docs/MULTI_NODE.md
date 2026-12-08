@@ -20,6 +20,8 @@ Imaginarium Phase 3 mirrors **ApexOS-RS agentd** network auth so mesh nodes can 
 ```bash
 # On fat node
 export XAI_API_KEY=...
+# optional, for Google Gemini image & Omni video models:
+# export GEMINI_API_KEY=...
 export IMAGINARIUM_TOKEN=$(openssl rand -hex 24)   # node admin secret
 
 imaginarium token create --label hermes --scope write
@@ -46,8 +48,8 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | Scope | Can |
 |---|---|
 | `admin` | mint/revoke tokens + everything |
-| `write` | image/video jobs + read |
-| `read` | models, jobs, library content |
+| `write` | image/video jobs, import, frame extract, craft + read |
+| `read` | models, estimate, audio analyze, jobs, library content |
 
 Node env token is always **admin**.
 

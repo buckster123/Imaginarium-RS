@@ -1,6 +1,6 @@
 # Imaginarium-RS — Architecture Plan (v3, defaults folded)
-Date: 2026-07-28 (locked plan) · as-built rematch **2026-08-12** · full-tree rematch **2026-08-17** (`docs/audit/`)
-Status: **SHIPPED** as v0.1 local-first. This file is the original locked plan; §2 / §8–11 carry as-built notes. Live ledger: `BACKLOG.md`.
+Date: 2026-07-28 (locked plan) · as-built rematch **2026-08-12** · full-tree rematch **2026-08-17** (`docs/audit/`) · Dec 2026 multi-provider & music-video update **2026-12-08** (PRs #21–#23)
+Status: **SHIPPED** as v0.1 local-first multi-provider studio. This file is the original locked plan with as-built updates in §2 / §7–10 / §17. Live ledger: `BACKLOG.md`.
 Repo target: `~/Projects/Imaginarium-RS` (GH: `buckster123/Imaginarium-RS`)
 CLI bin: `imaginarium` only (no short alias in v1)
 
@@ -38,69 +38,58 @@ Optional later: SuperGrok OAuth (experimental, tier-gated) — out of v1 scope.
 
 ---
 
-## 2. Official Imagine surface (source of truth)
+## 2. Upstream Provider Surfaces (source of truth, Dec 2026)
 
-Base: `https://api.x.ai/v1`  
-Auth: `Authorization: Bearer $XAI_API_KEY`
+Routed through the async `MediaProvider` trait + lazy `ProviderRouter` (`crates/imaginarium-core/src/provider.rs`):
+
+- **xAI Imagine (`XAI_API_KEY`):** `https://api.x.ai/v1` · `Authorization: Bearer $XAI_API_KEY`
+- **Google Gemini Interactions (`GEMINI_API_KEY` / `GOOGLE_API_KEY`):** `https://generativelanguage.googleapis.com/v1beta/interactions` · `x-goog-api-key: $GEMINI_API_KEY` + `Api-Revision: 2026-05-20` *(Veo 3.1 Preview was shut down Oct 22, 2026; live GA replacements are `gemini-omni-1.2-flash` + Nano Banana models on Interactions)*
 
 ### 2.1 Endpoints
 
-| Op | Method | Path | Sync? |
+| Provider | Op | Method | Path | Sync? |
+|---|---|---|---|---|
+| xAI | Image generate | POST | `/v1/images/generations` | sync |
+| xAI | Image edit (1–5 on 2.0, 1–3 on 1.x) | POST | `/v1/images/edits` | sync |
+| xAI | Video generate (T2V/I2V/R2V/pinned) | POST | `/v1/videos/generations` | async → `request_id` |
+| xAI | Video edit | POST | `/v1/videos/edits` | async |
+| xAI | Video extend | POST | `/v1/videos/extensions` | async |
+| xAI | Video poll | GET | `/v1/videos/{request_id}` | — |
+| Google | Image / Video generate, edit, extend | POST | `/v1beta/interactions` | sync or `background: true` → `id` |
+| Google | Interaction poll | GET | `/v1beta/interactions/{id}` | — |
+
+### 2.2 Models (10 shipped)
+
+| Model | Provider | Modes | Notes |
 |---|---|---|---|
-| Image generate | POST | `/v1/images/generations` | sync |
-| Image edit (1–3 sources) | POST | `/v1/images/edits` | sync |
-| Video generate (T2V/I2V/R2V) | POST | `/v1/videos/generations` | async → `request_id` |
-| Video edit | POST | `/v1/videos/edits` | async |
-| Video extend | POST | `/v1/videos/extensions` | async |
-| Video poll | GET | `/v1/videos/{request_id}` | — |
-| Files I/O | Files API + optional `storage_options` on Imagine calls | mixed |
-| Batch | Batch API | optional later; media still full price |
+| `grok-imagine-image` | `xai` | T2I, edit (3) | Fast / cheaper ($0.02) |
+| `grok-imagine-image-quality` | `xai` | T2I, edit (3) | Retired Nov 2, 2026 (redirects to `2.0` `quality=low`) |
+| `grok-imagine-image-2.0` | `xai` | T2I, edit (**5**) | `1k`/`1.5k`/`2k`, `21:9` & `5:2`, `quality=low\|medium` ($0.04) |
+| `grok-imagine-video` | `xai` | T2V, I2V, R2V (7 refs, 10s), edit, extend | Legacy; max `720p`; no voices or pinned frames ($0.05–$0.07/s) |
+| `grok-imagine-video-1.5` | `xai` | T2V, I2V, R2V, **`last_frame`**, **4 `keyframes`** | Default generate. Up to **14** `reference_images` + **3** preset voices, all combinable; `1080p` solo T2V/I2V, `720p` w/ refs/pins ($0.08/$0.14/$0.25/s) |
+| `grok-imagine-video-1.5-lite` | `xai` | T2V, I2V | Budget 1–15s, `480p`/`720p`/`1080p` (upscaled), native speech, no refs/pins ($0.02/$0.03/$0.14/s) |
+| `gemini-nano-banana-2.1` | `google` | T2I, edit (**14**) | Workhorse Gemini image, `1k`/`2k`/`4k` ($0.04) |
+| `gemini-3.1-flash-lite-image` | `google` | T2I, edit (3) | Fast/budget Gemini image, `1k`/`2k` ($0.02) |
+| `gemini-3-pro-image` | `google` | T2I, edit (**14**) | Premium Gemini image, `1k`/`2k`/`4k` ($0.08) |
+| `gemini-omni-1.2-flash` | `google` | T2V, I2V, first+last (3–10s), R2V (6), edit, extend | Live GA Gemini video, 3–15s, `360p`/`720p`/`1080p`/`4k`, native audio (~$0.05–$0.25/s) |
 
-### 2.2 Models
-
-| Model | Modes | Notes |
-|---|---|---|
-| `grok-imagine-image` | T2I, edit | Fast / cheaper |
-| `grok-imagine-image-quality` | T2I, edit | 1.x higher-fidelity tier |
-| `grok-imagine-image-2.0` | T2I, edit | Aug 2026 model; optional `quality`=`low`\|`medium` |
-| `grok-imagine-video` | T2V, I2V, R2V, edit, extend | Legacy; max 720p; no voices |
-| `grok-imagine-video-1.5` | T2V, I2V, R2V | Default generate model. 1080p on T2V/I2V; R2V + `reference_audios` cap 720p |
-
-### 2.3 Parameter rules (encode in capability matrix)
+### 2.3 Parameter rules (encoded in `models.rs` capability matrix)
 
 **Images**
-- `prompt`, `model`, `n`, `aspect_ratio` (incl. `auto`, phone ratios), `resolution` (`1k`|`2k`)
+- `prompt`, `model`, `n` (1–10), `aspect_ratio` (incl. `21:9`, `5:2`, `auto`, phone ratios), `resolution` (`1k`|`1.5k`|`2k`|`4k`, gated per model max)
 - `quality`: `low` | `medium` — **Image 2.0 only** (omit for upstream default `medium`)
-- `response_format`: `url` | `b64_json`
-- edits: `image` OR `images[]` (max 3 per API docs; consumer 2.0 UI allows 5); multi-ref tokens `<IMAGE_0>`…
-- each media input: `{url}` | `{file_id}` | local path→data-URI (client-side)
-- `storage_options` only when cloud profile enabled
+- edits: up to **14** source images on Google Nano Banana 2.1/Pro, **5** on xAI Image 2.0, **3** on xAI 1.x / Nano Banana Lite
 
 **Video**
-- modes mutually exclusive: prompt-only | `image` | `reference_images` | edit `video` | extend `video`
-- **forbid** `image` + `reference_images` / `reference_audios`
-- `reference_audios`: up to 3 preset `voice_id`s on **video-1.5 R2V** (audio-only is valid)
-- duration 1–15s gen; extend segment 2–10s (default 6) **adds** to original length (out of range is rejected, not clamped)
-- AR: 1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3
-- res: 480p | 720p | 1080p (1080p only video-1.5 T2V/I2V; R2V max 720p)
-- edit inherits input duration/AR/res (cap ~720p / ~8.7s)
-- poll statuses: `pending` | `done` | `failed` | `expired` (timeout stays `running` + `error_type=timeout`)
+- **Video 1.5 (`grok-imagine-video-1.5`):** freely combines `image` (`<IMAGE_0>`), `last_frame`, up to **4** `keyframes` (`0 < timestamp_s < duration`, distinct slots on the `1/3s` grid), up to **14** `reference_images`, and up to **3** preset `voice_id`s (`reference_audios`). `prompt` is optional whenever any frame is pinned. `1080p` is solo T2V/I2V only; refs/voices/pinned extras cap at `720p`.
+- **Video 1.5 Lite (`grok-imagine-video-1.5-lite`):** T2V and I2V only (1–15s, 480p/720p/1080p); rejects refs/voices/pinned frames/edit/extend.
+- **Legacy `grok-imagine-video`:** mutual exclusion between `image` and `reference_images`; R2V capped at 7 images & 10s; edit & extend (2–10s, default 6s, out-of-range rejected).
+- **Google `gemini-omni-1.2-flash`:** 3–15s (3–10s for first+last frame interpolation and video extend), up to 6 `reference_images`, `360p`/`720p`/`1080p`/`4k` (rejects `480p`), no mid-video `keyframes` or xAI `reference_audios`.
+- AR: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `21:9`, `5:2`
 - `GET /v1/jobs/{id}` polls upstream once for a non-terminal video (so `no_wait` works over HTTP / MCP proxy)
-- assets: `content_url=/v1/library/{id}/content[?i=N]` only when a local file landed; `auto_download` miss is `Done` + `ok=false` + `error_type=download`. Inline `b64_json` is always written to disk (those bytes are already in RAM); `auto_download` only skips fetching ephemeral URLs.
-- outputs: ephemeral URL; optional file_output when cloud profile on
+- assets: `content_url=/v1/library/{id}/content[?i=N]` only when a local file landed; `auto_download` miss is `Done` + `ok=false` + `error_type=download`.
 
-### 2.4 Pricing ballpark (warn in UI/CLI)
-
-| Model | ~Cost |
-|---|---|
-| image | $0.02 / out |
-| image-quality | $0.05–0.07 / out |
-| image-2.0 | $0.04 / out |
-| video | $0.05–0.07 / sec |
-| video-1.5 | $0.08–0.25 / sec (res) |
-| Files storage | $0.025 / GiB / day (opt-in only) |
-
-Docs: https://docs.x.ai/developers/model-capabilities/imagine
+Docs: https://docs.grok.com/developers/model-capabilities/video/overview · https://ai.google.dev/gemini-api/docs/omni
 
 ---
 
@@ -291,19 +280,18 @@ Imaginarium-RS/
 ├── Cargo.toml                          # workspace
 ├── crates/
 │   ├── imaginarium-core/               # MIT/Apache — pure logic
-│   │   ├── auth_upstream.rs            # xAI key
-│   │   ├── auth_downstream.rs          # LAN tokens (used by server)
-│   │   ├── client.rs                   # reqwest xAI client
-│   │   ├── models.rs                   # catalog + capability matrix
-│   │   ├── image.rs
-│   │   ├── video.rs                    # submit/poll/wait
-│   │   ├── files_xai.rs                # optional Files API
-│   │   ├── library.rs                  # local asset store
+│   │   ├── provider.rs                 # MediaProvider trait + lazy ProviderRouter
+│   │   ├── client.rs                   # xAI Imagine HTTP client
+│   │   ├── google.rs                   # Google Gemini Interactions client
+│   │   ├── models.rs                   # 10-model catalog + capability matrix
+│   │   ├── audio_analysis.rs           # pure-Rust FFT BPM/beats/sections/shot planner
+│   │   ├── craft_video.rs              # local ffmpeg timeline (96 segs, transitions, extract_frame, loudnorm)
+│   │   ├── library.rs                  # local asset store + library:{job_id} resolver
 │   │   ├── jobs.rs                     # sqlite job records
-│   │   ├── estimate.rs                 # cost estimator
-│   │   ├── craft_video.rs              # local ffmpeg timeline (no upstream spend)
+│   │   ├── estimate.rs                 # resolution-aware cost estimator
 │   │   ├── rate_limit.rs               # per-identity paid-request token bucket
-│   │   └── config.rs
+│   │   ├── tokens.rs                   # LAN bearer token auth
+│   │   └── config.rs                   # xAI + Google + limits + storage config
 │   ├── imaginarium-server/             # axum — API + static browser UI + SSE
 │   ├── imaginarium-mcp/                # stdio MCP (+ optional HTTP MCP feature)
 │   ├── imaginarium-cli/                # clap binary `imaginarium`
@@ -445,17 +433,20 @@ Granular tools (better for LLMs than one mega-tool):
 
 | Tool | Notes |
 |---|---|
-| `imaginarium_models` | capability matrix |
+| `imaginarium_models` | 10-model capability matrix (xAI + Google) + live provider statuses |
 | `imaginarium_estimate` | cost before spend |
-| `imaginarium_image_generate` | aliases `image` / `quality` / `2.0`; optional `quality` on 2.0 |
-| `imaginarium_image_edit` | 1–3 images (`library:{job_id}` preferred) |
-| `imaginarium_video_generate` | T2V / I2V / R2V; default **1.5**; `reference_audios` / `voice_id` |
-| `imaginarium_video_edit` | legacy `video` model |
-| `imaginarium_video_extend` | legacy `video` model |
-| `imaginarium_craft_video` | local ffmpeg cut (no upstream spend) |
+| `imaginarium_image_generate` | xAI (`image`/`quality`/`2.0`) + Google (`nano-banana`/`nb-lite`/`nb-pro`) |
+| `imaginarium_image_edit` | up to 14 images (Google), 5 (xAI 2.0), 3 (xAI 1.x); `library:{job_id}` preferred |
+| `imaginarium_video_generate` | `1.5` (default; `last_frame`, 4 `keyframes`, 14 refs, 3 voices), `1.5-lite`, `omni`, `video` |
+| `imaginarium_video_edit` | `video` or Google `omni` |
+| `imaginarium_video_extend` | `video` (2–10s) or Google `omni` (3–10s) |
+| `imaginarium_import_media` | import local MP3/WAV/PNG/MP4 or base64 into `library:{job_id}` (free) |
+| `imaginarium_analyze_audio` | pure-Rust FFT BPM, downbeats, sections & beat-locked shot plan (free) |
+| `imaginarium_extract_frame` | lossless PNG frame (`first`/`last`/`timestamp_s`) → `library:{job_id}` (free) |
+| `imaginarium_craft_video` | local ffmpeg assembly (96 segs, transitions, music bed, EBU R128 `loudnorm`, free) |
 | `imaginarium_job_status` | non-blocking; HTTP GET also polls pending video |
 | `imaginarium_job_wait` | blocking w/ timeout (`ping` / `tools/list` stay live) |
-| `imaginarium_jobs_list` | recent local jobs |
+| `imaginarium_jobs_list` | recent local jobs (capped at 100) |
 
 Long video: agents should `generate` → poll `job_status` unless client timeout ≥ 600s.
 
@@ -486,20 +477,25 @@ env:
 
 Implemented once in `imaginarium-core::models`, consumed by CLI/API/MCP/UI.
 
-| Model | T2I | Edit img | T2V | I2V | R2V | Edit vid | Extend | Max res |
-|---|---|---|---|---|---|---|---|---|
-| image | ✓ | ✓ | | | | | | 2k |
-| image-quality | ✓ | ✓ | | | | | | 2k |
-| image-2.0 | ✓ | ✓ | | | | | | 2k |
-| video | | | ✓ | ✓ | ✓ | ✓ | ✓ | 720p |
-| video-1.5 | | | ✓ | ✓ | ✓ | | | **1080p** (R2V 720p) |
+| Model | Provider | T2I | Edit img | T2V | I2V | R2V | Pinned | Edit vid | Extend | Max res |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `grok-imagine-image` | xai | ✓ | ✓ (3) | | | | | | | `2k` |
+| `grok-imagine-image-quality` | xai | ✓ | ✓ (3) | | | | | | | `2k` |
+| `grok-imagine-image-2.0` | xai | ✓ | ✓ (5) | | | | | | | `2k` |
+| `grok-imagine-video` | xai | | | ✓ | ✓ | ✓ (7) | | ✓ | ✓ | `720p` |
+| `grok-imagine-video-1.5` | xai | | | ✓ | ✓ | ✓ (14) | ✓ (`last_frame` + 4 `keyframes`) | | | **`1080p`** (`720p` w/ refs/pins) |
+| `grok-imagine-video-1.5-lite` | xai | | | ✓ | ✓ | | | | | `1080p` (upscaled) |
+| `gemini-nano-banana-2.1` | google | ✓ | ✓ (14) | | | | | | | **`4k`** |
+| `gemini-3.1-flash-lite-image` | google | ✓ | ✓ (3) | | | | | | | `2k` |
+| `gemini-3-pro-image` | google | ✓ | ✓ (14) | | | | | | | **`4k`** |
+| `gemini-omni-1.2-flash` | google | | | ✓ | ✓ | ✓ (6) | ✓ (`last_frame`) | ✓ | ✓ | **`4k`** |
 
-Generate modes default to `video-1.5`. Edit/extend stay on `video`.
+Generate modes default to `grok-imagine-video-1.5`. Edit/extend default to legacy `grok-imagine-video` unless a Google model (`omni`) is selected.
 
 Reject early with structured error:
-`{ ok:false, error_type:"invalid_mode", message:"1080p is not supported on reference-to-video (max 720p)" }`
+`{ ok:false, error_type:"invalid_mode", message:"1080p is not supported with reference_images, reference_audios, last_frame, or keyframes on xAI (max 720p)" }`
 
-Images: `validate_image` rejects a video model, unknown AR, resolution other than `1k`/`2k`, `n` outside 1–10, `quality` off 2.0, and edit source-count vs `max_source_images`.
+Images: `validate_image` rejects a video model, unknown AR, unknown/over-cap resolution (`1k`/`1.5k`/`2k`/`4k`), `n` outside 1–10, `quality` off 2.0, and edit source-count vs `max_source_images`.
 
 ---
 
@@ -638,4 +634,4 @@ Then say go (or mark deltas) → Phase 0+1 scaffold at `~/Projects/Imaginarium-R
 
 ## 17. One-sentence product definition
 
-**Imaginarium-RS** is a local-first, multi-node Rust studio and agent gateway for xAI’s Imagine image/video API — CLI + MCP + LAN-token HTTP API + zero-install Vue browser UI + optional GPL Slint native/kiosk app — with the xAI key living on a fat node and assets landing on disk by default.
+**Imaginarium-RS** is a local-first, multi-provider Rust media studio and agent gateway for xAI Imagine and Google Gemini Interactions — CLI + 14-tool MCP + LAN-token HTTP API + pure-Rust music-video production toolkit + zero-install Vue browser UI + optional GPL Slint native/kiosk app — with upstream keys living on a fat node and assets landing on disk by default.

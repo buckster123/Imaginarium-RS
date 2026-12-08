@@ -3,16 +3,20 @@ info:
   title: Imaginarium-RS Local API
   version: 0.1.0
   description: |
-    LAN-facing gateway for the xAI Imagine image/video API.
+    LAN-facing multi-provider media gateway for xAI Imagine (image + video) and
+    Google Gemini Interactions (image + Omni video), plus local ffmpeg craft,
+    audio beat/section analysis, and frame extraction.
 
     **Auth.** Every `/v1/*` route requires a token; `/health` is public. A token may
     be presented three ways (any one):
       - `Authorization: Bearer <token>`
       - `X-Imaginarium-Token: <token>`
       - `?token=<token>` query parameter (for browsers / `<img>`/`<video>` sources)
-    Token scopes: `read` (GET + job wait + estimate), `write` (create jobs, import, craft),
-    `admin` (token management + everything). The env/config node token is admin.
-    The upstream xAI key stays on the node and is never returned by the API.
+    Token scopes: `read` (GET + job wait + estimate + audio analyze), `write`
+    (create jobs, import, extract-frame, craft), `admin` (token management +
+    everything). The env/config node token is admin. Upstream provider keys
+    (`XAI_API_KEY`, `GEMINI_API_KEY`) stay on the node and are never returned by
+    the API.
 
     **Shipped vs planned.** Every path below is implemented. Routes that appear in
     `docs/ARCHITECTURE.md` but are NOT yet implemented — SSE job events
@@ -49,7 +53,7 @@ components:
         kind: { type: string, enum: [image, video, audio], description: audio = imported tracks (music beds) — never produced upstream }
         local_path: { type: string, nullable: true, description: Node-local path (omitted for remote clients) }
         content_url: { type: string, nullable: true, description: "Set only when the node stored the file. Node-relative path, e.g. /v1/library/{id}/content[?i=N]. Null on auto_download miss." }
-        upstream_url: { type: string, nullable: true, description: Ephemeral xAI URL (may expire) }
+        upstream_url: { type: string, nullable: true, description: Ephemeral upstream URL (may expire) }
         file_id: { type: string, nullable: true }
         public_url: { type: string, nullable: true }
         mime_type: { type: string, nullable: true }
@@ -86,9 +90,28 @@ components:
         y: { type: integer, default: 40 }
         fontsize: { type: integer, default: 0, description: 0 = inherit style caption_fontsize, then 28 }
         color: { type: string, default: "", description: Named color or '#RRGGBB'; empty = inherit style caption_color, then white }
+    TransitionSpec:
+      type: object
+      required: [kind]
+      description: Incoming boundary transition between segment i-1 and segment i (ignored on segment 0).
+      properties:
+        kind:
+          type: string
+          description: "Zero-overlap: cut, dip_black, flash_white. Overlapping ffmpeg xfade: fade, fadeblack, fadewhite, dissolve, wipeleft, wiperight, wipeup, wipedown, slideleft, slideright, smoothleft, smoothright, circleopen, circleclose, radial, pixelize, zoomin, hblur, diagtl, diagtr, diagbl, diagbr."
+        dur_s:
+          type: number
+          default: 0.35
+          description: Transition duration in seconds (clamped/validated against adjacent segment durations)
+    VideoKeyframe:
+      type: object
+      required: [image, timestamp_s]
+      description: Mid-video anchor frame for Video 1.5 (max 4, snapped/validated against 1/3s grid within 0 < timestamp_s < duration).
+      properties:
+        image: { type: string, description: "library:{job_id}, data:, http(s), or file_…" }
+        timestamp_s: { type: number, description: "Timestamp in seconds (0 < timestamp_s < duration)" }
     TimelineClip:
       type: object
-      description: One timeline segment. kind=clip needs job_id (+optional in_s/out_s/speed/gain_db); kind=still needs job_id (an image) + dur_s (+optional zoom_from/zoom_to for Ken Burns); kind=card needs dur_s (+optional card_color, captions carry the text).
+      description: One timeline segment (up to 96 per timeline). kind=clip needs job_id (+optional in_s/out_s/speed/gain_db); kind=still needs job_id (an image) + dur_s (+optional zoom_from/zoom_to for Ken Burns); kind=card needs dur_s (+optional card_color, captions carry the text).
       properties:
         kind: { type: string, enum: [clip, still, card], default: clip }
         job_id: { type: string, description: Library job id — a video for clip, an image for still; forbidden on card }
@@ -104,6 +127,8 @@ components:
           type: array
           description: Segment-owned captions; times are SEGMENT-LOCAL seconds (max 32 per segment incl. mapped overlays)
           items: { $ref: '#/components/schemas/TextOverlay' }
+        transition:
+          $ref: '#/components/schemas/TransitionSpec'
     CraftStyle:
       type: object
       description: Global styling — config-not-code aesthetics.
@@ -202,20 +227,20 @@ paths:
               required: [prompt]
               properties:
                 prompt: { type: string }
-                model: { type: string, description: "grok-imagine-image | grok-imagine-image-quality | grok-imagine-image-2.0 | aliases image/quality/2.0 | \"auto\" | omit" }
+                model: { type: string, description: "xAI: grok-imagine-image | grok-imagine-image-2.0 (aliases image/2.0; legacy quality redirects to 2.0 low). Google Gemini: gemini-nano-banana-2.1 (nano-banana/banana) | gemini-3.1-flash-lite-image (gemini-flash-image) | gemini-3-pro-image (gemini-pro-image). Or \"auto\" / omit." }
                 n: { type: integer }
-                aspect_ratio: { type: string, description: "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2, 19.5:9, 9:19.5, 20:9, 9:20, auto. Unknown values 400." }
-                resolution: { type: string, enum: ["1k", "2k"], description: "Unknown values 400. All current image models allow 2k." }
+                aspect_ratio: { type: string, description: "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 2:1, 1:2, 21:9, 19.5:9, 9:19.5, 20:9, 9:20, auto (per-model support validated). Unknown values 400." }
+                resolution: { type: string, enum: ["1k", "1.5k", "2k", "4k"], description: "Unknown or model-unsupported values 400. 1.5k is Image 2.0 only; 4k is Gemini image models only." }
                 quality: { type: string, enum: [low, medium], description: "Image 2.0 only. Omitted → upstream default medium. Rejected on other image models." }
       responses:
         "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
-        "400": { description: Invalid model/params (a bare local file path in a media field is rejected here) or spend cap ([limits]) }
-        "429": { description: Paid-request rate limit ([limits] paid_rpm). Retry-After header set. }
-        "502": { description: Upstream xAI error }
+        "400": { description: "Invalid model/params (a bare local file path in a media field is rejected here) or spend cap ([limits])" }
+        "429": { description: "Paid-request rate limit ([limits] paid_rpm). Retry-After header set." }
+        "502": { description: Upstream provider error }
 
   /v1/images/edits:
     post:
-      summary: Image edit (1-3 source images)
+      summary: Image edit (multi-reference)
       requestBody:
         required: true
         content:
@@ -227,8 +252,8 @@ paths:
                 prompt: { type: string }
                 images:
                   type: array
-                  maxItems: 3
-                  items: { type: string, description: "library:{job_id} (node-library chain ref — preferred; #n suffix addresses batch asset n), data: URL, http(s) URL, or xAI file_… id. Bare local filesystem paths are rejected from the network surface." }
+                  maxItems: 14
+                  items: { type: string, description: "library:{job_id} (node-library chain ref — preferred; #n suffix addresses batch asset n), data: URL, http(s) URL, or xAI file_… id. Per-model limits: up to 3 (legacy xAI), up to 5 (Image 2.0), up to 14 (Gemini). Bare local filesystem paths are rejected from the network surface." }
                 model: { type: string }
                 n: { type: integer }
                 aspect_ratio: { type: string }
@@ -237,12 +262,20 @@ paths:
       responses:
         "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
         "400": { description: Bad request (too many/invalid images, bad model) }
-        "502": { description: Upstream xAI error }
+        "502": { description: Upstream provider error }
 
   /v1/videos/generations:
     post:
-      summary: Video generate — T2V / I2V / R2V (mode inferred from fields present)
-      description: "Mode inferred from fields: prompt-only (T2V), image (I2V), reference_images and/or reference_audios (R2V). image + reference_* is rejected. Default model is grok-imagine-video-1.5. 1080p is T2V/I2V only; R2V max 720p."
+      summary: Video generate — T2V / I2V / R2V / keyframe-anchored (mode inferred from fields present)
+      description: >
+        Mode inferred from fields: prompt-only (T2V), image/last_frame/keyframes (I2V),
+        reference_images and/or reference_audios (R2V). On xAI Video 1.5 and 1.5-lite,
+        image, last_frame, keyframes (max 4), reference_images (max 14), and
+        reference_audios (max 3) are freely combinable in one call; legacy
+        grok-imagine-video forbids mixing image with reference_images. Default model is
+        grok-imagine-video-1.5; also supports grok-imagine-video-1.5-lite (1.5-lite/lite)
+        and Google gemini-omni-1.2-flash (omni). 1080p is T2V/I2V only on xAI; R2V + voices
+        cap at 720p.
       requestBody:
         required: true
         content:
@@ -251,19 +284,29 @@ paths:
               type: object
               properties:
                 prompt: { type: string }
-                model: { type: string, description: "\"auto\"/omit → grok-imagine-video-1.5 for generate modes" }
+                model: { type: string, description: "\"auto\"/omit → grok-imagine-video-1.5. Accepts grok-imagine-video-1.5, grok-imagine-video-1.5-lite (1.5-lite/lite), grok-imagine-video, gemini-omni-1.2-flash (omni)." }
                 image: { type: string, description: "I2V start frame: library:{job_id}, data:, http(s), or file_…" }
-                reference_images: { type: array, items: { type: string, description: "library:{job_id}, data:, http(s), or file_…" } }
+                last_frame: { type: string, description: "Video 1.5 / 1.5-lite closing frame anchor: library:{job_id}, data:, http(s), or file_…" }
+                keyframes:
+                  type: array
+                  maxItems: 4
+                  items: { $ref: '#/components/schemas/VideoKeyframe' }
+                reference_images:
+                  type: array
+                  maxItems: 14
+                  items: { type: string, description: "library:{job_id}, data:, http(s), or file_… (up to 14 on Video 1.5/1.5-lite, up to 7 on legacy)" }
                 reference_audios: { type: array, maxItems: 3, items: { type: string, description: "Video 1.5 preset voice_id (eve, ara, leo, rex, …). Tag <AUDIO_0>… in the prompt. Audio-only R2V is valid." } }
-                duration: { type: integer, description: "1-15s (clamped)" }
-                aspect_ratio: { type: string }
+                voice_id: { type: string, description: "Shorthand for a single reference_audios preset voice_id (MCP parity)." }
+                voice: { type: string, description: "Alias for voice_id." }
+                duration: { type: integer, description: "1-15s (clamped on xAI; model-validated on Gemini)" }
+                aspect_ratio: { type: string, description: "Includes cinema 21:9 and 5:2 on xAI Video 1.5 / 1.5-lite, plus 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3." }
                 resolution: { type: string, enum: [480p, 720p, 1080p] }
                 no_wait: { type: boolean, description: "true = return after submit (poll GET /v1/jobs/{id} or POST /v1/jobs/{id}/wait)" }
       responses:
         "200": { description: "JobResult (status may be pending/running when no_wait or on wait timeout)", content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
-        "400": { description: Illegal mode/model/resolution combination, or spend cap ([limits]) }
-        "429": { description: Paid-request rate limit ([limits] paid_rpm). Retry-After header set. }
-        "502": { description: Upstream xAI error }
+        "400": { description: "Illegal mode/model/resolution combination, or spend cap ([limits])" }
+        "429": { description: "Paid-request rate limit ([limits] paid_rpm). Retry-After header set." }
+        "502": { description: Upstream provider error }
 
   /v1/videos/edits:
     post:
@@ -305,6 +348,52 @@ paths:
         "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
         "400": { description: Bad request (including duration outside 2–10) }
         "502": { description: Upstream xAI error }
+
+  /v1/videos/extract-frame:
+    post:
+      summary: Extract a PNG frame from a library video and store it as a new library job (write scope)
+      description: >
+        Extracts the first frame, last frame (default), or an arbitrary timestamp from an
+        existing library video using ffmpeg, saves it as a lossless PNG in the local library,
+        and returns the new JobResult ready to chain into I2V / last_frame / keyframes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [video]
+              properties:
+                video: { type: string, description: "Library job id or library:{job_id} reference (local paths are rejected over HTTP)." }
+                position: { type: string, enum: [last, first, timestamp], default: last }
+                timestamp_s: { type: number, description: "Seconds into the video (implies position=timestamp when provided; required if position=timestamp)." }
+                note: { type: string }
+      responses:
+        "200": { description: JobResult for the extracted PNG still, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+        "400": { description: Invalid video ref, position, or timestamp }
+
+  /v1/audio/analyze:
+    post:
+      summary: Analyze an audio track for BPM, beats, energy sections, and beat-aligned shot boundaries (read scope)
+      description: >
+        Pure-Rust DSP over ffmpeg-decoded mono 22.05 kHz PCM. Returns tempo (BPM),
+        energy-segmented sections (intro/verse/chorus/bridge/outro), suggested beat-locked
+        shot windows constrained to [min_shot_s, max_shot_s], and optionally the full beat array.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: { type: string, description: "Library job id or library:{job_id} (also accepts aliases job_id / audio)." }
+                min_shot_s: { type: number, default: 3.0 }
+                max_shot_s: { type: number, default: 10.0 }
+                include_beats: { type: boolean, default: false }
+      responses:
+        "200": { description: AudioAnalysis JSON (duration_s, bpm, sections, suggested_cuts, optional beats) }
+        "400": { description: Invalid source ref or ffmpeg decode error }
 
   /v1/jobs:
     get:
@@ -383,18 +472,20 @@ paths:
     post:
       summary: Render a local craft timeline via ffmpeg into a library job
       description: >
-        Every segment is normalized onto one canvas (aspect-fit + pad, unified
-        fps, yuv420p) before a stream-copy concat, so mixed-resolution/fps
-        sources cut cleanly. Segment kinds: clip (trim + speed), still (image +
-        Ken-Burns zoom), card (solid color + captions). Audio is mixed in a
-        single master-clock pass (clip audio at its timeline offset, speed-
-        matched, + the optional music bed, amix normalize=0), with an optional
-        two-pass loudnorm ship pass (style.loudnorm). Timeline `overlays` use
-        absolute master-clock seconds and render on every segment they
-        intersect; segment `captions` use segment-local seconds. Durations are
-        ffprobe-measured. Segments are content-hash cached — unchanged segments
-        are never re-encoded on a re-render. The craft job's meta.json carries
-        full provenance (contract version, engine, ffmpeg version, timeline).
+        Supports up to 96 segments per timeline. Every segment is normalized onto
+        one canvas (aspect-fit + pad, unified fps, explicit H.264 High / yuv420p)
+        before stream-copy concat (or bounded-batch xfade runs when overlapping
+        transitions are requested), so mixed-resolution/fps sources and zero-overlap
+        transitions (cut, dip_black, flash_white) cut cleanly with zero profile
+        switches. Segment kinds: clip (trim + speed), still (image + Ken-Burns zoom),
+        card (solid color + captions). Audio is mixed in a single master-clock pass
+        (clip audio at its timeline offset, speed-matched, + the optional music bed,
+        amix normalize=0), with an optional two-pass loudnorm ship pass (style.loudnorm).
+        Timeline `overlays` use absolute master-clock seconds and render on every
+        segment they intersect; segment `captions` use segment-local seconds. Durations
+        are ffprobe-measured. Segments are content-hash cached — unchanged segments
+        are never re-encoded on a re-render. The craft job's meta.json carries full
+        provenance (contract version, engine, ffmpeg version, timeline).
       parameters:
         - { name: no_wait, in: query, required: false, schema: { type: boolean, default: false }, description: "true = return a pending craft job immediately and render in the background; poll GET /v1/jobs/{id} (or POST /wait — for craft jobs it returns the current row without touching upstream). Default blocks until the render lands." }
       requestBody:

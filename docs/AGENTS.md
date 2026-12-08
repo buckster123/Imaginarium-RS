@@ -1,8 +1,27 @@
 # Agent integration
 
+## Antigravity CLI / Claude Code / Cursor MCP JSON
+
+Local node (holds `XAI_API_KEY` and/or `GEMINI_API_KEY`):
+
+```json
+{
+  "mcpServers": {
+    "imaginarium": {
+      "command": "/path/to/imaginarium",
+      "args": ["mcp"],
+      "env": {
+        "XAI_API_KEY": "...",
+        "GEMINI_API_KEY": "..."
+      }
+    }
+  }
+}
+```
+
 ## Hermes
 
-Local (node holds `XAI_API_KEY`):
+Local:
 
 ```yaml
 mcp_servers:
@@ -12,13 +31,14 @@ mcp_servers:
     # or: command: imaginarium-mcp
     env:
       XAI_API_KEY: ${XAI_API_KEY}
-      # optional paths
+      # optional:
+      # GEMINI_API_KEY: ${GEMINI_API_KEY}
       # IMAGINARIUM_HOME: /home/andre/.local/share/imaginarium
     # Video poll can take minutes — raise tool timeout
     # timeout / tool timeout: 600+
 ```
 
-Edge thin client → fat node (Phase 3 API):
+Edge thin client → fat node (no upstream keys on edge):
 
 ```yaml
 mcp_servers:
@@ -37,23 +57,7 @@ export IMAGINARIUM_TOKEN=...
 imaginarium mcp
 ```
 
-## Claude Code / Cursor-style MCP JSON
-
-```json
-{
-  "mcpServers": {
-    "imaginarium": {
-      "command": "imaginarium",
-      "args": ["mcp"],
-      "env": {
-        "XAI_API_KEY": "..."
-      }
-    }
-  }
-}
-```
-
-## ApexOS plugins.toml
+## ApexOS `plugins.toml`
 
 ```toml
 [[plugin]]
@@ -61,7 +65,7 @@ id      = "imaginarium"
 cmd     = "imaginarium"
 args    = ["mcp"]
 restart = "always"
-# env via agentd env file: XAI_API_KEY=...
+# env via agentd env file: XAI_API_KEY=..., GEMINI_API_KEY=...
 ```
 
 Or fat-node proxy from edge:
@@ -74,24 +78,31 @@ args = ["mcp", "--proxy", "http://fat:8791"]
 # IMAGINARIUM_TOKEN in env
 ```
 
-## Tools
+## Tools (14)
 
 | Tool | Purpose |
 |---|---|
-| `imaginarium_models` | capability matrix |
-| `imaginarium_estimate` | rough USD before spend |
-| `imaginarium_image_generate` | T2I (`image` / `quality` / `2.0`; optional `quality` on 2.0) |
-| `imaginarium_image_edit` | edit 1–3 images |
-| `imaginarium_video_generate` | T2V / I2V / R2V (default **1.5**; `reference_audios` / `voice_id`) |
-| `imaginarium_video_edit` | video edit (legacy `video` model) |
-| `imaginarium_video_extend` | extend clip (legacy `video` model) |
-| `imaginarium_craft_video` | local ffmpeg cut (free) |
+| `imaginarium_models` | 10-model capability matrix (xAI + Google) + live provider credential status |
+| `imaginarium_estimate` | rough USD before spend (`kind=image\|video`, resolution-aware) |
+| `imaginarium_image_generate` | T2I (`image` / `2.0` / `nano-banana` / `nb-lite` / `nb-pro`; `1k`/`1.5k`/`2k`/`4k`; `21:9` &amp; `5:2`) |
+| `imaginarium_image_edit` | multi-reference image edit (up to 14 on Google Nano Banana, 5 on xAI 2.0, 3 on xAI 1.x; prefer `library:{job_id}`) |
+| `imaginarium_video_generate` | T2V / I2V / R2V / pinned frames — `1.5` (default; `last_frame`, up to 4 `keyframes`, 14 `reference_images`, 3 preset voices, all combinable), `1.5-lite` (budget T2V/I2V), `omni` (Google Gemini Omni 1.2 Flash), or legacy `video` |
+| `imaginarium_video_edit` | video edit (`video` or Google `omni`) |
+| `imaginarium_video_extend` | extend clip (`video` 2–10s or Google `omni` 3–10s) |
+| `imaginarium_import_media` | import local MP3/WAV/PNG/JPEG/WebP/MP4 (or base64/data-URL, max 40 MB) into `library:{job_id}` |
+| `imaginarium_analyze_audio` | pure-Rust + `ffmpeg` BPM, 4/4 downbeats, RMS energy curve, sections, and beat-locked 1–15s `suggested_shots` with Video 1.5-valid `recommended_keyframe_timestamps_s` (free) |
+| `imaginarium_extract_frame` | extract lossless PNG (`last` / `first` / `timestamp_s`) into `library:{job_id}` for zero-drift shot chaining (free) |
+| `imaginarium_craft_video` | local `ffmpeg` assembly up to 96 clips, `music` bed, `transition: {kind, dur_s}` (`cut`, `dip_black`, `flash_white`, allowlisted `xfade`), and two-pass EBU R128 `loudnorm` (free) |
 | `imaginarium_job_status` | one-shot poll (HTTP GET also polls pending video) |
-| `imaginarium_job_wait` | block until done |
-| `imaginarium_jobs_list` | recent jobs |
+| `imaginarium_job_wait` | block until done (`ping` / `tools/list` stay live) |
+| `imaginarium_jobs_list` | recent local jobs (capped at 100) |
 
-**Agent tip:** for long video, prefer `no_wait=true` then `imaginarium_job_status` / `imaginarium_job_wait`. `ping` / `tools/list` stay live during a wait. Results include `content_url` (`/v1/library/{id}/content[?i=N]`) when the node has the file — use that or `library:{job_id}`, never dump giant base64 into chat. Numeric/bool tool args must be real JSON numbers/bools, not strings. Optional `[limits]` spend caps return `error_type=spend_limit`. Paid generate/edit/extend is also token-bucketed (`paid_rpm`, default 30/min): HTTP 429 + `error_type=rate_limit` + `Retry-After`. Polls and craft are free. Set `paid_rpm = 0` to disable.
+### Agent Tips
+- **Long video:** prefer `no_wait=true` + `imaginarium_job_status` / `imaginarium_job_wait` when running multiple shots in parallel.
+- **Music-video workflow:** `imaginarium_import_media` (master MP3) → `imaginarium_analyze_audio` → generate 3–4 visual-bible plates (`2.0` or `nano-banana`) → composite scene plates with `imaginarium_image_edit` → render hero shots on `1.5` (`image` + `reference_images`) and macro/atmosphere shots on `1.5-lite`, chaining continuous shots via `imaginarium_extract_frame(position="last")` → assemble in `imaginarium_craft_video` with clip `gain_db: -100` (silencing AI clip audio so only the master MP3 plays) and `style.loudnorm: true`. Trim `in_s: 0.083` (2 frames) off I2V clips to skip frame-0 exposure pops.
+- **Token hygiene:** always reference previous generations via `library:{job_id}` (or `library:{job_id}#n`) rather than inlining base64. Numeric/bool tool args must be real JSON numbers/bools, not strings.
+- **Spend &amp; rate limits:** optional `[limits]` spend caps return `error_type=spend_limit`. Paid generate/edit/extend is token-bucketed (`paid_rpm`, default 30/min): HTTP 429 + `error_type=rate_limit` + `Retry-After`. Polls, audio analysis, frame extraction, import, and craft are free.
 
 ## Wire format
 
-Newline-delimited JSON-RPC 2.0 over stdio, protocol `2024-11-05` (same as Cerebro-RS / agentd). Logs on **stderr** only.
+Newline-delimited JSON-RPC 2.0 over stdio, protocol `2024-11-05` (compatible with Antigravity CLI `server/discover` → `initialize` fallback, Hermes, Claude Code, and ApexOS `agentd`). Logs on **stderr** only.

@@ -1,31 +1,33 @@
 # Imaginarium-RS — Backlog
 
-**Rematch: 2026-08-17** (Grok audit swarm — core / MCP+CLI / server / UI / ops;
-write-up in `docs/audit/2026-08-17-codebase-audit.md`). Previous rematch
-2026-08-12 (slices a–d + §11). Original source: 2026-07-28 pre-integration
-audit (`SECURITY.md`). That file is the forensic write-up; **this file is the
-current ledger.** Do not treat an unchecked box as “never looked at”; the date
-on the line is the last verdict.
+**Updated: 2026-12-08** (PRs #21 xAI Dec 2026 parity, #22 pure-Rust music-video toolkit + transitions + uniform `yuv420p` fix, #23 `MediaProvider` trait + Google Gemini Interactions adapter). Previous full-tree rematch: **2026-08-17** (`docs/audit/2026-08-17-codebase-audit.md`). Original source: 2026-07-28 pre-integration audit (`SECURITY.md`). **This file is the current ledger.**
 
 Provenance: **[confirmed]** traced to current code · **[swarm]** audit-verified.
 
 ---
 
-## Next (queued)
+## Closed — Dec 2026 upgrade (#21, #22, #23)
 
-Path-forward detail: `docs/audit/2026-08-17-path-forward.md`. Recommended order:
+- [x] **xAI Dec 2026 API parity (#21)** — `grok-imagine-video-1.5-lite` ($0.02/$0.03/$0.14 per s), Video 1.5 `last_frame` + up to 4 `keyframes` (1/3s grid collision validation), freely combinable `image` + `last_frame` + `keyframes` + 14 `reference_images` + 3 preset voices, `21:9` & `5:2` cinema aspect ratios, Image 2.0 `1.5k` + 5 edit refs, retirement note on `grok-imagine-image-quality`.
+- [x] **MCP handshake & proxy parity (#21)** — `initialize` & `ping` inside main loop with `initialized: bool` guard (Antigravity CLI `server/discover` fallback + re-init safe); **MCP-05** `voice_id`/`voice` proxy parity in `VideoGenBody`.
+- [x] **Pure-Rust music-video toolkit (#22)** — `audio_analysis.rs` (`ffmpeg` mono 22.05 kHz PCM → radix-2 FFT spectral-flux onset, BPM, 4/4 downbeats, RMS energy, structural sections, beat-locked 1–15s `suggested_shots` + Video 1.5 keyframes), `craft_video::extract_frame` (`first`/`last`/`timestamp_s` lossless PNG → `library:{job_id}`), CLI `library import` + MCP `imaginarium_import_media` / `imaginarium_analyze_audio` / `imaginarium_extract_frame`, HTTP `POST /v1/audio/analyze` (`Read`) + `POST /v1/videos/extract-frame` (`Write`).
+- [x] **Craft v1.1 transitions & broadcast polish (#22)** — `MAX_SEGMENTS` raised 48 → 96; optional per-segment `transition: { kind, dur_s }` (`cut`, zero-overlap `dip_black` / `flash_white`, allowlisted ffmpeg `xfade` in bounded 12-clip batches with normalized `settb=AVTB,fps=…,setsar=1,format=yuv420p`, probed durations, and locked `-pix_fmt yuv420p -profile:v high` preventing `fade=c=white` `yuv444p` promotion).
+- [x] **Multi-provider `MediaProvider` trait + Google Gemini Interactions (#23)** — `provider.rs` (`MediaProvider` + lazy `ProviderRouter`), `google.rs` (`gemini-nano-banana-2.1`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-omni-1.2-flash`), `[google]` config block, live provider status on `/v1/models` & `imaginarium_models`.
+- [x] **End-to-end production dogfood** — Full 3m 26s `21:9` anamorphic music video (*Ghost in the Copper*, 27 beat-locked shots, hybrid `1.5` + `1.5-lite`, EBU R128 mastered, `~$17` total).
+
+---
+
+## Next (queued)
 
 1. **Honesty leftovers** — video `Running` after media-read fail (CORE-02);
    library walk stray/non-dir abort (CORE-01); daily spend reservation (CORE-03);
    `error_type` on MCP/HTTP 400 (MCP-04 / SEC-02).
 2. **Studio U1** — `assetSrc` `?i=`; chain `library:{id}`; JobBoard prompt;
-   toast `ok=false`.
-3. **MCP / CLI parity** — re-init; UTF-8 frame; proxy `voice_id`; HTTP
-   `model:auto` on edit/extend; CLI `--model auto`.
-4. **CI honesty** — slint build; dist dirty-gate; httpmock + axum oneshot.
-
-Pick one product fork only after those: remote CLI, Slint 6.2 stills, or craft
-`no_wait` + music bed. Garden adapters stay parked.
+   toast `ok=false`; expose new Dec 2026 models & transitions in Vue UI.
+3. **MCP / CLI parity** — UTF-8 frame guard; HTTP `model:auto` on edit/extend (MCP-06);
+   CLI `--model auto` (CLI-01).
+4. **Provider expansion** — live-test Google Interactions (`GEMINI_API_KEY`); add `fal.ai` / self-hosted `ComfyUI` / vocal-stem lip-sync provider behind `MediaProvider`.
+5. **CI honesty** — slint build; dist dirty-gate; httpmock + axum oneshot.
 
 ---
 
@@ -90,10 +92,10 @@ Track-it and rematch leftovers. Not blockers for LAN loopback.
 
 ### MCP / CLI (Wave 3)
 
-- [ ] MCP `initialize` only on the first frame; re-init breaks the handshake. `mcp/lib.rs`
+- [x] MCP `initialize` / `ping` loop & re-init handshake guard. `mcp/lib.rs`
 - [ ] One invalid UTF-8 byte on stdin kills the MCP session. `mcp/transport.rs`
 - [ ] Oversized MCP frame answered with a null-id error. `mcp/transport.rs`
-- [ ] **MCP-05** Proxy drops `voice_id` / `voice` (local folds them into `reference_audios`). `backend.rs` / `VideoGenBody`
+- [x] **MCP-05** Proxy accepts `voice_id` / `voice` shorthand in `VideoGenBody`. `routes.rs`
 - [ ] **MCP-06** HTTP video edit/extend reject `model:"auto"`. `routes.rs`
 - [ ] **CLI-01** `imaginarium --model auto` is `unknown model`. `cli/main.rs`
 
@@ -102,9 +104,9 @@ Track-it and rematch leftovers. Not blockers for LAN loopback.
 - [ ] MCP `job_wait` on craft: local errors, proxy returns current row. `backend.rs`
 - [ ] `imaginarium-mcp` binary ignores `--config` / `--data-home`. `mcp/main.rs`
 - [ ] Remote CLI (`IMAGINARIUM_URL` + `video gen`) — documented, not built.
-- [ ] `library ls` / `import` on CLI + MCP import tool.
+- [x] `library import` on CLI + `imaginarium_import_media` MCP tool (still missing `library ls`).
 - [ ] Slint 6.2 library / 6.3 video / 6.4 linuxkms.
-- [ ] Garden fal.ai + ComfyUI adapters (`notes/queued-open-model-upstreams.md`).
+- [ ] Additional `MediaProvider` adapters: `fal.ai`, local `ComfyUI`, vocal-stem lip-sync (`notes/queued-open-model-upstreams.md`).
 - [ ] SSE / library CRUD / `GET /v1/videos/{id}` — **not in OpenAPI; do not build.**
 
 ---
