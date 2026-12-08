@@ -172,6 +172,56 @@ fn default_x() -> i32 {
 fn default_y() -> i32 {
     40
 }
+fn default_opacity() -> f64 {
+    1.0
+}
+
+/// Transparent RGBA image overlay composited on the **master clock** via
+/// FFmpeg `overlay=` before the final `yuv420p` clamp. Supports indexed
+/// multi-asset jobs (e.g. Nano Banana 3 `image decompose` layers via
+/// `asset_index` or `"<job_id>#<index>"`), optional 2.5D parallax drift
+/// (`x_end`/`y_end`), scaling (`width`/`height`), opacity, and alpha fades.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageOverlay {
+    /// Library job id (bare id, `"library:<id>"`, or `"<id>#<index>"`).
+    pub job_id: String,
+    /// Optional 0-based asset index for multi-asset jobs (e.g. `decompose` layers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_index: Option<u32>,
+    /// Master-clock start time in seconds (default 0.0).
+    #[serde(default)]
+    pub start_s: f64,
+    /// Master-clock end time in seconds; 0 / omitted = full video duration.
+    #[serde(default)]
+    pub end_s: f64,
+    /// Horizontal pixel offset from top-left (default 0; negative allowed).
+    #[serde(default)]
+    pub x: i32,
+    /// Vertical pixel offset from top-left (default 0; negative allowed).
+    #[serde(default)]
+    pub y: i32,
+    /// Optional end horizontal pixel offset at `end_s` for 2.5D parallax / slide motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x_end: Option<i32>,
+    /// Optional end vertical pixel offset at `end_s` for 2.5D parallax / slide motion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_end: Option<i32>,
+    /// Optional target width in pixels (1..=4096; preserves aspect when height omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    /// Optional target height in pixels (1..=4096; preserves aspect when width omitted).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    /// Master opacity 0.0..=1.0 (default 1.0).
+    #[serde(default = "default_opacity")]
+    pub opacity: f64,
+    /// Optional alpha fade-in duration in seconds at `start_s`.
+    #[serde(default)]
+    pub fade_in_s: f64,
+    /// Optional alpha fade-out duration in seconds ending at `end_s`.
+    #[serde(default)]
+    pub fade_out_s: f64,
+}
 
 /// Music bed mixed under the whole piece on the master clock.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -240,6 +290,10 @@ pub struct VideoTimeline {
     /// piece); they render on every segment they intersect.
     #[serde(default)]
     pub overlays: Vec<TextOverlay>,
+    /// Transparent RGBA image overlays composited on the **master clock** (e.g.
+    /// Nano Banana 3 transparent PNGs, `decompose` parallax layers, watermarks).
+    #[serde(default)]
+    pub image_overlays: Vec<ImageOverlay>,
     /// Optional music bed (see [`AudioTrack`]).
     #[serde(default)]
     pub music: Option<AudioTrack>,
@@ -263,6 +317,8 @@ pub struct VideoTimeline {
 /// Hard cap on drawtext filters per segment — an unbounded caption list is an
 /// ffmpeg-filtergraph DoS vector (audit G4 follow-up).
 const MAX_CAPTIONS_PER_SEGMENT: usize = 32;
+/// Hard cap on master-clock RGBA image overlays per timeline.
+const MAX_IMAGE_OVERLAYS: usize = 16;
 /// Each canvas edge is clamped to this (4K). Stops a Write token asking for 32k².
 const MAX_CANVAS_EDGE: u32 = 4096;
 /// A timeline with hundreds of clips is an ffmpeg spawn/CPU bomb; 96 covers a
@@ -1344,6 +1400,232 @@ fn render_xfade_run(
     Ok(acc_path)
 }
 
+// ---------------------------------------------------------------------------
+// Master-clock transparent RGBA image overlays (Nano Banana 3 layers / logos)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct ResolvedImageOverlay {
+    src: PathBuf,
+    start_s: f64,
+    end_s: f64,
+    x: i32,
+    y: i32,
+    x_end: Option<i32>,
+    y_end: Option<i32>,
+    width: Option<u32>,
+    height: Option<u32>,
+    opacity: f64,
+    fade_in_s: f64,
+    fade_out_s: f64,
+}
+
+/// Parse `"01ABC"`, `"library:01ABC"`, `"01ABC#2"`, or `"library:01ABC#2"` into
+/// a validated `(job_id, asset_index)` pair.
+fn parse_overlay_job_ref(raw: &str, explicit_index: Option<u32>) -> Result<(String, u32)> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("library:").unwrap_or(trimmed);
+    let (id, hash_idx) = match rest.split_once('#') {
+        Some((id, idx_s)) => {
+            let idx: u32 = idx_s.parse().map_err(|_| {
+                Error::other(format!("invalid image_overlay asset index in {raw:?}"))
+            })?;
+            (id, Some(idx))
+        }
+        None => (rest, None),
+    };
+    if !crate::library::is_safe_asset_id(id) {
+        return Err(Error::forbidden(format!(
+            "invalid image_overlay job_id: {raw}"
+        )));
+    }
+    Ok((id.to_string(), explicit_index.or(hash_idx).unwrap_or(0)))
+}
+
+fn plan_image_overlays(
+    overlays: &[ImageOverlay],
+    library_root: &Path,
+    master_dur: f64,
+) -> Result<Vec<ResolvedImageOverlay>> {
+    if overlays.len() > MAX_IMAGE_OVERLAYS {
+        return Err(Error::other(format!(
+            "timeline has {} image_overlays; max is {MAX_IMAGE_OVERLAYS}",
+            overlays.len()
+        )));
+    }
+    let mut out = Vec::with_capacity(overlays.len());
+    for (i, ov) in overlays.iter().enumerate() {
+        let (job_id, asset_idx) = parse_overlay_job_ref(&ov.job_id, ov.asset_index)?;
+        let path = crate::library::resolve_job_asset(library_root, &job_id, asset_idx).ok_or_else(
+            || {
+                Error::other(format!(
+                    "image_overlay {i}: no local asset #{asset_idx} for job_id {job_id}"
+                ))
+            },
+        )?;
+        let ext = path_ext(&path);
+        if !IMAGE_EXTS.contains(&ext.as_str()) {
+            return Err(Error::other(format!(
+                "image_overlay {i} ({job_id}#{asset_idx}) resolves to .{ext} — image overlays require an image (PNG/WebP/JPEG/GIF)"
+            )));
+        }
+        if !ov.opacity.is_finite() || !(0.0..=1.0).contains(&ov.opacity) {
+            return Err(Error::other(format!(
+                "image_overlay {i}: opacity must be 0.0..=1.0 (got {})",
+                ov.opacity
+            )));
+        }
+        if let Some(w) = ov.width {
+            if w == 0 || w > MAX_CANVAS_EDGE {
+                return Err(Error::other(format!(
+                    "image_overlay {i}: width must be 1..={MAX_CANVAS_EDGE}"
+                )));
+            }
+        }
+        if let Some(h) = ov.height {
+            if h == 0 || h > MAX_CANVAS_EDGE {
+                return Err(Error::other(format!(
+                    "image_overlay {i}: height must be 1..={MAX_CANVAS_EDGE}"
+                )));
+            }
+        }
+        let start_s = ov.start_s.max(0.0);
+        let end_s = if ov.end_s > start_s {
+            ov.end_s.min(master_dur)
+        } else {
+            master_dur
+        };
+        if end_s - start_s <= 0.001 {
+            continue;
+        }
+        out.push(ResolvedImageOverlay {
+            src: path,
+            start_s,
+            end_s,
+            x: ov.x,
+            y: ov.y,
+            x_end: ov.x_end,
+            y_end: ov.y_end,
+            width: ov.width,
+            height: ov.height,
+            opacity: ov.opacity,
+            fade_in_s: ov.fade_in_s.max(0.0),
+            fade_out_s: ov.fade_out_s.max(0.0),
+        });
+    }
+    Ok(out)
+}
+
+fn overlay_coord_expr(start_v: i32, end_v: Option<i32>, start_s: f64, end_s: f64) -> String {
+    match end_v {
+        Some(ev) if ev != start_v => {
+            let span = (end_s - start_s).max(0.001);
+            let delta = ev - start_v;
+            format!("'{start_v}+({delta})*min(max((t-{start_s:.3})/{span:.3}\\,0)\\,1)'")
+        }
+        _ => start_v.to_string(),
+    }
+}
+
+/// Build an RGBA compositing filtergraph for master-clock transparent image
+/// overlays, clamping cleanly back to `setsar=1,format=yuv420p[vout]` at the tail.
+fn image_overlay_filter_graph(overlays: &[ResolvedImageOverlay]) -> String {
+    debug_assert!(!overlays.is_empty());
+    let mut parts: Vec<String> = Vec::with_capacity(overlays.len() * 2 + 2);
+    // Composite in full-resolution RGBA so transparent edges (hair, glow, logos)
+    // stay razor sharp before the single final yuv420p clamp.
+    parts.push("[0:v]format=rgba[base0]".to_string());
+    let mut prev = "[base0]".to_string();
+    for (k, ov) in overlays.iter().enumerate() {
+        let input_idx = k + 1;
+        let mut chain = format!("[{input_idx}:v]format=rgba");
+        match (ov.width, ov.height) {
+            (Some(w), Some(h)) => chain.push_str(&format!(",scale={w}:{h}")),
+            (Some(w), None) => chain.push_str(&format!(",scale={w}:-1")),
+            (None, Some(h)) => chain.push_str(&format!(",scale=-1:{h}")),
+            (None, None) => {}
+        }
+        if ov.opacity < 0.999 {
+            chain.push_str(&format!(",colorchannelmixer=aa={:.3}", ov.opacity));
+        }
+        if ov.fade_in_s > 0.0 {
+            chain.push_str(&format!(
+                ",fade=t=in:st={:.3}:d={:.3}:alpha=1",
+                ov.start_s, ov.fade_in_s
+            ));
+        }
+        if ov.fade_out_s > 0.0 {
+            let st = (ov.end_s - ov.fade_out_s).max(ov.start_s);
+            chain.push_str(&format!(
+                ",fade=t=out:st={st:.3}:d={:.3}:alpha=1",
+                ov.fade_out_s
+            ));
+        }
+        chain.push_str(&format!("[ov{k}]"));
+        parts.push(chain);
+
+        let x_expr = overlay_coord_expr(ov.x, ov.x_end, ov.start_s, ov.end_s);
+        let y_expr = overlay_coord_expr(ov.y, ov.y_end, ov.start_s, ov.end_s);
+        let next = format!("[comp{k}]");
+        parts.push(format!(
+            "{prev}[ov{k}]overlay=x={x_expr}:y={y_expr}:format=rgb:eof_action=pass:enable='between(t\\,{:.3}\\,{:.3})'{next}",
+            ov.start_s, ov.end_s
+        ));
+        prev = next;
+    }
+    parts.push(format!("{prev}setsar=1,format=yuv420p[vout]"));
+    parts.join(";")
+}
+
+fn image_overlay_args(
+    master: &Path,
+    overlays: &[ResolvedImageOverlay],
+    canvas: Canvas,
+    master_dur: f64,
+    out: &Path,
+) -> Vec<String> {
+    let mut args = base_args();
+    args.extend(["-i".into(), master.display().to_string()]);
+    for ov in overlays {
+        args.extend([
+            "-loop".into(),
+            "1".into(),
+            "-framerate".into(),
+            canvas.fps.to_string(),
+            "-t".into(),
+            format!("{master_dur:.3}"),
+            "-i".into(),
+            ov.src.display().to_string(),
+        ]);
+    }
+    let filter = image_overlay_filter_graph(overlays);
+    args.extend([
+        "-filter_complex".into(),
+        filter,
+        "-map".into(),
+        "[vout]".into(),
+        "-an".into(),
+        "-r".into(),
+        canvas.fps.to_string(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        "23".into(),
+        "-video_track_timescale".into(),
+        "90000".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        out.display().to_string(),
+    ]);
+    args
+}
+
 /// One mixable audio source, placed on the master clock.
 #[derive(Debug, Clone)]
 struct AudioChain {
@@ -1778,6 +2060,7 @@ pub fn render_timeline(
     let first_clip_probe = probes.iter().flatten().next();
     let canvas = resolve_canvas(timeline, first_clip_probe);
     let (plans, master_dur) = plan_segments(timeline, &sources, &probes, canvas)?;
+    let image_overlays = plan_image_overlays(&timeline.image_overlays, library_root, master_dur)?;
 
     let work = std::env::temp_dir().join(format!(
         "imaginarium-craft-{}",
@@ -1786,7 +2069,16 @@ pub fn render_timeline(
     std::fs::create_dir_all(&work)?;
     let cache = segment_cache_dir(library);
 
-    let result = render_plans(&plans, canvas, master_dur, timeline, music, &work, &cache);
+    let result = render_plans(
+        &plans,
+        canvas,
+        master_dur,
+        timeline,
+        &image_overlays,
+        music,
+        &work,
+        &cache,
+    );
     let out_path = match result {
         Ok(p) => p,
         Err(e) => {
@@ -1837,6 +2129,7 @@ fn render_plans(
     canvas: Canvas,
     master_dur: f64,
     tl: &VideoTimeline,
+    image_overlays: &[ResolvedImageOverlay],
     music: Option<(PathBuf, MediaProbe, &AudioTrack)>,
     work: &Path,
     cache: &Path,
@@ -1912,6 +2205,22 @@ fn render_plans(
             run_ffmpeg(&concat_args(&list_path, &master))?;
         }
     }
+
+    // Optional master-clock transparent RGBA image overlay pass (zero overhead
+    // when timeline.image_overlays is empty).
+    let master = if image_overlays.is_empty() {
+        master
+    } else {
+        let overlaid = work.join("overlaid.mp4");
+        run_ffmpeg(&image_overlay_args(
+            &master,
+            image_overlays,
+            canvas,
+            master_dur,
+            &overlaid,
+        ))?;
+        overlaid
+    };
 
     // Audio master pass — one mix on the master clock.
     let mut audio_inputs: Vec<(PathBuf, f64, f64)> = Vec::new();
@@ -2103,6 +2412,7 @@ mod tests {
             video_fade_in_s: 0.0,
             video_fade_out_s: 0.0,
             overlays: vec![],
+            image_overlays: vec![],
             music: None,
             style: None,
             width: 0,
@@ -2927,6 +3237,7 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             // master-clock overlay living entirely in the SECOND segment —
             // the old engine dropped this one
             overlays: vec![overlay("second act", 2.2, 2.8)],
+            image_overlays: vec![],
             music: Some(AudioTrack {
                 job_id: jm.job_id.to_string(),
                 in_s: 0.0,
@@ -3142,6 +3453,126 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
         assert!(
             (p.duration_s - 3.5).abs() < 0.3,
             "expected ~3.5s after 0.5s dissolve, got {:.3}s",
+            p.duration_s
+        );
+    }
+
+    #[test]
+    fn image_overlay_parsing_and_filter_graph() {
+        assert_eq!(
+            parse_overlay_job_ref("library:01ABCDEF#2", None).unwrap(),
+            ("01ABCDEF".to_string(), 2)
+        );
+        assert_eq!(
+            parse_overlay_job_ref("01ABCDEF#1", Some(3)).unwrap(),
+            ("01ABCDEF".to_string(), 3)
+        );
+        assert!(parse_overlay_job_ref("../evil#0", None).is_err());
+
+        let fg = image_overlay_filter_graph(&[ResolvedImageOverlay {
+            src: PathBuf::from("/tmp/layer.png"),
+            start_s: 0.5,
+            end_s: 2.5,
+            x: 10,
+            y: 20,
+            x_end: Some(60),
+            y_end: None,
+            width: Some(128),
+            height: None,
+            opacity: 0.8,
+            fade_in_s: 0.3,
+            fade_out_s: 0.4,
+        }]);
+        assert!(fg.starts_with("[0:v]format=rgba[base0];"));
+        assert!(fg.contains("[1:v]format=rgba,scale=128:-1,colorchannelmixer=aa=0.800"));
+        assert!(fg.contains("fade=t=in:st=0.500:d=0.300:alpha=1"));
+        assert!(fg.contains("fade=t=out:st=2.100:d=0.400:alpha=1"));
+        assert!(
+            fg.contains("overlay=x='10+(50)*min(max((t-0.500)/2.000\\,0)\\,1)':y=20:format=rgb")
+        );
+        assert!(fg.ends_with("setsar=1,format=yuv420p[vout]"));
+    }
+
+    #[test]
+    fn e2e_rgba_image_overlay_render() {
+        if !ffmpeg_available() || !ffprobe_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let library = Library::new(&root);
+        let jobs = JobStore::open(&dir.path().join("jobs.sqlite")).unwrap();
+
+        let v1 = dir.path().join("base.mp4");
+        let ov_png = dir.path().join("badge.png");
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=navy:duration=2:size=320x180:rate=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            v1.to_str().unwrap(),
+        ]);
+        // Synthesize a genuine RGBA transparent PNG overlay (semi-transparent gold box)
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xD4A84B@0.75:size=64x64",
+            "-frames:v",
+            "1",
+            "-pix_fmt",
+            "rgba",
+            ov_png.to_str().unwrap(),
+        ]);
+        let jv = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&v1).unwrap(),
+                "base.mp4",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let jov = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&ov_png).unwrap(),
+                "badge.png",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let mut tl = bare_timeline(vec![clip(&jv.job_id.to_string(), 0.0, 2.0)]);
+        tl.image_overlays.push(ImageOverlay {
+            job_id: format!("library:{}#0", jov.job_id),
+            asset_index: None,
+            start_s: 0.2,
+            end_s: 1.8,
+            x: 10,
+            y: 20,
+            x_end: Some(120),
+            y_end: Some(40),
+            width: Some(48),
+            height: None,
+            opacity: 0.9,
+            fade_in_s: 0.2,
+            fade_out_s: 0.2,
+        });
+        let out = render_timeline(&library, &jobs, &root, &tl, None).unwrap();
+        assert!(out.ok);
+        let out_path = PathBuf::from(out.assets[0].local_path.as_ref().unwrap());
+        let p = probe_media(&out_path).unwrap();
+        assert_eq!((p.width, p.height), (320, 180));
+        assert!(
+            (p.duration_s - 2.0).abs() < 0.25,
+            "expected ~2.0s, got {:.3}s",
             p.duration_s
         );
     }

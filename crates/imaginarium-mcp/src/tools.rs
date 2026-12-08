@@ -162,11 +162,14 @@ pub fn all_tool_schemas() -> Vec<Value> {
         tool(
             "imaginarium_craft_video",
             "Cut finished library jobs into ONE edited video on the node (free, ffmpeg — no upstream spend). \
-             timeline = VideoTimeline v1: {version:1, clips:[segments], music?, style?, fades?}. Up to 96 segments. Segment kinds: \
+             timeline = VideoTimeline v1: {version:1, clips:[segments], overlays?, image_overlays?, music?, style?, fades?}. Up to 96 segments. Segment kinds: \
              {job_id, in_s?, out_s?, speed? 0.5-2, gain_db?, transition?} = video clip · {kind:'still', job_id, dur_s, zoom_to? 1-3, transition?} \
              = Ken-Burns image · {kind:'card', dur_s, card_color?, transition?} = title card. Optional transition (on segment index > 0): \
              {kind: 'cut'|'dip_black'|'flash_white'|'fade'|'dissolve'|'wipeleft'|'wiperight'|'smoothleft'|'smoothright'|'circleopen'|'zoomin'|..., dur_s?: 0.35}. \
-             Every segment takes captions: [{text, start_s, end_s}] in SEGMENT-LOCAL seconds. music: {job_id, gain_db?, fade_in_s?, fade_out_s?} \
+             Every segment takes captions: [{text, start_s, end_s}] in SEGMENT-LOCAL seconds. \
+             image_overlays (up to 16, master clock): [{job_id, asset_index?, start_s?, end_s?, x?, y?, x_end?, y_end?, width?, height?, opacity?, fade_in_s?, fade_out_s?}] \
+             composites transparent RGBA PNGs (e.g. Nano Banana 3 transparent logos or `decompose` parallax layers via job_id 'library:<id>#<n>' or asset_index) cleanly before the yuv420p clamp. \
+             music: {job_id, gain_db?, fade_in_s?, fade_out_s?} \
              = an audio library job mixed under everything (import via imaginarium_import_media first). \
              style: {letterbox_frac? 0-0.45, letterbox_reveal_s?, loudnorm?, card_bg?, caption_color?}. \
              Timeline-level video/audio_fade_in/out_s fade the whole piece. Default (wait=false) returns a \

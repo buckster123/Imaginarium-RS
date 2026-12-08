@@ -5,7 +5,7 @@
         <span class="mark">🏛️</span>
         <div>
           <h1>Imaginarium</h1>
-          <p class="tag">local-first · Grok Imagine studio</p>
+          <p class="tag">local-first · xAI Imagine + Google Nano Banana 3 studio</p>
         </div>
       </div>
       <nav v-if="authed" class="tabs">
@@ -59,7 +59,7 @@
     </main>
 
     <footer class="foot muted">
-      Imaginarium-RS · BYOK xAI · ApexOS-compatible LAN tokens · Studio+ craft coming · no cloud UI
+      Imaginarium-RS · BYOK xAI + Google Gemini · Studio+ Craft · ApexOS-compatible LAN tokens · no cloud UI
     </footer>
     <ToastHost />
   </div>
@@ -168,12 +168,33 @@ function handleChain(payload) {
           ? 'Loaded clip → Extend'
           : 'Loaded clip → AI edit'
     )
-  } else if (action === 'image-edit') {
-    imageChain.value = { action, result, maskResult: payload.maskResult, hint: payload.hint }
+  } else if (
+    action === 'image-edit' ||
+    action === 'image-decompose' ||
+    action === 'image-upscale' ||
+    action === 'image-continue'
+  ) {
+    imageChain.value = {
+      action,
+      result,
+      assetIndex: payload.assetIndex,
+      maskResult: payload.maskResult,
+      hint: payload.hint,
+    }
     tab.value = 'image'
-    toastOk(payload.maskResult ? 'Craft + mask → Image AI edit' : 'Loaded still → Image AI edit')
+    const label =
+      action === 'image-decompose'
+        ? 'Loaded image → NB3 Decompose layers'
+        : action === 'image-upscale'
+          ? 'Loaded image → NB3 Upscale'
+          : action === 'image-continue'
+            ? 'Continuing Nano Banana turn'
+            : payload.maskResult
+              ? 'Craft + hard binary mask → NB3 AI fill'
+              : 'Loaded image → Image AI edit'
+    toastOk(label)
   } else if (action === 'craft' || action === 'image-craft') {
-    craftChain.value = { action, result }
+    craftChain.value = { action, result, assetIndex: payload.assetIndex }
     tab.value = 'craft'
     toastOk('Loaded still → Image craft')
   } else if (action === 'video-craft' || action === 'craft-video') {

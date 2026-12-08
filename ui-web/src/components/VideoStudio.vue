@@ -28,8 +28,10 @@
           <label>Model</label>
           <select v-model="model">
             <option value="">auto</option>
-            <option value="video">grok-imagine-video</option>
-            <option value="1.5">grok-imagine-video-1.5</option>
+            <option value="1.5">grok-imagine-video-1.5 (xAI flagship)</option>
+            <option value="1.5-lite">grok-imagine-video-1.5-lite (xAI fast/budget)</option>
+            <option value="video">grok-imagine-video (xAI legacy)</option>
+            <option value="omni">gemini-omni-1.2-flash (Google AV)</option>
           </select>
         </div>
         <div class="field" v-if="mode === 't2v' || mode === 'i2v' || mode === 'r2v'">
@@ -47,6 +49,8 @@
             <option>16:9</option>
             <option>9:16</option>
             <option>1:1</option>
+            <option>21:9</option>
+            <option>5:2</option>
           </select>
         </div>
         <div class="field">
@@ -138,7 +142,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted } from 'vue'
-import { api, fileToDataUrl, getToken } from '../api'
+import { api, authedContentUrl, fileToDataUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
 import ChainBar from './ChainBar.vue'
 
@@ -202,8 +206,7 @@ const canRun = computed(() => {
 
 const videoSrc = computed(() => {
   if (!result.value?.job_id) return ''
-  const t = getToken()
-  return api.libraryContentUrl(result.value.job_id) + (t ? `?token=${encodeURIComponent(t)}` : '')
+  return authedContentUrl(result.value.job_id)
 })
 
 watch([mode, duration, model, aspect, resolution, selectedVoices], () => {
@@ -218,13 +221,13 @@ watch(
     if (!p) return
     if (p.action === 'i2v') {
       mode.value = 'i2v'
-      await loadJobMedia(p.result, 'image')
+      await loadJobMedia(p.result, 'image', p.assetIndex || 0)
     } else if (p.action === 'extend') {
       mode.value = 'extend'
-      await loadJobMedia(p.result, 'video')
+      await loadJobMedia(p.result, 'video', p.assetIndex || 0)
     } else if (p.action === 'video-edit') {
       mode.value = 'edit'
-      await loadJobMedia(p.result, 'video')
+      await loadJobMedia(p.result, 'video', p.assetIndex || 0)
     }
     emit('chain-consumed')
   }
@@ -258,13 +261,12 @@ function loadPrefs() {
   }
 }
 
-async function loadJobMedia(job, _kind) {
+async function loadJobMedia(job, _kind, assetIndex = 0) {
   oneFile.value = null
   oneDataUrl.value = ''
   chainNote.value = ''
   try {
-    const t = getToken()
-    const url = api.libraryContentUrl(job.job_id) + (t ? `?token=${encodeURIComponent(t)}` : '')
+    const url = authedContentUrl(job.job_id, assetIndex)
     const res = await fetch(url)
     if (!res.ok) throw new Error(`load asset HTTP ${res.status}`)
     const blob = await res.blob()
@@ -275,7 +277,8 @@ async function loadJobMedia(job, _kind) {
       r.readAsDataURL(blob)
     })
     oneDataUrl.value = dataUrl
-    chainNote.value = `From job ${job.job_id.slice(0, 12)}…`
+    const idxTag = assetIndex > 0 ? `#${assetIndex}` : ''
+    chainNote.value = `From job ${job.job_id.slice(0, 12)}…${idxTag}`
     toastOk('Media loaded from library')
   } catch (e) {
     toastErr(e.message || String(e))

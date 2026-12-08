@@ -149,6 +149,23 @@ components:
         gain_db: { type: number, default: 0 }
         fade_in_s: { type: number, default: 0 }
         fade_out_s: { type: number, default: 0, description: Anchored to bed end (track end or video end, whichever first) }
+    ImageOverlay:
+      type: object
+      required: [job_id]
+      properties:
+        job_id: { type: string, description: "Library image job id (bare id, 'library:<id>', or '<id>#<index>' for multi-asset decompose layers)" }
+        asset_index: { type: integer, minimum: 0, description: "Optional 0-based asset index (for multi-asset jobs such as image decompose layers)" }
+        start_s: { type: number, default: 0, description: Master-clock start seconds }
+        end_s: { type: number, default: 0, description: Master-clock end seconds (0/omitted = full video duration) }
+        x: { type: integer, default: 0, description: Horizontal pixel offset from top-left }
+        y: { type: integer, default: 0, description: Vertical pixel offset from top-left }
+        x_end: { type: integer, description: Optional end horizontal pixel offset at end_s for 2.5D parallax drift }
+        y_end: { type: integer, description: Optional end vertical pixel offset at end_s for 2.5D parallax drift }
+        width: { type: integer, minimum: 1, maximum: 4096, description: Optional target width in pixels }
+        height: { type: integer, minimum: 1, maximum: 4096, description: Optional target height in pixels }
+        opacity: { type: number, default: 1.0, minimum: 0, maximum: 1, description: Master opacity }
+        fade_in_s: { type: number, default: 0, description: Alpha fade-in seconds at start_s }
+        fade_out_s: { type: number, default: 0, description: Alpha fade-out seconds ending at end_s }
     VideoTimeline:
       type: object
       required: [clips]
@@ -165,6 +182,11 @@ components:
           type: array
           description: MASTER-CLOCK overlays (absolute seconds); render on every segment they intersect
           items: { $ref: '#/components/schemas/TextOverlay' }
+        image_overlays:
+          type: array
+          maxItems: 16
+          description: MASTER-CLOCK transparent RGBA image overlays (e.g. Nano Banana 3 transparent PNGs, decompose parallax layers, watermarks)
+          items: { $ref: '#/components/schemas/ImageOverlay' }
         music: { $ref: '#/components/schemas/AudioTrack' }
         style: { $ref: '#/components/schemas/CraftStyle' }
         width: { type: integer, default: 0, description: Canvas width; 0 = first clip's (even-floored) }

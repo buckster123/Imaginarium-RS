@@ -1,6 +1,6 @@
 # Imaginarium-RS — Backlog
 
-**Updated: 2026-12-08** (PRs #21 xAI Dec 2026 parity, #22 pure-Rust music-video toolkit + transitions + uniform `yuv420p` fix, #23 `MediaProvider` trait + Google Gemini Interactions adapter). Previous full-tree rematch: **2026-08-17** (`docs/audit/2026-08-17-codebase-audit.md`). Original source: 2026-07-28 pre-integration audit (`SECURITY.md`). **This file is the current ledger.**
+**Updated: 2026-12-09** (PRs #21 xAI Dec 2026 parity, #22 pure-Rust music-video toolkit + transitions + uniform `yuv420p` fix, #23 `MediaProvider` trait + Google Gemini Interactions adapter, #24 Dec 2026 docs/OpenAPI refresh, #25 portable agent skills, #26 **Gemini Nano Banana 3** core + power tools live-verified, #27 RGBA `image_overlays` + Studio+ NB3 Web UI + docs/skills). Previous full-tree rematch: **2026-08-17** (`docs/audit/2026-08-17-codebase-audit.md`). Original source: 2026-07-28 pre-integration audit (`SECURITY.md`). **This file is the current ledger.**
 
 Provenance: **[confirmed]** traced to current code · **[swarm]** audit-verified.
 
@@ -13,7 +13,8 @@ Provenance: **[confirmed]** traced to current code · **[swarm]** audit-verified
 - [x] **Pure-Rust music-video toolkit (#22)** — `audio_analysis.rs` (`ffmpeg` mono 22.05 kHz PCM → radix-2 FFT spectral-flux onset, BPM, 4/4 downbeats, RMS energy, structural sections, beat-locked 1–15s `suggested_shots` + Video 1.5 keyframes), `craft_video::extract_frame` (`first`/`last`/`timestamp_s` lossless PNG → `library:{job_id}`), CLI `library import` + MCP `imaginarium_import_media` / `imaginarium_analyze_audio` / `imaginarium_extract_frame`, HTTP `POST /v1/audio/analyze` (`Read`) + `POST /v1/videos/extract-frame` (`Write`).
 - [x] **Craft v1.1 transitions & broadcast polish (#22)** — `MAX_SEGMENTS` raised 48 → 96; optional per-segment `transition: { kind, dur_s }` (`cut`, zero-overlap `dip_black` / `flash_white`, allowlisted ffmpeg `xfade` in bounded 12-clip batches with normalized `settb=AVTB,fps=…,setsar=1,format=yuv420p`, probed durations, and locked `-pix_fmt yuv420p -profile:v high` preventing `fade=c=white` `yuv444p` promotion).
 - [x] **Multi-provider `MediaProvider` trait + Google Gemini Interactions (#23)** — `provider.rs` (`MediaProvider` + lazy `ProviderRouter`), `google.rs` (`gemini-nano-banana-2.1`, `gemini-3.1-flash-lite-image`, `gemini-3-pro-image`, `gemini-omni-1.2-flash`), `[google]` config block, live provider status on `/v1/models` & `imaginarium_models`.
-- [x] **End-to-end production dogfood** — Full 3m 26s `21:9` anamorphic music video (*Ghost in the Copper*, 27 beat-locked shots, hybrid `1.5` + `1.5-lite`, EBU R128 mastered, `~$17` total).
+- [x] **End-to-end production dogfood** — Full 3m 26s `21:9` anamorphic music video (*Ghost in the Copper*, 27 beat-locked shots, hybrid `1.5` + `1.5-lite`, EBU R128 mastered, `~$17` total) + 5m 07s CASTOR Single #2 (*Static Into Skin*, 30 shots, Video 1.5 `image→last_frame` morphs).
+- [x] **Gemini Nano Banana 3 full integration (#26, #27 — LIVE-VERIFIED)** — `gemini-nano-banana-3` (`nb3` / default `nano-banana`) with true RGBA `background: "transparent"`, pixel-locked hard binary `mask`, prompt-driven multi-layer `image decompose`, editable layered `output_format: "svg"` (`00.svg` live `<text>` + `01.png` preview), direct `image upscale` (`2k`/`4k`/`8k`, alpha-preserving), `thinking_level`, Google Search grounding, stateful `continue_job`, extreme ARs (`1:4`/`4:1`/`1:8`/`8:1`), resolution-tiered pricing (`$0.034`–`$0.269`), 16 MCP tools, HTTP `/v1/images/{decompose,upscale}`, `craft_video` master-clock transparent RGBA `image_overlays` (with 2.5D parallax `x_end`/`y_end` & alpha fades), and upgraded Studio+ Vue 3 UI (all 11 models, real binary mask export from `ImageCraft`, multi-asset layer/SVG checkerboard viewer with `?i=` and `library:{id}#n` chaining).
 
 ---
 
@@ -22,11 +23,11 @@ Provenance: **[confirmed]** traced to current code · **[swarm]** audit-verified
 1. **Honesty leftovers** — video `Running` after media-read fail (CORE-02);
    library walk stray/non-dir abort (CORE-01); daily spend reservation (CORE-03);
    `error_type` on MCP/HTTP 400 (MCP-04 / SEC-02).
-2. **Studio U1** — `assetSrc` `?i=`; chain `library:{id}`; JobBoard prompt;
-   toast `ok=false`; expose new Dec 2026 models & transitions in Vue UI.
+2. **Studio U1 polish** — JobBoard prompt projection (UI-03); toast `ok=false` (UI-04);
+   VideoCraft timeline transitions & `image_overlays` visual editor.
 3. **MCP / CLI parity** — UTF-8 frame guard; HTTP `model:auto` on edit/extend (MCP-06);
    CLI `--model auto` (CLI-01).
-4. **Provider expansion** — live-test Google Interactions (`GEMINI_API_KEY`); add `fal.ai` / self-hosted `ComfyUI` / vocal-stem lip-sync provider behind `MediaProvider`.
+4. **Provider expansion** — add `fal.ai` / self-hosted `ComfyUI` / vocal-stem lip-sync provider behind `MediaProvider`.
 5. **CI honesty** — slint build; dist dirty-gate; httpmock + axum oneshot.
 
 ---
