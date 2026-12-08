@@ -50,6 +50,10 @@ export const api = {
     request('/v1/images/generations', { method: 'POST', body: JSON.stringify(body) }),
   imageEdit: (body) =>
     request('/v1/images/edits', { method: 'POST', body: JSON.stringify(body) }),
+  imageDecompose: (body) =>
+    request('/v1/images/decompose', { method: 'POST', body: JSON.stringify(body) }),
+  imageUpscale: (body) =>
+    request('/v1/images/upscale', { method: 'POST', body: JSON.stringify(body) }),
   videoGen: (body) =>
     request('/v1/videos/generations', { method: 'POST', body: JSON.stringify(body) }),
   videoEdit: (body) =>
@@ -59,7 +63,8 @@ export const api = {
   jobs: (limit = 30) => request(`/v1/jobs?limit=${limit}`),
   job: (id) => request(`/v1/jobs/${encodeURIComponent(id)}`),
   jobWait: (id) => request(`/v1/jobs/${encodeURIComponent(id)}/wait`, { method: 'POST', body: '{}' }),
-  libraryContentUrl: (id) => `/v1/library/${encodeURIComponent(id)}/content`,
+  libraryContentUrl: (id, index = 0) =>
+    `/v1/library/${encodeURIComponent(id)}/content${index > 0 ? `?i=${index}` : ''}`,
   libraryImport: (body) =>
     request('/v1/library/import', { method: 'POST', body: JSON.stringify(body) }),
   craftVideoRender: (body) =>
@@ -67,6 +72,14 @@ export const api = {
   tokensList: () => request('/v1/tokens'),
   tokenCreate: (body) => request('/v1/tokens', { method: 'POST', body: JSON.stringify(body) }),
   tokenRevoke: (id) => request(`/v1/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+}
+
+/** Build an authenticated library content URL with optional multi-asset index. */
+export function authedContentUrl(id, index = 0) {
+  const base = api.libraryContentUrl(id, index)
+  const t = getToken()
+  if (!t) return base
+  return base + (base.includes('?') ? '&' : '?') + `token=${encodeURIComponent(t)}`
 }
 
 /** Read a File as data URL for local API upload. */

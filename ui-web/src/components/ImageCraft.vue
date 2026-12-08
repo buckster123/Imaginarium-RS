@@ -42,8 +42,15 @@
           <label>Color</label>
           <input type="color" v-model="brushColor" />
         </div>
-        <div class="field"><label>Hardness {{ hardness.toFixed(2) }}</label>
+        <div class="field" v-if="tool !== 'mask'"><label>Hardness {{ hardness.toFixed(2) }}</label>
           <input type="range" min="0.1" max="1" step="0.05" v-model.number="hardness" /></div>
+        <template v-if="tool === 'mask'">
+          <p class="muted tip">
+            Paint red over pixels to <strong>EDIT</strong> (Shift = erase mask). Exports a strict
+            lossless binary PNG mask for Nano Banana 3 pixel-locked fill.
+          </p>
+          <button class="btn" type="button" :disabled="!hasImage" @click="clearMask">Clear mask</button>
+        </template>
       </template>
 
       <template v-if="tool === 'text'">
@@ -102,7 +109,7 @@
           Export → AI edit
         </button>
         <button class="btn" :disabled="!hasImage || busy" @click="exportThen('image-edit-mask')">
-          Export+mask → AI
+          Export+mask → NB3 fill
         </button>
       </div>
       <p v-if="error" class="err">{{ error }}</p>
@@ -118,7 +125,7 @@
     <section class="stage card">
       <div v-if="!hasImage" class="empty muted">
         Open a file, or chain <strong>→ Craft</strong> from an image result.
-        <br />Then: Export → I2V · Export → AI edit · mask as soft guide.
+        <br />Then: Export → I2V · Export → AI edit · paint Mask → NB3 pixel-locked fill.
       </div>
       <canvas
         ref="canvas"
@@ -135,7 +142,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
-import { api, getToken } from '../api'
+import { api, authedContentUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
 import ChainBar from './ChainBar.vue'
 
@@ -292,7 +299,7 @@ watch(
   async (p) => {
     if (!p) return
     if (p.action === 'craft' || p.action === 'image-craft') {
-      await loadJob(p.result?.job_id)
+      await loadJob(p.result?.job_id, p.assetIndex || 0)
       emit('chain-consumed')
     }
   }
@@ -363,11 +370,10 @@ async function onFile(e) {
   }
 }
 
-async function loadJob(jobId) {
+async function loadJob(jobId, assetIndex = 0) {
   if (!jobId) return
   try {
-    const t = getToken()
-    const url = api.libraryContentUrl(jobId) + (t ? `?token=${encodeURIComponent(t)}` : '')
+    const url = authedContentUrl(jobId, assetIndex)
     const res = await fetch(url)
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const blob = await res.blob()
@@ -378,7 +384,7 @@ async function loadJob(jobId) {
       r.readAsDataURL(blob)
     })
     await loadFromDataUrl(dataUrl, jobId)
-    toastOk(`Loaded ${jobId.slice(0, 10)}…`)
+    toastOk(`Loaded ${jobId.slice(0, 10)}…${assetIndex > 0 ? `#${assetIndex}` : ''}`)
   } catch (e) {
     error.value = e.message
     toastErr(e.message)
@@ -578,6 +584,16 @@ function onUp() {
   cropStart = null
 }
 
+function clearMask() {
+  if (!maskCanvas || !hasImage.value) return
+  const mctx = maskCanvas.getContext('2d')
+  mctx.fillStyle = '#ffffff'
+  mctx.fillRect(0, 0, imgNatural.w, imgNatural.h)
+  render()
+  pushHistory('clear-mask')
+  toastOk('Mask cleared')
+}
+
 function resetAdjust() {
   if (exposure.value || contrast.value || saturation.value) pushHistory('adjust-before-reset')
   exposure.value = 0
@@ -712,20 +728,23 @@ function compositeExport(includeMaskFade = false) {
   return out
 }
 
-async function exportLibrary() {
+async function exportLibrary(opts = {}) {
   if (!hasImage.value) return null
   busy.value = true
   error.value = ''
   emit('busy', { busy: true, label: 'export' })
   try {
     const out = compositeExport(false)
-    const dataUrl = out.toDataURL(exportFmt.value, exportQ.value)
-    const ext =
-      exportFmt.value === 'image/png' ? 'png' : exportFmt.value === 'image/webp' ? 'webp' : 'jpg'
+    // Nano Banana 3 hard binary masking requires an opaque RGB base image;
+    // JPEG q=0.98 guarantees 3-channel RGB (no alpha channel) at exact w x h.
+    const fmt = opts.forceOpaqueJpeg ? 'image/jpeg' : exportFmt.value
+    const q = opts.forceOpaqueJpeg ? 0.98 : exportQ.value
+    const dataUrl = out.toDataURL(fmt, q)
+    const ext = fmt === 'image/png' ? 'png' : fmt === 'image/webp' ? 'webp' : 'jpg'
     const result = await api.libraryImport({
       data: dataUrl,
       filename: `craft.${ext}`,
-      note: 'image craft export',
+      note: opts.forceOpaqueJpeg ? 'image craft opaque base for hard mask' : 'image craft export',
       source_job_id: sourceJobId.value || undefined,
     })
     lastExportId.value = result.job_id
@@ -744,18 +763,44 @@ async function exportLibrary() {
   }
 }
 
+/**
+ * Build a strict lossless binary PNG mask matching exact base image dimensions
+ * for Nano Banana 3 hard masking:
+ *   - White (#FFFFFF) = edited area (where user painted red strokes, maskCanvas < 200)
+ *   - Black (#000000) = preserved area (untouched pixels)
+ */
+function buildBinaryMaskDataUrl() {
+  const w = imgNatural.w
+  const h = imgNatural.h
+  const src = maskCanvas.getContext('2d').getImageData(0, 0, w, h)
+  const binCanvas = document.createElement('canvas')
+  binCanvas.width = w
+  binCanvas.height = h
+  const bctx = binCanvas.getContext('2d')
+  const out = bctx.createImageData(w, h)
+  for (let i = 0; i < src.data.length; i += 4) {
+    const edit = src.data[i] < 200 ? 255 : 0
+    out.data[i] = edit
+    out.data[i + 1] = edit
+    out.data[i + 2] = edit
+    out.data[i + 3] = 255
+  }
+  bctx.putImageData(out, 0, 0)
+  return binCanvas.toDataURL('image/png')
+}
+
 async function exportMask() {
   if (!hasImage.value) return null
   busy.value = true
   try {
-    const dataUrl = maskCanvas.toDataURL('image/png')
+    const dataUrl = buildBinaryMaskDataUrl()
     const result = await api.libraryImport({
       data: dataUrl,
       filename: 'mask.png',
-      note: 'image craft mask',
+      note: 'NB3 binary hard mask (white=edit, black=keep)',
       source_job_id: sourceJobId.value || undefined,
     })
-    toastOk(`Mask saved ${result.job_id.slice(0, 12)}…`)
+    toastOk(`Binary mask saved ${result.job_id.slice(0, 12)}…`)
     emit('done', result)
     return result
   } catch (e) {
@@ -768,9 +813,9 @@ async function exportMask() {
 
 /** 5.4 one-click: export then hand off to AI / I2V */
 async function exportThen(action) {
-  const exported = await exportLibrary()
-  if (!exported) return
   if (action === 'image-edit-mask') {
+    const exported = await exportLibrary({ forceOpaqueJpeg: true })
+    if (!exported) return
     const mask = await exportMask()
     window.dispatchEvent(
       new CustomEvent('imaginarium-chain', {
@@ -778,13 +823,15 @@ async function exportThen(action) {
           action: 'image-edit',
           result: exported,
           maskResult: mask || undefined,
-          hint: 'Use the mask as a soft guide — paint black = areas to change.',
+          hint: 'Hard binary mask attached (white = edit, black = pixel-locked preserve) → Nano Banana 3.',
         },
       })
     )
-    toastOk('Craft + mask → AI edit')
+    toastOk('Craft + binary mask → NB3 fill')
     return
   }
+  const exported = await exportLibrary()
+  if (!exported) return
   window.dispatchEvent(
     new CustomEvent('imaginarium-chain', {
       detail: { action, result: exported },

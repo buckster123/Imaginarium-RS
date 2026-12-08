@@ -127,3 +127,8 @@ a { color: var(--accent); }
   max-height: 220px;
   object-fit: contain;
 }
+
+.alpha-bg {
+  background:
+    repeating-conic-gradient(#232a38 0% 25%, #131720 0% 50%) 50% / 16px 16px;
+}
