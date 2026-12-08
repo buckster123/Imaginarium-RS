@@ -1,0 +1,93 @@
+---
+name: imaginarium
+description: >-
+  Use this skill when generating, editing, or extending images and videos, chaining
+  visual assets, extracting frames, analyzing audio, or assembling multi-clip video
+  timelines with Imaginarium-RS (via MCP tools, CLI, or HTTP API) across xAI Grok
+  Imagine and Google Gemini (Nano Banana / Omni 1.2 Flash).
+---
+
+# Imaginarium-RS Media Studio
+
+Imaginarium-RS is a multi-provider Rust media studio (xAI Grok Imagine + Google Gemini Interactions) with a local SQLite/disk media library (`library:{job_id}`), free pure-Rust audio beat analysis, lossless frame extraction, and an ffmpeg timeline craft engine.
+
+> For full end-to-end **music video production** (including Sonus track creation, beat-locked storyboarding, visual consistency, hybrid budgeting, and QC), also load the companion **`imaginarium-music-video`** skill.
+
+---
+
+## 1. Preflight & Spend Hygiene (Always Do First)
+
+1. **Inspect live providers & models:** Call `imaginarium_models` (or `imaginarium models`) to see which upstream keys (`XAI_API_KEY`, `GEMINI_API_KEY`) are active on the node. Providers initialize lazily on first use.
+2. **Estimate before spending:** Call `imaginarium_estimate` (`kind: "image" | "video"`, `model`, `n` or `duration`, `resolution`) before launching paid batches so you stay inside budget and `[limits]` caps.
+3. **Never chain ephemeral URLs:** Every completed generation, import, or frame extraction is saved in the local library and returns a `job_id`. Always pass **`library:{job_id}`** (or `library:{job_id}#N` for the N-th asset of a multi-image batch) into subsequent edits, I2V, keyframes, references, and craft timelines.
+
+---
+
+## 2. Quick Model Selection
+
+| Goal | Recommended Model (alias) | Provider | Why |
+|---|---|---|---|
+| **Best xAI stills / style plates / 5-ref edits** | `grok-imagine-image-2.0` (`2.0`) | xAI | Supports `quality=low|medium`, `1k`/`1.5k`/`2k`, up to 5 edit refs, cinema AR |
+| **Fast cheap xAI stills** | `grok-imagine-image` (`image`) | xAI | Default lightweight stills (`1k`/`2k`, up to 3 edit refs) |
+| **Multi-ref character/object consistency (up to 14 refs) or 4K stills** | `gemini-nano-banana-2.1` (`nano-banana`) or `gemini-3-pro-image` (`nb-pro`) | Google | Up to 14 edit refs and `4k` output; `nb-lite` for high-volume drafts |
+| **Hero video, continuity, keyframes, voices, cinema AR** | `grok-imagine-video-1.5` (`1.5`, default) | xAI | Freely combines `image`, `last_frame`, up to 4 `keyframes`, up to 14 `reference_images`, up to 3 `reference_audios`, `21:9` & `5:2` |
+| **Budget video (B-roll, establishing, atmospheric shots)** | `grok-imagine-video-1.5-lite` (`1.5-lite` / `lite`) | xAI | ~40–60% cheaper (`$0.02` 480p / `$0.03` 720p per s); ideal paired with `1.5` hero shots |
+| **Google native audio-visual / 4K video / interpolation** | `gemini-omni-1.2-flash` (`omni`) | Google | 3–15s, `360p`/`720p`/`1080p`/`4k`, up to 6 `reference_images`, `image` + `last_frame` interpolation (3–10s) |
+| **Edit or extend an existing clip** | `grok-imagine-video` (`video`) | xAI | `imaginarium_video_edit` / `imaginarium_video_extend` (2–10s extension segment) |
+
+Full capability matrix, aliases, resolution ceilings, and pricing: [references/models-and-params.md](./references/models-and-params.md).
+
+---
+
+## 3. Core Workflows
+
+### A. Text-to-Image → Iterative Edit → Image-to-Video
+1. Generate anchor plate:
+   `imaginarium_image_generate({ prompt, model: "2.0", aspect_ratio: "21:9", resolution: "1.5k" })` → `plate_id`.
+2. Derive consistent scene variations without drifting character/palette:
+   `imaginarium_image_edit({ prompt: "Same character in ...", images: ["library:<plate_id>"], model: "2.0", aspect_ratio: "21:9" })` → `shot_plate_id`.
+3. Animate from the plate:
+   `imaginarium_video_generate({ prompt, model: "1.5", image: "library:<shot_plate_id>", reference_images: ["library:<plate_id>"], duration: 8, aspect_ratio: "21:9", resolution: "720p", no_wait: true })`.
+
+### B. Zero-Drift Multi-Shot Chaining (`extract_frame` + `image` / `last_frame` / `keyframes`)
+To continue cleanly from shot N into shot N+1:
+1. `imaginarium_extract_frame({ video: "library:<shot_N_id>", position: "last" })` → `last_png_id` (lossless PNG, free).
+2. Pass `image: "library:<last_png_id>"` into shot N+1, AND keep your original hero plates in `reference_images: ["library:<hero_plate_id>"]` so character identity never drifts across generations.
+3. To land on an exact target composition (or make a seamless loop), pass `last_frame: "library:<target_id>"` (passing the same image for `image` and `last_frame` creates a loop).
+4. For multi-beat choreography inside one clip (Video 1.5 only), pass up to 4 `keyframes: [{ image: "library:<id>", timestamp_s: 3.0 }, ...]` strictly inside `(0, duration)` and at least `1/3` second apart.
+
+### C. Parallel Video Batching (Crucial for Speed)
+- **Asymmetry watch-out:**
+  - `imaginarium_video_generate` / `video_edit` / `video_extend` default to **`no_wait: false`** (blocking). Set **`no_wait: true`** when submitting multiple shots so they run concurrently upstream!
+  - `imaginarium_craft_video` defaults to **`wait: false`** (returns `pending` immediately). Pass `wait: true` to block, or poll `imaginarium_job_status`.
+- After submitting a batch with `no_wait: true`, poll with `imaginarium_job_status({ job_id })` or block on each with `imaginarium_job_wait({ job_id })`. Never fire more than ~4–6 concurrent video jobs at once to respect rate limits (`429` + `Retry-After`).
+
+### D. Importing Local Files (Audio, Plates, Clips)
+Use `imaginarium_import_media({ path: "/abs/path/to/file.mp3", note: "master track" })` (max 40 MB; supports MP3, WAV, FLAC, OGG, M4A, OPUS, PNG, JPEG, WebP, MP4). Returns a `job_id` usable everywhere via `library:{job_id}` (or bare `job_id` in `VideoTimeline` fields).
+
+### E. Local Timeline Assembly (`imaginarium_craft_video` — Free)
+Assemble up to **96 segments** (`clip`, `still` with Ken Burns `zoom_from`/`zoom_to`, `card` title/credit slates) with optional `music` bed, `captions` (segment-local seconds), `overlays` (master-clock seconds), per-segment incoming `transition`, and `style` (`letterbox_frac`, `letterbox_reveal_s`, `loudnorm: true`).
+- Unchanged segments are content-hash cached (`craft-segcache`) — tweaking one caption or one cut only re-encodes that segment.
+- **Mute generated clip audio when using a music bed:** set `gain_db: -96` on video `clip` segments (or keep clip SFX subtle at e.g. `-18` to `-24` dB) so raw model ambiance does not clash with your soundtrack.
+- **Trim I2V head glitches cleanly:** if an I2V clip has a 1–2 frame jump at `t = 0`, set `in_s: 0.083` (2 frames at 24fps) instead of re-generating the whole shot.
+- Full `VideoTimeline` v1 schema and transition list: [references/models-and-params.md](./references/models-and-params.md).
+
+---
+
+## 4. Non-Obvious Invariants & Gotchas
+
+- **xAI resolution ceiling:** `1080p` is **solo T2V / I2V only**. As soon as you add `reference_images`, `reference_audios` / `voice_id`, `last_frame`, or `keyframes`, cap `resolution` at **`720p`** (otherwise validation returns `400`).
+- **xAI `video_extend` duration:** strictly `2–10` seconds (not clamped; values outside `2..=10` return `400`).
+- **Voice tagging (Video 1.5):** pass preset voice IDs (`eve`, `ara`, `leo`, `rex`, …) in `reference_audios` (max 3) or shorthand `voice_id`, and reference them in the prompt with `<AUDIO_0>`, `<AUDIO_1>`, `<AUDIO_2>`.
+- **Network/HTTP mode refuses bare filesystem paths:** over HTTP (`imaginarium serve`) or MCP proxy (`IMAGINARIUM_URL`), always import local files first via `imaginarium_import_media` / `POST /v1/library/import` and pass `library:{job_id}`.
+- **Stdio MCP scripting gotcha:** if driving `imaginarium mcp` directly from a script, keep stdin open until the JSON-RPC response matching your request `id` arrives — closing stdin early exits the server before async tools finish.
+- **CLI parity:** every MCP workflow also works from the shell (`imaginarium models`, `estimate`, `image gen|edit`, `video gen|edit|extend|extract-frame`, `audio analyze`, `library import`, `jobs ls|get|wait`).
+
+---
+
+## 5. Verification Checklist
+
+Before declaring a media task done:
+1. Confirm every referenced `job_id` reached `status: "done"` with `ok: true` and a non-null local file path / `content_url`.
+2. For crafted videos, verify with `ffprobe` (or visual frame inspection) that duration matches expectations, audio + video streams are both present, and playback is uniform H.264 `High` / `yuv420p`.
+3. Report exact output file paths, library `job_id`s, and approximate spend to the user.
