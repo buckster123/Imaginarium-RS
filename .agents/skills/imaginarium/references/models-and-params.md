@@ -1,17 +1,18 @@
 # Imaginarium-RS Reference: Models, Parameters & Timeline v1
 
-## 1. Full Model Catalog (10 Models)
+## 1. Full Model Catalog (11 Models)
 
 ### Image Models
 
 | Canonical ID | Aliases | Provider | Edit Refs | Resolutions | Notes |
 |---|---|---|---|---|---|
-| `grok-imagine-image` | `image` | xAI | 1–3 | `1k`, `2k` | Default image model |
-| `grok-imagine-image-2.0` | `2.0`, `image-2.0`, `image-2`, `imagine-2` | xAI | 1–5 | `1k`, `1.5k`, `2k` | Supports `quality: "low" \| "medium"` (400 on other models) |
-| `grok-imagine-image-quality` | `quality`, `image-quality` | xAI | 1–3 | `1k`, `2k` | Legacy retired alias; upstream redirects to Image 2.0 `quality=low` |
-| `gemini-nano-banana-2.1` | `nano-banana`, `nano-banana-2.1`, `nb-2.1`, `gemini-image`, `google-image` | Google | 1–14 | `1k`, `2k`, `4k` | High-consistency multi-ref stills |
+| `gemini-nano-banana-3` | `nano-banana`, `nano-banana-3`, `nb3`, `nb-3`, `gemini-image`, `google-image` | Google | 1–14 | `1k`, `2k`, `4k`, `8k` | **Flagship Google image**: RGBA `transparent`, hard binary `mask`, `decompose`, layered `svg`, direct `upscale` (2K–8K), `thinking_level`, `google_search`, `continue_job`, AR `1:4`/`4:1`/`1:8`/`8:1` |
+| `gemini-nano-banana-2.1` | `nano-banana-2.1`, `nb-2.1` | Google | 1–14 | `1k`, `2k`, `4k` | Previous-gen multi-ref stills |
 | `gemini-3.1-flash-lite-image` | `nb-lite`, `nano-banana-lite`, `gemini-image-lite` | Google | 1–14 | `1k`, `2k`, `4k` | Fastest / lowest-cost Google image tier |
-| `gemini-3-pro-image` | `nb-pro`, `nano-banana-pro`, `gemini-pro-image` | Google | 1–14 | `1k`, `2k`, `4k` | Highest-detail Google image tier |
+| `gemini-3-pro-image` | `nb-pro`, `nano-banana-pro`, `gemini-pro-image` | Google | 1–14 | `1k`, `2k`, `4k` | Gemini 3 Pro image tier |
+| `grok-imagine-image-2.0` | `2.0`, `image-2.0`, `image-2`, `imagine-2` | xAI | 1–5 | `1k`, `1.5k`, `2k` | Supports `quality: "low" \| "medium"` (400 on other models) |
+| `grok-imagine-image` | `image` | xAI | 1–3 | `1k`, `2k` | Default xAI image model |
+| `grok-imagine-image-quality` | `quality`, `image-quality` | xAI | 1–3 | `1k`, `2k` | Legacy retired alias; upstream redirects to Image 2.0 `quality=low` |
 
 ### Video Models
 
@@ -26,21 +27,23 @@
 
 ---
 
-## 2. All 14 MCP Tools at a Glance
+## 2. All 16 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
-| `imaginarium_models` | Free | Sync | List models, capabilities, active provider keys |
-| `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating |
-| `imaginarium_image_generate` | Paid | Sync | Text-to-image |
-| `imaginarium_image_edit` | Paid | Sync | 1–14 reference image edit / variation |
+| `imaginarium_models` | Free | Sync | List 11 models, capabilities, active provider keys |
+| `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating (resolution-aware up to `8k`) |
+| `imaginarium_image_generate` | Paid | Sync | Text-to-image (NB3 `transparent`, `svg`, `thinking_level`, `google_search`, `continue_job`) |
+| `imaginarium_image_edit` | Paid | Sync | 1–14 ref edit / NB3 pixel-locked hard binary `mask` fill |
+| `imaginarium_image_decompose` | Paid | Sync | NB3 multi-layer scene decomposition (`#0` BG + `#1..#N` RGBA cutouts) |
+| `imaginarium_image_upscale` | Paid | Sync | NB3 direct `2k` / `4k` / `8k` super-resolution (preserves alpha) |
 | `imaginarium_video_generate` | Paid | **Blocks** (`no_wait: false`) | T2V, I2V, R2V, `last_frame`, `keyframes`, voices |
 | `imaginarium_video_edit` | Paid | **Blocks** (`no_wait: false`) | Prompt-guided edit of an existing video |
 | `imaginarium_video_extend` | Paid | **Blocks** (`no_wait: false`) | Extend from last frame by `2..=10`s |
 | `imaginarium_import_media` | Free | Sync | Import local file (≤40 MB) or base64 into library |
 | `imaginarium_analyze_audio` | Free | Sync | BPM, downbeats, energy sections, beat-locked `suggested_shots` |
 | `imaginarium_extract_frame` | Free | Sync | Extract `first`/`last`/`timestamp_s` PNG into library |
-| `imaginarium_craft_video` | Free | **Async** (`wait: false`) | Assemble `VideoTimeline` v1 via local ffmpeg |
+| `imaginarium_craft_video` | Free | **Async** (`wait: false`) | Assemble `VideoTimeline` v1 + RGBA `image_overlays` via local ffmpeg |
 | `imaginarium_job_status` | Free | Sync (polls once) | Check job status & advance non-terminal remote video jobs |
 | `imaginarium_job_wait` | Free | Blocks until done | Wait for an async video job to finish |
 | `imaginarium_jobs_list` | Free | Sync | Recent library jobs (default 20, max 100) |
@@ -77,6 +80,20 @@
   },
   "overlays": [
     { "text": "MASTER OVERLAY", "start_s": 2.0, "end_s": 6.0, "x": 60, "y": 540 }
+  ],
+  "image_overlays": [
+    {
+      "job_id": "library:<transparent_or_decompose_id>#2",
+      "start_s": 0.5,
+      "end_s": 8.0,
+      "x": 40,
+      "y": 40,
+      "x_end": 120,
+      "width": 256,
+      "opacity": 0.9,
+      "fade_in_s": 0.5,
+      "fade_out_s": 0.5
+    }
   ],
   "clips": [
     {

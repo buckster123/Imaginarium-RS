@@ -27,9 +27,10 @@ Imaginarium-RS is a multi-provider Rust media studio (xAI Grok Imagine + Google 
 
 | Goal | Recommended Model (alias) | Provider | Why |
 |---|---|---|---|
+| **Flagship multi-ref stills, transparent PNGs, hard masks, layers, SVG, 8K upscale** | `gemini-nano-banana-3` (`nb3` / `nano-banana`) | Google | Up to 14 refs, `1k`–`8k`, native RGBA transparency, hard binary masks, layer decomposition, editable layered SVG, stateful `continue_job`, `thinking_level`, Search grounding |
+| **Previous-gen / specialized Google stills** | `gemini-nano-banana-2.1` (`nb-2.1`), `gemini-3-pro-image` (`nb-pro`), `gemini-3.1-flash-lite-image` (`nb-lite`) | Google | Exact pinned slugs (`nb-lite` for fast high-volume drafts, `nb-pro` for Gemini 3 Pro) |
 | **Best xAI stills / style plates / 5-ref edits** | `grok-imagine-image-2.0` (`2.0`) | xAI | Supports `quality=low|medium`, `1k`/`1.5k`/`2k`, up to 5 edit refs, cinema AR |
-| **Fast cheap xAI stills** | `grok-imagine-image` (`image`) | xAI | Default lightweight stills (`1k`/`2k`, up to 3 edit refs) |
-| **Multi-ref character/object consistency (up to 14 refs) or 4K stills** | `gemini-nano-banana-2.1` (`nano-banana`) or `gemini-3-pro-image` (`nb-pro`) | Google | Up to 14 edit refs and `4k` output; `nb-lite` for high-volume drafts |
+| **Fast cheap xAI stills** | `grok-imagine-image` (`image`) | xAI | Default xAI lightweight stills (`1k`/`2k`, up to 3 edit refs) |
 | **Hero video, continuity, keyframes, voices, cinema AR** | `grok-imagine-video-1.5` (`1.5`, default) | xAI | Freely combines `image`, `last_frame`, up to 4 `keyframes`, up to 14 `reference_images`, up to 3 `reference_audios`, `21:9` & `5:2` |
 | **Budget video (B-roll, establishing, atmospheric shots)** | `grok-imagine-video-1.5-lite` (`1.5-lite` / `lite`) | xAI | ~40–60% cheaper (`$0.02` 480p / `$0.03` 720p per s); ideal paired with `1.5` hero shots |
 | **Google native audio-visual / 4K video / interpolation** | `gemini-omni-1.2-flash` (`omni`) | Google | 3–15s, `360p`/`720p`/`1080p`/`4k`, up to 6 `reference_images`, `image` + `last_frame` interpolation (3–10s) |
@@ -66,22 +67,33 @@ To continue cleanly from shot N into shot N+1:
 Use `imaginarium_import_media({ path: "/abs/path/to/file.mp3", note: "master track" })` (max 40 MB; supports MP3, WAV, FLAC, OGG, M4A, OPUS, PNG, JPEG, WebP, MP4). Returns a `job_id` usable everywhere via `library:{job_id}` (or bare `job_id` in `VideoTimeline` fields).
 
 ### E. Local Timeline Assembly (`imaginarium_craft_video` — Free)
-Assemble up to **96 segments** (`clip`, `still` with Ken Burns `zoom_from`/`zoom_to`, `card` title/credit slates) with optional `music` bed, `captions` (segment-local seconds), `overlays` (master-clock seconds), per-segment incoming `transition`, and `style` (`letterbox_frac`, `letterbox_reveal_s`, `loudnorm: true`).
+Assemble up to **96 segments** (`clip`, `still` with Ken Burns `zoom_from`/`zoom_to`, `card` title/credit slates) with optional `music` bed, `captions` (segment-local seconds), `overlays` (master-clock text), **`image_overlays`** (up to 16 master-clock transparent RGBA PNGs with optional 2.5D parallax `x_end`/`y_end`, scaling, opacity, and alpha fades — accepts `library:{job_id}#n` for `decompose` layers!), per-segment incoming `transition`, and `style` (`letterbox_frac`, `letterbox_reveal_s`, `loudnorm: true`).
 - Unchanged segments are content-hash cached (`craft-segcache`) — tweaking one caption or one cut only re-encodes that segment.
 - **Mute generated clip audio when using a music bed:** set `gain_db: -96` on video `clip` segments (or keep clip SFX subtle at e.g. `-18` to `-24` dB) so raw model ambiance does not clash with your soundtrack.
 - **Trim I2V head glitches cleanly:** if an I2V clip has a 1–2 frame jump at `t = 0`, set `in_s: 0.083` (2 frames at 24fps) instead of re-generating the whole shot.
 - Full `VideoTimeline` v1 schema and transition list: [references/models-and-params.md](./references/models-and-params.md).
 
+### F. Nano Banana 3 Power Tools (`gemini-nano-banana-3` / `nb3`)
+1. **True Transparent RGBA PNGs:** `imaginarium_image_generate({ prompt, model: "nb3", background: "transparent", resolution: "1k" })` → returns genuine `rgba` PNG (ideal for game sprites, logos, HUD icons, or `craft_video` `image_overlays`).
+2. **Stateful Multi-Turn Editing (`continue_job`):** Pass `continue_job: "<prior_google_job_id>"` to `imaginarium_image_generate` or `imaginarium_image_edit` to iterate in the same upstream Gemini interaction context without re-sending all references.
+3. **Pixel-Locked Hard Binary Mask Fill:** `imaginarium_image_edit({ prompt, images: ["library:<opaque_base_id>"], mask: "library:<mask_id>", model: "nb3" })`.
+   - **Strict contract:** Base image **MUST be opaque RGB** (an RGBA transparent base returns HTTP 400); mask **MUST be lossless PNG** at the exact same pixel dimensions where **white (`>127`) = edit** and **black (`<=127`) = preserve**.
+4. **Editable Layered SVG (`output_format: "svg"`):** `imaginarium_image_generate({ prompt, model: "nb3", output_format: "svg" })` → saves **both** `00.svg` (named `<g id="layer-*">` groups + live editable `<text>` nodes) and `01.png` preview. Single-turn only; do not combine with `google_search` or `transparent`.
+5. **Multi-Layer Scene Decomposition (`imaginarium_image_decompose`):** Splits any raster image into 3–6 layers saved as `library:{job_id}#0` (clean inpainted opaque background) + `#1..#N` (transparent RGBA cutouts for mist, embers, foreground subjects). Feed `#1..#N` directly into `craft_video` `image_overlays` with `x_end`/`y_end` for instant 2.5D parallax scenes!
+6. **Direct Super-Resolution (`imaginarium_image_upscale`):** Upscales any image to `2k`, `4k`, or `8k` (`resolution: "4k"`) while cleanly preserving RGBA alpha channels.
+
 ---
 
 ## 4. Non-Obvious Invariants & Gotchas
 
+- **Nano Banana 3 hard mask requires opaque base:** If your base image has an alpha channel (`rgba`), flatten it to opaque RGB (e.g., JPEG or `rgb24` PNG) before passing `mask`, or Google returns HTTP 400.
+- **Nano Banana 3 SVG constraints:** `output_format: "svg"` is single-turn (cannot combine with `continue_job`, `google_search`, or `background: "transparent"`).
 - **xAI resolution ceiling:** `1080p` is **solo T2V / I2V only**. As soon as you add `reference_images`, `reference_audios` / `voice_id`, `last_frame`, or `keyframes`, cap `resolution` at **`720p`** (otherwise validation returns `400`).
 - **xAI `video_extend` duration:** strictly `2–10` seconds (not clamped; values outside `2..=10` return `400`).
 - **Voice tagging (Video 1.5):** pass preset voice IDs (`eve`, `ara`, `leo`, `rex`, …) in `reference_audios` (max 3) or shorthand `voice_id`, and reference them in the prompt with `<AUDIO_0>`, `<AUDIO_1>`, `<AUDIO_2>`.
 - **Network/HTTP mode refuses bare filesystem paths:** over HTTP (`imaginarium serve`) or MCP proxy (`IMAGINARIUM_URL`), always import local files first via `imaginarium_import_media` / `POST /v1/library/import` and pass `library:{job_id}`.
 - **Stdio MCP scripting gotcha:** if driving `imaginarium mcp` directly from a script, keep stdin open until the JSON-RPC response matching your request `id` arrives — closing stdin early exits the server before async tools finish.
-- **CLI parity:** every MCP workflow also works from the shell (`imaginarium models`, `estimate`, `image gen|edit`, `video gen|edit|extend|extract-frame`, `audio analyze`, `library import`, `jobs ls|get|wait`).
+- **CLI parity:** every MCP workflow also works from the shell (`imaginarium models`, `estimate`, `image gen|edit|decompose|upscale`, `video gen|edit|extend|extract-frame`, `audio analyze`, `library import`, `jobs ls|get|wait`).
 
 ---
 

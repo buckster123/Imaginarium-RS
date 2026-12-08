@@ -81,11 +81,12 @@ Inspect:
    - `21:9` (`1456×624` @ 720p on xAI 1.5) — widescreen anamorphic cinema look (best for moody/sci-fi/narrative videos).
    - `16:9` (`1280×720`) — standard YouTube/social widescreen.
    - `9:16` — vertical Shorts/Reels/TikTok.
-2. **Generate 3–6 Hero Anchor Plates** with `grok-imagine-image-2.0` (`2.0`, `resolution: "1.5k"`) or `gemini-nano-banana-2.1` (`nano-banana`):
+2. **Generate 3–6 Hero Anchor Plates** with `gemini-nano-banana-3` (`nb3`, up to 14 refs, `1k`–`4k`) or `grok-imagine-image-2.0` (`2.0`, `resolution: "1.5k"`):
    - **Protagonist / Hero Character Sheet** (consistent face, hair, silhouette, wardrobe, signature light).
    - **2–4 Key Environments / Worlds** (same color temperature, film grain, lens language).
+   - *NB3 superpowers:* Use `imaginarium_image_edit(..., mask: ...)` for pixel-locked prop/wardrobe touch-ups without disturbing the face; use `background: "transparent"` or `output_format: "svg"` for crisp artist emblems/title marks; use `imaginarium_image_upscale` (`4k`/`8k`) for release cover art!
 3. **Derive Shot Plates via `imaginarium_image_edit`:**
-   - Pass `images: ["library:<hero_plate_id>"]` (plus an environment plate if desired; up to 5 refs on Image 2.0, up to 14 on Gemini) to generate exact start frames for key shots.
+   - Pass `images: ["library:<hero_plate_id>"]` (plus an environment plate if desired; up to 14 refs on Nano Banana 3, up to 5 on Image 2.0) to generate exact start frames for key shots.
    - Visually inspect your anchor plates before moving to video!
 4. **Write a Beat-Locked Storyboard & Estimate Cost:**
    - Map every `section` and lyric beat to exact `start_s → end_s` downbeat windows.
@@ -144,7 +145,7 @@ Assemble the full cut with `imaginarium_craft_video` (`VideoTimeline` v1):
 - Set **`gain_db: -96.0`** on every video `clip` segment so raw generated clip noise never bleeds into the song.
 - Attach the master track under `music: { job_id: "<audio_job_id>", in_s: 0.0, start_s: 0.0, gain_db: 0.0, fade_out_s: 2.5 }`.
 - Enable **`style: { loudnorm: true }`** for two-pass EBU R128 broadcast loudness normalization.
-- Optional polish: short opening title `card` or closing credit `card` (or clean `video_fade_in_s: 1.0`, `video_fade_out_s: 2.5`).
+- Optional polish: short opening title `card` or closing credit `card` (or clean `video_fade_in_s: 1.0`, `video_fade_out_s: 2.5`), plus master-clock transparent RGBA **`image_overlays`** (e.g. an artist watermark from `nb3 --transparent`, or floating mist/ember/foreground cutouts from `imaginarium_image_decompose` with `x_end`/`y_end` 2.5D parallax drift!).
 - Submit with `imaginarium_craft_video({ timeline, wait: false })`, then poll `imaginarium_job_status` until `status: "done"`. Unchanged segments hit the content-hash cache (`craft-segcache`), so iterative polish renders in seconds!
 
 ---

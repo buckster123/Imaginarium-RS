@@ -25,9 +25,9 @@ One Rust workspace — CLI · MCP · LAN-token HTTP API · pure-Rust music-video
 
 **Imaginarium-RS** wraps modern image and video APIs behind a single trait-backed Rust engine (`MediaProvider` + lazy `ProviderRouter`) and pairs them with a zero-Python `ffmpeg` production toolkit:
 
-- **agents** — 14 granular MCP tools (stdio or thin fat-node proxy) + HTTP API,
-- **humans** — CLI, zero-install Vue 3 browser studio, or optional native Slint desktop/kiosk app,
-- **music videos & long-form assembly** — pure-Rust beat/section/downbeat audio analyzer, lossless frame extraction for zero-drift shot chaining, and content-cached 96-segment `ffmpeg` timelines with beat-synced transitions and two-pass EBU R128 loudness mastering,
+- **agents** — 16 granular MCP tools (stdio or thin fat-node proxy) + HTTP API,
+- **humans** — CLI, zero-install Vue 3 Studio+ browser UI (with paint/hard-mask canvas, layer decomposition viewer, SVG export, 8K upscale), or optional native Slint desktop/kiosk app,
+- **music videos & long-form assembly** — pure-Rust beat/section/downbeat audio analyzer, lossless frame extraction for zero-drift shot chaining, and content-cached 96-segment `ffmpeg` timelines with beat-synced transitions, transparent RGBA `image_overlays` (2.5D parallax / watermarks), and two-pass EBU R128 loudness mastering,
 - **a home lab** — one node holds the keys + disk cache; the rest of the mesh calls it with a bearer token.
 
 Local-first by design, honest about failure, and small enough to run on a spare board.
@@ -50,10 +50,14 @@ cargo build --release --bin imaginarium
 export XAI_API_KEY=...            # xAI Grok Imagine models
 export GEMINI_API_KEY=...         # optional: Google Nano Banana & Omni 1.2 Flash
 
-# Images (xAI Image 2.0 + Google Nano Banana)
-imaginarium image gen  -p "Nordic stone cathedral sound sanctuary" --model 2.0 --ar 21:9 --res 1.5k
-imaginarium image edit --image library:<job_id> --image ./ref.png --model 2.0 -p "blend subject into scene"
-imaginarium image gen  -p "neon botanical glasshouse" --model nano-banana --ar 16:9 --res 4k
+# Images (xAI Image 2.0 + Google Nano Banana 3)
+imaginarium image gen       -p "Nordic stone cathedral sound sanctuary" --model 2.0 --ar 21:9 --res 1.5k
+imaginarium image edit      --image library:<job_id> --image ./ref.png --model 2.0 -p "blend subject into scene"
+imaginarium image gen       -p "minimalist obsidian monolith emblem" --model nb3 --transparent --res 1k
+imaginarium image gen       -p "retro sci-fi synth poster with title CASTOR" --model nb3 --svg
+imaginarium image edit      --image library:<opaque_id> --mask ./mask.png --model nb3 -p "glowing amber rune"
+imaginarium image decompose library:<job_id> --res 1k
+imaginarium image upscale   library:<job_id> --res 4k
 
 # Video (xAI Video 1.5 + budget 1.5-lite + Google Omni 1.2 Flash)
 imaginarium video gen    -p "slow dolly across misty basalt cliffs" --model 1.5-lite --duration 8 --res 720p --ar 21:9
@@ -98,8 +102,9 @@ The capability matrix lives once in `imaginarium-core::models` and drives CLI, H
 
 | Model | Aliases | Modes &amp; highlights | Max res | ~Cost |
 |---|---|---|---|---|
-| `gemini-nano-banana-2.1` | `nano-banana`, `nb-2.1`, `google-image` | T2I · multi-reference edit (up to **14** sources) · `1k`/`2k`/`4k` | **`4k`** | ~$0.04 / image |
-| `gemini-3.1-flash-lite-image` | `nb-lite`, `nano-banana-lite` | Fast/budget T2I · edit (up to 3 sources) | `2k` | ~$0.02 / image |
+| `gemini-nano-banana-3` | `nano-banana`, `nb3`, `nb-3`, `gemini-image`, `google-image` | **Flagship default Google image** · T2I · multi-ref edit (up to **14** refs) · **true RGBA `--transparent`** · **hard binary `--mask`** · **layer `decompose`** · **editable layered `--svg`** (live `<text>`) · **direct `upscale` (2K/4K/8K)** · `thinking_level` (`minimal`/`medium`/`high`) · Google Search grounding · stateful `--continue-job` · extreme ARs (`1:4`, `4:1`, `1:8`, `8:1`) | **`8k`** | ~$0.034 (1K) / $0.067 (2K) / $0.134 (4K) / $0.269 (8K) |
+| `gemini-nano-banana-2.1` | `nano-banana-2.1`, `nb-2.1` | Previous-gen Nano Banana · T2I · multi-ref edit (up to **14** sources) · `1k`/`2k`/`4k` | **`4k`** | ~$0.04 / image |
+| `gemini-3.1-flash-lite-image` | `nb-lite`, `nano-banana-lite` | Fast/budget T2I · edit (up to **14** sources) | **`4k`** | ~$0.02 / image |
 | `gemini-3-pro-image` | `nb-pro`, `nano-banana-pro` | Premium T2I · high-fidelity edit (up to **14** sources) | **`4k`** | ~$0.08 / image |
 | `gemini-omni-1.2-flash` | `omni`, `omni-1.2`, `google-video` | Live GA successor to Veo 3.1 Preview · T2V · I2V · first+last frame (3–10s) · up to **6** refs · **edit** · **extend** · 3–15s · `360p`/`720p`/`1080p`/`4k` | **`4k`** | ~$0.05–$0.25 / s |
 
@@ -109,9 +114,9 @@ Imaginarium ships a complete zero-Python music-video production workflow usable 
 
 1. **Import audio** (`imaginarium library import` / `imaginarium_import_media`) → durable `library:{job_id}` audio bed.
 2. **Analyze rhythm &amp; structure** (`imaginarium audio analyze` / `imaginarium_analyze_audio`) → decodes mono 22.05 kHz PCM via `ffmpeg` into a pure-Rust radix-2 FFT spectral-flux onset tracker, weighted autocorrelation BPM lock, 4/4 bass-weighted downbeats, checkerboard self-similarity section detector (`intro`/`build`/`verse`/`chorus`/`bridge`/`outro`), and beat-locked 1–15s `suggested_shots` with Video 1.5-ready `recommended_keyframe_timestamps_s`.
-3. **Lock visual bible &amp; hybrid cast** → generate 4 master style/cast plates + multi-image composite scene plates (`grok-imagine-image-2.0` / `gemini-nano-banana-2.1`), then cast hero shots on `1.5` (with `reference_images`, `last_frame`, `keyframes`) and atmospheric/macro I2V shots on `1.5-lite`.
+3. **Lock visual bible &amp; hybrid cast** → generate 4 master style/cast plates + multi-image composite scene plates (`grok-imagine-image-2.0` / `gemini-nano-banana-3`), fix any region pixel-perfectly with NB3 hard binary masks, or decompose scenes into RGBA parallax layers, then cast hero shots on `1.5` (with `reference_images`, `last_frame`, `keyframes`) and atmospheric/macro I2V shots on `1.5-lite`.
 4. **Zero-drift shot chaining** (`imaginarium video extract-frame` / `imaginarium_extract_frame`) → extracts the exact lossless PNG final frame of shot *N* into `library:{frame_id}` as shot *N+1*'s opening `image`.
-5. **Beat-locked assembly &amp; mastering** (`imaginarium_craft_video`) → up to **96** segments on a unified canvas (content-hash segment cached), optional per-segment transitions (`cut`, zero-overlap `dip_black` / `flash_white`, or allowlisted ffmpeg `xfade` dissolves/wipes in bounded 12-clip batches with uniform H.264 High/`yuv420p` output), master-clock audio mix, and two-pass EBU R128 `-16 LUFS` `loudnorm`.
+5. **Beat-locked assembly &amp; mastering** (`imaginarium_craft_video`) → up to **96** segments on a unified canvas (content-hash segment cached), optional per-segment transitions (`cut`, zero-overlap `dip_black` / `flash_white`, or allowlisted ffmpeg `xfade` dissolves/wipes in bounded 12-clip batches with uniform H.264 High/`yuv420p` output), master-clock transparent RGBA `image_overlays` (logos / 2.5D parallax drift), master-clock audio mix, and two-pass EBU R128 `-16 LUFS` `loudnorm`.
 
 ## Multi-node
 
@@ -139,7 +144,7 @@ crates/
   imaginarium-core/    # MediaProvider trait, ProviderRouter, xAI + Google clients,
                        # models, audio_analysis, craft_video, library, jobs  (MIT/Apache)
   imaginarium-cli/     # the `imaginarium` binary                            (MIT/Apache)
-  imaginarium-mcp/     # 14-tool MCP stdio server (+ fat-node proxy)         (MIT/Apache)
+  imaginarium-mcp/     # 16-tool MCP stdio server (+ fat-node proxy)         (MIT/Apache)
   imaginarium-server/  # axum LAN API + embedded Vue studio                  (MIT/Apache)
   imaginarium-slint/   # native winit/kms app                                (GPL-3.0)
 ui-web/                # Vue 3 studio (source + committed dist/)
@@ -167,7 +172,7 @@ ln -s "$(pwd)/.agents/skills/imaginarium-music-video" ~/.agents/skills/imaginari
 <summary><strong>Full HTTP surface</strong> (see <code>openapi/imaginarium-v1.yaml</code>)</summary>
 
 `GET /health` · `GET /v1/models` (includes live provider credential status) · `POST /v1/estimate` ·
-`POST /v1/images/{generations,edits}` ·
+`POST /v1/images/{generations,edits,decompose,upscale}` ·
 `POST /v1/videos/{generations,edits,extensions,extract-frame}` ·
 `POST /v1/audio/analyze` ·
 `GET /v1/jobs` · `GET /v1/jobs/{id}` (polls pending video) · `POST /v1/jobs/{id}/wait` ·
