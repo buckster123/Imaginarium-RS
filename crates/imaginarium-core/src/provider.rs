@@ -1,0 +1,352 @@
+//! Multi-provider `MediaProvider` trait and lazy `ProviderRouter`.
+//!
+//! Routes requests transparently by [`ModelId::provider`] across xAI Imagine,
+//! Google Gemini Interactions (Nano Banana / Omni 1.2 Flash), and future
+//! self-hosted / third-party providers (`fal.ai`, local `ComfyUI`, lip-sync).
+
+use std::sync::OnceLock;
+
+use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+
+use crate::client::{
+    ImageEditRequest, ImageGenerateRequest, ImagineClient, VideoEditRequest, VideoExtendRequest,
+    VideoGenerateRequest,
+};
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::google::GoogleClient;
+use crate::jobs::JobStore;
+use crate::library::Library;
+use crate::models::{self, ModelId, ProviderId, VideoMode};
+use crate::types::{JobId, JobResult};
+
+#[async_trait]
+pub trait MediaProvider: Send + Sync {
+    fn id(&self) -> ProviderId;
+
+    async fn image_generate(
+        &self,
+        req: ImageGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult>;
+
+    async fn image_edit(
+        &self,
+        req: ImageEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult>;
+
+    async fn video_generate(
+        &self,
+        req: VideoGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult>;
+
+    async fn video_edit(
+        &self,
+        req: VideoEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult>;
+
+    async fn video_extend(
+        &self,
+        req: VideoExtendRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult>;
+
+    async fn video_status_once(
+        &self,
+        job_id: &JobId,
+        library: &Library,
+        store: &JobStore,
+    ) -> Result<JobResult>;
+
+    async fn video_wait(
+        &self,
+        job_id: &JobId,
+        library: &Library,
+        store: &JobStore,
+    ) -> Result<JobResult>;
+}
+
+#[async_trait]
+impl MediaProvider for ImagineClient {
+    fn id(&self) -> ProviderId {
+        ProviderId::Xai
+    }
+
+    async fn image_generate(
+        &self,
+        req: ImageGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        ImagineClient::image_generate(self, req, library, store).await
+    }
+
+    async fn image_edit(
+        &self,
+        req: ImageEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        ImagineClient::image_edit(self, req, library, store).await
+    }
+
+    async fn video_generate(
+        &self,
+        req: VideoGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        ImagineClient::video_generate(self, req, library, store, wait).await
+    }
+
+    async fn video_edit(
+        &self,
+        req: VideoEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        ImagineClient::video_edit(self, req, library, store, wait).await
+    }
+
+    async fn video_extend(
+        &self,
+        req: VideoExtendRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        ImagineClient::video_extend(self, req, library, store, wait).await
+    }
+
+    async fn video_status_once(
+        &self,
+        job_id: &JobId,
+        library: &Library,
+        store: &JobStore,
+    ) -> Result<JobResult> {
+        ImagineClient::video_status_once(self, job_id, library, store).await
+    }
+
+    async fn video_wait(
+        &self,
+        job_id: &JobId,
+        library: &Library,
+        store: &JobStore,
+    ) -> Result<JobResult> {
+        ImagineClient::video_wait(self, job_id, library, store).await
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProviderStatus {
+    pub id: ProviderId,
+    pub configured: bool,
+    pub env_hint: String,
+}
+
+/// Lazy multi-provider router backed by [`Config`].
+///
+/// Each provider client is instantiated only when first used for one of its
+/// models, so configuring only `XAI_API_KEY` or only `GEMINI_API_KEY` works
+/// cleanly without requiring keys for unused providers.
+pub struct ProviderRouter {
+    cfg: Config,
+    use_local_rate: bool,
+    xai: OnceLock<ImagineClient>,
+    google: OnceLock<GoogleClient>,
+}
+
+impl ProviderRouter {
+    pub fn from_config(cfg: Config) -> Self {
+        Self {
+            cfg,
+            use_local_rate: true,
+            xai: OnceLock::new(),
+            google: OnceLock::new(),
+        }
+    }
+
+    pub fn without_local_rate(mut self) -> Self {
+        self.use_local_rate = false;
+        self
+    }
+
+    pub fn provider_statuses(&self) -> Vec<ProviderStatus> {
+        vec![
+            ProviderStatus {
+                id: ProviderId::Xai,
+                configured: self.cfg.resolve_api_key().is_ok(),
+                env_hint: self.cfg.upstream.api_key_env.clone(),
+            },
+            ProviderStatus {
+                id: ProviderId::Google,
+                configured: self.cfg.resolve_google_api_key().is_ok(),
+                env_hint: self.cfg.google.api_key_env.clone(),
+            },
+        ]
+    }
+
+    pub fn has_any_provider_credentials(&self) -> bool {
+        self.cfg.resolve_api_key().is_ok() || self.cfg.resolve_google_api_key().is_ok()
+    }
+
+    fn xai(&self) -> Result<&ImagineClient> {
+        if self.xai.get().is_none() {
+            let mut c = ImagineClient::from_config(&self.cfg)?;
+            if !self.use_local_rate {
+                c = c.without_local_rate();
+            }
+            let _ = self.xai.set(c);
+        }
+        self.xai
+            .get()
+            .ok_or_else(|| Error::config("xAI client failed to initialize"))
+    }
+
+    fn google(&self) -> Result<&GoogleClient> {
+        if self.google.get().is_none() {
+            let mut c = GoogleClient::from_config(&self.cfg)?;
+            if !self.use_local_rate {
+                c = c.without_local_rate();
+            }
+            let _ = self.google.set(c);
+        }
+        self.google
+            .get()
+            .ok_or_else(|| Error::config("Google client failed to initialize"))
+    }
+
+    fn provider_for(&self, id: ProviderId) -> Result<&dyn MediaProvider> {
+        match id {
+            ProviderId::Xai => Ok(self.xai()?),
+            ProviderId::Google => Ok(self.google()?),
+        }
+    }
+
+    pub async fn image_generate(
+        &self,
+        req: ImageGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        self.provider_for(req.model.provider())?
+            .image_generate(req, library, store)
+            .await
+    }
+
+    pub async fn image_edit(
+        &self,
+        req: ImageEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        self.provider_for(req.model.provider())?
+            .image_edit(req, library, store)
+            .await
+    }
+
+    pub async fn video_generate(
+        &self,
+        req: VideoGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        let model = req
+            .model
+            .unwrap_or_else(|| models::default_video_model_for(VideoMode::TextToVideo));
+        self.provider_for(model.provider())?
+            .video_generate(req, library, store, wait)
+            .await
+    }
+
+    pub async fn video_edit(
+        &self,
+        req: VideoEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        let model = req.model.unwrap_or(ModelId::Video);
+        self.provider_for(model.provider())?
+            .video_edit(req, library, store, wait)
+            .await
+    }
+
+    pub async fn video_extend(
+        &self,
+        req: VideoExtendRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
+    ) -> Result<JobResult> {
+        let model = req.model.unwrap_or(ModelId::Video);
+        self.provider_for(model.provider())?
+            .video_extend(req, library, store, wait)
+            .await
+    }
+
+    pub async fn video_status_once(
+        &self,
+        job_id: &JobId,
+        library: &Library,
+        store: &JobStore,
+    ) -> Result<JobResult> {
+        let job = store
+            .get(job_id)?
+            .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        let provider = ModelId::parse(&job.model)
+            .map(ModelId::provider)
+            .unwrap_or(ProviderId::Xai);
+        self.provider_for(provider)?
+            .video_status_once(job_id, library, store)
+            .await
+    }
+
+    pub async fn video_wait(
+        &self,
+        job_id: &JobId,
+        library: &Library,
+        store: &JobStore,
+    ) -> Result<JobResult> {
+        let job = store
+            .get(job_id)?
+            .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        let provider = ModelId::parse(&job.model)
+            .map(ModelId::provider)
+            .unwrap_or(ProviderId::Xai);
+        self.provider_for(provider)?
+            .video_wait(job_id, library, store)
+            .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn router_reports_provider_statuses_without_panicking() {
+        let mut cfg = Config::default();
+        cfg.upstream.api_key = Some("xai-test".into());
+        cfg.google.api_key = None;
+        cfg.google.api_key_env = "IMAGINARIUM_TEST_MISSING_GOOGLE_KEY".into();
+        let router = ProviderRouter::from_config(cfg);
+        assert!(router.has_any_provider_credentials());
+        assert!(router.provider_for(ProviderId::Xai).is_ok());
+    }
+}

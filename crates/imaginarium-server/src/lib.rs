@@ -11,9 +11,9 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use axum::extract::DefaultBodyLimit;
 use axum::Router;
-use imaginarium_core::client::ImagineClient;
 use imaginarium_core::config::Config;
 use imaginarium_core::library::Library;
+use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::rate_limit::RateLimiter;
 use imaginarium_core::tokens::{is_loopback_bind, TokenStore};
 use tokio::sync::Mutex;
@@ -29,7 +29,7 @@ const MAX_BODY: usize = 64 * 1024 * 1024;
 #[derive(Clone)]
 pub struct AppState {
     pub cfg: Arc<Config>,
-    pub client: Arc<ImagineClient>,
+    pub client: Arc<ProviderRouter>,
     pub library: Arc<Library>,
     pub tokens: Arc<Mutex<TokenStore>>,
     /// Explicit opt-in to allow tokenless Admin access for genuinely-loopback peers.
@@ -69,9 +69,13 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     cfg.server.bind = opts.bind.clone();
     cfg.server.allow_localhost_no_auth = opts.allow_localhost_no_auth;
 
-    let client = ImagineClient::from_config(&cfg)
-        .context("upstream xAI credentials required for serve")?
-        .without_local_rate();
+    let client = ProviderRouter::from_config(cfg.clone()).without_local_rate();
+    if !client.has_any_provider_credentials() {
+        bail!(
+            "at least one upstream provider credential is required for serve \
+             (set XAI_API_KEY and/or GEMINI_API_KEY)"
+        );
+    }
     let library = Library::new(cfg.library_dir());
     let rate_limiter = RateLimiter::from_limits(&cfg.limits);
 

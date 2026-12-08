@@ -39,6 +39,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/videos/generations", post(video_gen))
         .route("/v1/videos/edits", post(video_edit))
         .route("/v1/videos/extensions", post(video_extend))
+        .route("/v1/videos/extract-frame", post(video_extract_frame))
+        .route("/v1/audio/analyze", post(audio_analyze))
         .route("/v1/jobs", get(jobs_list))
         .route("/v1/jobs/{id}", get(jobs_get))
         .route("/v1/jobs/{id}/wait", post(jobs_wait))
@@ -77,8 +79,12 @@ fn client_err(e: imaginarium_core::Error) -> Response {
     err_response(status, e)
 }
 
-async fn models() -> impl IntoResponse {
-    Json(imaginarium_core::client::models_table_json())
+async fn models(State(state): State<AppState>) -> impl IntoResponse {
+    let mut doc = imaginarium_core::client::models_table_json();
+    if let Some(obj) = doc.as_object_mut() {
+        obj.insert("providers".into(), json!(state.client.provider_statuses()));
+    }
+    Json(doc)
 }
 
 #[derive(Debug, Deserialize)]
@@ -445,6 +451,132 @@ async fn video_extend(
     {
         Ok(r) => Json(r).into_response(),
         Err(e) => client_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AudioAnalyzeBody {
+    /// Library job id or `library:{job_id}` reference.
+    #[serde(alias = "job_id", alias = "audio")]
+    source: String,
+    #[serde(default)]
+    min_shot_s: Option<f64>,
+    #[serde(default)]
+    max_shot_s: Option<f64>,
+    #[serde(default)]
+    include_beats: Option<bool>,
+}
+
+fn resolve_remote_library_ref(
+    raw: &str,
+    library_root: &std::path::Path,
+) -> Result<(std::path::PathBuf, String), String> {
+    let (job_id, idx) = if let Some((id, i)) = imaginarium_core::library::parse_library_ref(raw) {
+        (id, i)
+    } else if imaginarium_core::library::is_safe_asset_id(raw.trim()) {
+        (raw.trim().to_string(), 0)
+    } else {
+        return Err(
+            "remote callers must supply a library:{job_id} or safe job_id (local paths are not accepted)"
+                .into(),
+        );
+    };
+    let path = imaginarium_core::library::resolve_job_asset(library_root, &job_id, idx)
+        .ok_or_else(|| format!("library asset not found: {job_id}#{idx}"))?;
+    Ok((path, job_id))
+}
+
+async fn audio_analyze(
+    State(state): State<AppState>,
+    Json(body): Json<AudioAnalyzeBody>,
+) -> Response {
+    let (path, _job_id) = match resolve_remote_library_ref(&body.source, &state.cfg.library_dir()) {
+        Ok(v) => v,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
+    let mut opts = imaginarium_core::audio_analysis::AudioAnalysisOptions::default();
+    if let Some(v) = body.min_shot_s {
+        opts.min_shot_s = v;
+    }
+    if let Some(v) = body.max_shot_s {
+        opts.max_shot_s = v;
+    }
+    if let Some(v) = body.include_beats {
+        opts.include_beats = v;
+    }
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::audio_analysis::analyze_audio_file(&path, &opts)
+    })
+    .await;
+    match res {
+        Ok(Ok(analysis)) => Json(analysis).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ExtractFrameBody {
+    /// Library job id or `library:{job_id}` reference.
+    video: String,
+    /// `"last"` (default) | `"first"` | `"timestamp"`.
+    #[serde(default)]
+    position: Option<String>,
+    /// Seconds into the video (implies `position="timestamp"` when provided).
+    #[serde(default)]
+    timestamp_s: Option<f64>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn video_extract_frame(
+    State(state): State<AppState>,
+    Json(body): Json<ExtractFrameBody>,
+) -> Response {
+    let (path, job_id) = match resolve_remote_library_ref(&body.video, &state.cfg.library_dir()) {
+        Ok(v) => v,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
+    let position = match (body.position.as_deref().map(str::trim), body.timestamp_s) {
+        (Some("first"), _) => imaginarium_core::craft_video::FramePosition::First,
+        (Some("last"), None) | (None, None) => imaginarium_core::craft_video::FramePosition::Last,
+        (Some("timestamp") | None, Some(t)) => {
+            imaginarium_core::craft_video::FramePosition::Timestamp(t)
+        }
+        (Some("timestamp"), None) => {
+            return err_response(
+                StatusCode::BAD_REQUEST,
+                "timestamp_s required when position=timestamp",
+            );
+        }
+        (Some(other), _) => {
+            return err_response(
+                StatusCode::BAD_REQUEST,
+                format!("invalid position {other:?} (use first, last, or timestamp)"),
+            );
+        }
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let library = state.library.clone();
+    let note = body.note;
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::craft_video::extract_frame(
+            &library,
+            &jobs,
+            &path,
+            position,
+            note.as_deref(),
+            Some(&job_id),
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(job)) => Json(job).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

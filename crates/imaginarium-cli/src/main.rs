@@ -5,8 +5,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use imaginarium_core::client::{
-    models_table_json, ImageEditRequest, ImageGenerateRequest, ImagineClient, ResponseFormat,
-    VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
+    models_table_json, ImageEditRequest, ImageGenerateRequest, ResponseFormat, VideoEditRequest,
+    VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate::{self, CostEstimate};
@@ -15,6 +15,7 @@ use imaginarium_core::library::{media_from_local_input, Library};
 use imaginarium_core::models::{
     self, parse_optional_image_quality, parse_reference_audios, ModelId,
 };
+use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::MediaRef;
 use imaginarium_core::{DEFAULT_BIND, PRODUCT, VERSION};
 use tracing_subscriber::EnvFilter;
@@ -61,9 +62,12 @@ enum Commands {
     /// Image generation / edit
     #[command(subcommand)]
     Image(ImageCmd),
-    /// Video generation / edit / extend
+    /// Video generation / edit / extend / frame extraction
     #[command(subcommand)]
     Video(VideoCmd),
+    /// Audio analysis (BPM, beats, sections, beat-locked shot plan)
+    #[command(subcommand)]
+    Audio(AudioCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -283,6 +287,21 @@ enum VideoCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Extract a lossless PNG frame (last, first, or timestamp) into the library
+    ExtractFrame {
+        /// Source video path, library:{job_id}, or bare job_id
+        video: String,
+        /// Which frame: last (default) | first | timestamp
+        #[arg(long, default_value = "last")]
+        position: String,
+        /// Seconds into the video (implies --position timestamp)
+        #[arg(long = "at")]
+        timestamp_s: Option<f64>,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// One-shot status poll (also checks upstream if pending)
     Status {
         job_id: String,
@@ -292,6 +311,23 @@ enum VideoCmd {
     /// Block until job completes or poll timeout
     Wait {
         job_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum AudioCmd {
+    /// Analyze BPM, downbeats, energy curve, sections, and beat-locked shot plan
+    Analyze {
+        /// Local audio/video file, library:{job_id}, or bare job_id
+        source: String,
+        #[arg(long, default_value_t = 5.0)]
+        min_shot_s: f64,
+        #[arg(long, default_value_t = 12.0)]
+        max_shot_s: f64,
+        #[arg(long)]
+        include_beats: bool,
         #[arg(long)]
         json: bool,
     },
@@ -337,6 +373,15 @@ enum TokenCmd {
 enum LibraryCmd {
     /// Print library root path
     Path,
+    /// Import a local media file (MP3, WAV, PNG, JPEG, WebP, MP4) into the library
+    Import {
+        /// Local file path to import
+        path: PathBuf,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -394,6 +439,28 @@ fn parse_optional_model(s: Option<&str>) -> Result<(Option<ModelId>, bool)> {
         None => Ok((None, false)),
         Some(raw) => Ok((Some(ModelId::parse(raw)?), true)),
     }
+}
+
+fn resolve_cli_media_path(
+    raw: &str,
+    lib_root: &std::path::Path,
+) -> Result<(PathBuf, Option<String>)> {
+    if let Some((job_id, idx)) = imaginarium_core::library::parse_library_ref(raw) {
+        let p = imaginarium_core::library::resolve_job_asset(lib_root, &job_id, idx)
+            .ok_or_else(|| anyhow::anyhow!("library asset not found: {job_id}#{idx}"))?;
+        return Ok((p, Some(job_id)));
+    }
+    let trimmed = raw.trim();
+    if imaginarium_core::library::is_safe_asset_id(trimmed) {
+        if let Some(p) = imaginarium_core::library::resolve_job_asset(lib_root, trimmed, 0) {
+            return Ok((p, Some(trimmed.to_string())));
+        }
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_file() {
+        return Ok((p, None));
+    }
+    bail!("file or library job_id not found: {trimmed}")
 }
 
 fn parse_cli_keyframes(specs: &[String], lib_root: &std::path::Path) -> Result<Vec<VideoKeyframe>> {
@@ -471,8 +538,8 @@ async fn main() -> Result<()> {
                 println!("{PRODUCT} models\n");
                 for m in models::catalog() {
                     println!(
-                        "  {}  [{}]\n    {}\n    ≈ ${:.3} / {}\n",
-                        m.id, m.kind, m.notes, m.approx_usd_unit, m.unit
+                        "  {}  [{}/{}]\n    {}\n    ≈ ${:.3} / {}\n",
+                        m.id, m.provider, m.kind, m.notes, m.approx_usd_unit, m.unit
                     );
                 }
             }
@@ -499,7 +566,13 @@ async fn main() -> Result<()> {
                     Ok(k) => format!("set ({} chars)", k.len()),
                     Err(_) => "missing".into(),
                 };
-                println!("api_key:     {key_state}");
+                let google_key_state = match cfg.resolve_google_api_key() {
+                    Ok(k) => format!("set ({} chars)", k.len()),
+                    Err(_) => "missing".into(),
+                };
+                println!("xai_api_key:    {key_state}");
+                println!("google_api_key: {google_key_state}");
+                println!("google_base:    {}", cfg.google_base_url());
             }
         },
         Commands::Estimate { kind } => match kind {
@@ -522,7 +595,7 @@ async fn main() -> Result<()> {
         },
         Commands::Image(ref cmd) => {
             let cfg = load_cfg(&cli)?;
-            let client = ImagineClient::from_config(&cfg)?;
+            let client = ProviderRouter::from_config(cfg.clone());
             let library = Library::new(cfg.library_dir());
             let store = JobStore::open(&cfg.db_path())?;
             match cmd {
@@ -634,7 +707,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
@@ -683,7 +756,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
@@ -734,7 +807,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
@@ -783,7 +856,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, _) = parse_optional_model(model.as_deref())?;
@@ -810,7 +883,7 @@ async fn main() -> Result<()> {
                     no_wait,
                     json,
                 } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, _) = parse_optional_model(model.as_deref())?;
@@ -830,24 +903,55 @@ async fn main() -> Result<()> {
                         .context("video extend failed")?;
                     print_job_result(&result, *json)?;
                 }
+                VideoCmd::ExtractFrame {
+                    video,
+                    position,
+                    timestamp_s,
+                    note,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let store = JobStore::open(&cfg.db_path())?;
+                    let (src_path, src_job_id) = resolve_cli_media_path(video, &cfg.library_dir())?;
+                    let pos = if let Some(t) = timestamp_s {
+                        imaginarium_core::craft_video::FramePosition::Timestamp(*t)
+                    } else {
+                        match position.trim() {
+                            "first" => imaginarium_core::craft_video::FramePosition::First,
+                            "last" => imaginarium_core::craft_video::FramePosition::Last,
+                            other => bail!(
+                                "invalid --position {other:?} (use last, first, or pass --at <seconds>)"
+                            ),
+                        }
+                    };
+                    let result = imaginarium_core::craft_video::extract_frame(
+                        &library,
+                        &store,
+                        &src_path,
+                        pos,
+                        note.as_deref(),
+                        src_job_id.as_deref(),
+                    )
+                    .context("extract frame failed")?;
+                    print_job_result(&result, *json)?;
+                }
                 VideoCmd::Status { job_id, json } => {
                     let store = JobStore::open(&cfg.db_path())?;
                     let library = Library::new(cfg.library_dir());
                     let jid = imaginarium_core::types::JobId(job_id.clone());
-                    // If we have credentials, hit upstream once; else local only.
-                    let result = match ImagineClient::from_config(&cfg) {
-                        Ok(client) => client
-                            .video_status_once(&jid, &library, &store)
-                            .await
-                            .context("status failed")?,
-                        Err(_) => store
+                    // If we have credentials for the job's provider, poll upstream once; else local only.
+                    let router = ProviderRouter::from_config(cfg.clone());
+                    let result = match router.video_status_once(&jid, &library, &store).await {
+                        Ok(r) => r,
+                        Err(imaginarium_core::Error::MissingCredential(_)) => store
                             .get(&jid)?
                             .ok_or_else(|| anyhow::anyhow!("job not found: {job_id}"))?,
+                        Err(e) => return Err(e).context("status failed"),
                     };
                     print_job_result(&result, *json)?;
                 }
                 VideoCmd::Wait { job_id, json } => {
-                    let client = ImagineClient::from_config(&cfg)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let result = client
@@ -859,6 +963,69 @@ async fn main() -> Result<()> {
                         .await
                         .context("wait failed")?;
                     print_job_result(&result, *json)?;
+                }
+            }
+        }
+        Commands::Audio(ref cmd) => {
+            let cfg = load_cfg(&cli)?;
+            match cmd {
+                AudioCmd::Analyze {
+                    source,
+                    min_shot_s,
+                    max_shot_s,
+                    include_beats,
+                    json,
+                } => {
+                    let (src_path, _) = resolve_cli_media_path(source, &cfg.library_dir())?;
+                    let opts = imaginarium_core::audio_analysis::AudioAnalysisOptions {
+                        min_shot_s: *min_shot_s,
+                        max_shot_s: *max_shot_s,
+                        include_beats: *include_beats,
+                    };
+                    let analysis =
+                        imaginarium_core::audio_analysis::analyze_audio_file(&src_path, &opts)
+                            .context("audio analysis failed")?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&analysis)?);
+                    } else {
+                        println!(
+                            "duration={:.2}s  bpm={:.1} (conf={:.2})  beats={}  downbeats={}  sections={}  shots={}",
+                            analysis.duration_s,
+                            analysis.bpm,
+                            analysis.bpm_confidence,
+                            analysis.beat_count,
+                            analysis.downbeats_s.len(),
+                            analysis.sections.len(),
+                            analysis.suggested_shots.len()
+                        );
+                        println!("\nSections:");
+                        for s in &analysis.sections {
+                            println!(
+                                "  [{:02}] {:<8} {:6.2}s..{:6.2}s ({:5.2}s)  energy={:.2} ({})",
+                                s.index,
+                                s.label,
+                                s.start_s,
+                                s.end_s,
+                                s.duration_s,
+                                s.avg_energy,
+                                s.energy_tier
+                            );
+                        }
+                        println!("\nSuggested beat-locked shots:");
+                        for sh in &analysis.suggested_shots {
+                            println!(
+                                "  #{:02} {:6.2}s..{:6.2}s ({:5.2}s -> gen {:2}s) [{:<6} / {:<6}] keyframes={:?}",
+                                sh.index,
+                                sh.start_s,
+                                sh.end_s,
+                                sh.duration_s,
+                                sh.recommended_gen_duration_s,
+                                sh.section_label,
+                                sh.energy_tier,
+                                sh.recommended_keyframe_timestamps_s
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -891,10 +1058,32 @@ async fn main() -> Result<()> {
                 }
             }
         }
-        Commands::Library(LibraryCmd::Path) => {
-            let cfg = load_cfg(&cli)?;
-            println!("{}", cfg.library_dir().display());
-        }
+        Commands::Library(ref cmd) => match cmd {
+            LibraryCmd::Path => {
+                let cfg = load_cfg(&cli)?;
+                println!("{}", cfg.library_dir().display());
+            }
+            LibraryCmd::Import { path, note, json } => {
+                let cfg = load_cfg(&cli)?;
+                let meta = std::fs::metadata(path)
+                    .with_context(|| format!("failed to stat {}", path.display()))?;
+                if meta.len() as usize > imaginarium_core::library::IMPORT_MAX_BYTES {
+                    bail!("file exceeds max 40MB import limit ({} bytes)", meta.len());
+                }
+                let bytes = std::fs::read(path)
+                    .with_context(|| format!("failed to read {}", path.display()))?;
+                let filename = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("import.bin");
+                let library = Library::new(cfg.library_dir());
+                let store = JobStore::open(&cfg.db_path())?;
+                let result = library
+                    .import_bytes(&store, &bytes, filename, note.as_deref(), None, None)
+                    .context("library import failed")?;
+                print_job_result(&result, *json)?;
+            }
+        },
         Commands::Token(ref cmd) => {
             let cfg = load_cfg(&cli)?;
             let store = imaginarium_core::TokenStore::open(

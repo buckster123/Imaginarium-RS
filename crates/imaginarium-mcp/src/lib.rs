@@ -152,7 +152,10 @@ mod tests {
         assert!(names.contains(&"imaginarium_image_generate"));
         assert!(names.contains(&"imaginarium_video_generate"));
         assert!(names.contains(&"imaginarium_job_wait"));
-        assert!(names.len() >= 10);
+        assert!(names.contains(&"imaginarium_import_media"));
+        assert!(names.contains(&"imaginarium_analyze_audio"));
+        assert!(names.contains(&"imaginarium_extract_frame"));
+        assert!(names.len() >= 14);
     }
 
     #[test]

@@ -91,7 +91,51 @@ pub struct TimelineClip {
     /// Captions owned by this segment; times are **segment-local** seconds.
     #[serde(default)]
     pub captions: Vec<TextOverlay>,
+    /// Optional incoming transition from the previous segment (`i > 0`).
+    /// Supports `"cut"`, `"dip_black"`, `"flash_white"` (zero-overlap), or ffmpeg
+    /// `xfade` transitions (`"fade"`, `"dissolve"`, `"wipeleft"`, `"smoothleft"`, …).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition: Option<TransitionSpec>,
 }
+
+/// Incoming transition applied at the boundary between segment `i - 1` and `i`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TransitionSpec {
+    pub kind: String,
+    #[serde(default = "default_transition_dur")]
+    pub dur_s: f64,
+}
+
+fn default_transition_dur() -> f64 {
+    0.35
+}
+
+/// Allowed ffmpeg `xfade` transition names (strict allowlist — never interpolate
+/// unvalidated user strings into `-filter_complex`).
+pub const XFADE_TRANSITIONS: &[&str] = &[
+    "fade",
+    "fadeblack",
+    "fadewhite",
+    "dissolve",
+    "wipeleft",
+    "wiperight",
+    "wipeup",
+    "wipedown",
+    "slideleft",
+    "slideright",
+    "smoothleft",
+    "smoothright",
+    "circleopen",
+    "circleclose",
+    "radial",
+    "pixelize",
+    "zoomin",
+    "hblur",
+    "diagtl",
+    "diagtr",
+    "diagbl",
+    "diagbr",
+];
 
 fn default_speed() -> f64 {
     1.0
@@ -221,8 +265,9 @@ pub struct VideoTimeline {
 const MAX_CAPTIONS_PER_SEGMENT: usize = 32;
 /// Each canvas edge is clamped to this (4K). Stops a Write token asking for 32k².
 const MAX_CANVAS_EDGE: u32 = 4096;
-/// A timeline with hundreds of clips is an ffmpeg spawn/CPU bomb.
-const MAX_SEGMENTS: usize = 48;
+/// A timeline with hundreds of clips is an ffmpeg spawn/CPU bomb; 96 covers a
+/// full 3–5 minute beat-locked music video (40–80 shots) in one pass.
+const MAX_SEGMENTS: usize = 96;
 /// Still / title-card duration cap (seconds).
 const MAX_STILL_CARD_DUR_S: f64 = 30.0;
 /// Whole-piece master-clock cap (seconds).
@@ -318,6 +363,169 @@ pub fn generate_thumb(src: &Path, dest: &Path) -> Result<()> {
     } else {
         Err(Error::other("thumbnail pass produced no file"))
     }
+}
+
+// ---------------------------------------------------------------------------
+// Frame extraction (zero-drift shot chaining)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum FramePosition {
+    First,
+    Last,
+    Timestamp(f64),
+}
+
+impl FramePosition {
+    pub fn label(self) -> String {
+        match self {
+            Self::First => "first".into(),
+            Self::Last => "last".into(),
+            Self::Timestamp(t) => format!("{t:.3}s"),
+        }
+    }
+}
+
+/// Extract a single lossless PNG frame from a video file and import it into the
+/// library as a reusable `library:{job_id}` image job (for zero-drift shot chaining).
+pub fn extract_frame(
+    library: &Library,
+    jobs: &JobStore,
+    src: &Path,
+    position: FramePosition,
+    note: Option<&str>,
+    source_job_id: Option<&str>,
+) -> Result<JobResult> {
+    if !src.is_file() {
+        return Err(Error::other(format!(
+            "source video not found: {}",
+            src.display()
+        )));
+    }
+    if !ffmpeg_available() || !ffprobe_available() {
+        return Err(Error::other(
+            "ffmpeg/ffprobe not found on PATH — install ffmpeg for frame extraction",
+        ));
+    }
+    let probe = probe_media(src)?;
+    if !probe.has_video || probe.width < 2 || probe.height < 2 {
+        return Err(Error::other(format!(
+            "source has no usable video stream: {}",
+            src.display()
+        )));
+    }
+    if let FramePosition::Timestamp(t) = position {
+        if !t.is_finite() || t < 0.0 || (probe.duration_s > 0.0 && t > probe.duration_s + 0.05) {
+            return Err(Error::invalid_mode(format!(
+                "timestamp_s={t} out of range for video duration {:.3}s",
+                probe.duration_s
+            )));
+        }
+    }
+
+    let work = std::env::temp_dir().join(format!(
+        "imaginarium-frame-{}",
+        ulid::Ulid::new().to_string()
+    ));
+    std::fs::create_dir_all(&work)?;
+    let out_png = work.join("frame.png");
+
+    let run_extract = || -> Result<()> {
+        let produced = |p: &Path| std::fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false);
+        match position {
+            FramePosition::First => {
+                let mut args = base_args();
+                args.extend([
+                    "-i".into(),
+                    src.display().to_string(),
+                    "-frames:v".into(),
+                    "1".into(),
+                    out_png.display().to_string(),
+                ]);
+                run_ffmpeg(&args)?;
+            }
+            FramePosition::Last => {
+                let mut args = base_args();
+                if probe.duration_s > 1.5 {
+                    args.extend(["-sseof".into(), "-1.5".into()]);
+                }
+                args.extend([
+                    "-i".into(),
+                    src.display().to_string(),
+                    "-update".into(),
+                    "1".into(),
+                    out_png.display().to_string(),
+                ]);
+                run_ffmpeg(&args)?;
+            }
+            FramePosition::Timestamp(t) => {
+                let clamped = if probe.duration_s > 0.05 {
+                    t.min((probe.duration_s - 0.04).max(0.0))
+                } else {
+                    t.max(0.0)
+                };
+                let mut args = base_args();
+                if clamped > 0.0 {
+                    args.extend(["-ss".into(), format!("{clamped:.3}")]);
+                }
+                args.extend([
+                    "-i".into(),
+                    src.display().to_string(),
+                    "-frames:v".into(),
+                    "1".into(),
+                    out_png.display().to_string(),
+                ]);
+                let ok = run_ffmpeg(&args).is_ok() && produced(&out_png);
+                if !ok {
+                    // Fallback: decode tail and take the last frame if seeking right at EOF missed.
+                    let _ = std::fs::remove_file(&out_png);
+                    let mut fb = base_args();
+                    if probe.duration_s > 1.5 {
+                        fb.extend(["-sseof".into(), "-1.5".into()]);
+                    }
+                    fb.extend([
+                        "-i".into(),
+                        src.display().to_string(),
+                        "-update".into(),
+                        "1".into(),
+                        out_png.display().to_string(),
+                    ]);
+                    run_ffmpeg(&fb)?;
+                }
+            }
+        }
+        if !produced(&out_png) {
+            return Err(Error::other("frame extraction produced no output image"));
+        }
+        Ok(())
+    };
+
+    if let Err(e) = run_extract() {
+        let _ = std::fs::remove_dir_all(&work);
+        return Err(e);
+    }
+
+    let bytes = std::fs::read(&out_png)?;
+    let default_note = format!("extracted {} frame", position.label());
+    let note_str = note.unwrap_or(&default_note);
+    let provenance = serde_json::json!({
+        "source": "extract_frame",
+        "position": position.label(),
+        "source_job_id": source_job_id,
+        "source_duration_s": probe.duration_s,
+        "width": probe.width,
+        "height": probe.height,
+    });
+    let imported = library.import_bytes(
+        jobs,
+        &bytes,
+        "frame.png",
+        Some(note_str),
+        source_job_id,
+        Some(&provenance),
+    );
+    let _ = std::fs::remove_dir_all(&work);
+    imported
 }
 
 // ---------------------------------------------------------------------------
@@ -592,6 +800,10 @@ struct SegmentPlan {
     captions: Vec<TextOverlay>,
     fade_in_s: f64,
     fade_out_s: f64,
+    fade_in_color: &'static str,
+    fade_out_color: &'static str,
+    /// Cross-segment ffmpeg `xfade` transition `(kind, dur_s)` from `i - 1` → `i`.
+    xfade_in: Option<(String, f64)>,
     letterbox: Option<LetterboxSpec>,
 }
 
@@ -670,7 +882,7 @@ fn plan_segments(
     }
     let letterbox_on = style.letterbox_frac > 0.0 || style.letterbox_reveal_s > 0.0;
 
-    let mut plans = Vec::with_capacity(sources.len());
+    let mut plans: Vec<SegmentPlan> = Vec::with_capacity(sources.len());
     let mut cursor = 0.0f64;
     let last = sources.len() - 1;
     for (i, ((path, clip), probe)) in sources.iter().zip(probes).enumerate() {
@@ -758,6 +970,62 @@ fn plan_segments(
             String::new()
         };
 
+        // Validate & plan optional incoming transition from segment i - 1 -> i.
+        let mut fade_in_s = if i == 0 { tl.video_fade_in_s } else { 0.0 };
+        let mut fade_in_color: &'static str = "black";
+        let mut xfade_in: Option<(String, f64)> = None;
+        if let Some(tr) = &clip.transition {
+            let kind = tr.kind.trim().to_ascii_lowercase();
+            if kind != "cut" {
+                if i == 0 {
+                    return Err(Error::other(
+                        "segment 0 cannot have an incoming transition (use video_fade_in_s)",
+                    ));
+                }
+                if !tr.dur_s.is_finite() || !(0.05..=2.0).contains(&tr.dur_s) {
+                    return Err(Error::other(format!(
+                        "segment {i}: transition dur_s must be 0.05–2.0s (got {})",
+                        tr.dur_s
+                    )));
+                }
+                let prev_dur = plans[i - 1].dur;
+                match kind.as_str() {
+                    "dip_black" | "flash_white" => {
+                        let color = if kind == "flash_white" {
+                            "white"
+                        } else {
+                            "black"
+                        };
+                        let half = quantize(
+                            (tr.dur_s * 0.5).min(prev_dur * 0.4).min(dur * 0.4),
+                            canvas.fps,
+                        );
+                        plans[i - 1].fade_out_s = plans[i - 1].fade_out_s.max(half);
+                        plans[i - 1].fade_out_color = color;
+                        fade_in_s = fade_in_s.max(half);
+                        fade_in_color = color;
+                    }
+                    other if XFADE_TRANSITIONS.contains(&other) => {
+                        let td = quantize(tr.dur_s, canvas.fps);
+                        let max_allowed = prev_dur.min(dur) * 0.45;
+                        if td > max_allowed + 1e-6 {
+                            return Err(Error::other(format!(
+                                "segment {i}: xfade dur_s {td:.3}s exceeds 45% of adjacent clip length (max {max_allowed:.3}s)"
+                            )));
+                        }
+                        cursor = (cursor - td).max(0.0);
+                        xfade_in = Some((other.to_string(), td));
+                    }
+                    other => {
+                        return Err(Error::other(format!(
+                            "segment {i}: unsupported transition kind {:?} (use cut, dip_black, flash_white, or an ffmpeg xfade name such as fade/dissolve/wipeleft/smoothleft)",
+                            other
+                        )));
+                    }
+                }
+            }
+        }
+
         let mut captions: Vec<TextOverlay> = Vec::new();
         for cap in clip.captions.iter().filter(|c| c.end_s - c.start_s > 0.001) {
             captions.push(resolve_caption(cap, &style)?);
@@ -788,8 +1056,11 @@ fn plan_segments(
             zoom_to: clip.zoom_to,
             card_color,
             captions,
-            fade_in_s: if i == 0 { tl.video_fade_in_s } else { 0.0 },
+            fade_in_s,
             fade_out_s: if i == last { tl.video_fade_out_s } else { 0.0 },
+            fade_in_color,
+            fade_out_color: "black",
+            xfade_in,
             letterbox: letterbox_on.then_some(LetterboxSpec {
                 frac: style.letterbox_frac,
                 reveal_s: style.letterbox_reveal_s,
@@ -842,12 +1113,31 @@ fn segment_vf(plan: &SegmentPlan, canvas: Canvas) -> String {
         ));
     }
     if plan.fade_in_s > 0.0 {
-        vf.push(format!("fade=t=in:st=0:d={:.3}", plan.fade_in_s));
+        if plan.fade_in_color == "black" {
+            vf.push(format!("fade=t=in:st=0:d={:.3}", plan.fade_in_s));
+        } else {
+            vf.push(format!(
+                "fade=t=in:st=0:d={:.3}:c={}",
+                plan.fade_in_s, plan.fade_in_color
+            ));
+        }
     }
     if plan.fade_out_s > 0.0 {
         let st = (plan.dur - plan.fade_out_s).max(0.0);
-        vf.push(format!("fade=t=out:st={st:.3}:d={:.3}", plan.fade_out_s));
+        if plan.fade_out_color == "black" {
+            vf.push(format!("fade=t=out:st={st:.3}:d={:.3}", plan.fade_out_s));
+        } else {
+            vf.push(format!(
+                "fade=t=out:st={st:.3}:d={:.3}:c={}",
+                plan.fade_out_s, plan.fade_out_color
+            ));
+        }
     }
+    // Always clamp back to yuv420p + SAR 1:1 at the tail of the filtergraph:
+    // filters like `fade=c=white` promote frames to yuv444p/RGB, which would
+    // otherwise encode as High 4:4:4 Predictive and force VLC/hardware decoders
+    // to re-init the video surface across `-c copy` concat joins.
+    vf.push("setsar=1,format=yuv420p".to_string());
     vf.join(",")
 }
 
@@ -890,8 +1180,12 @@ fn segment_args(plan: &SegmentPlan, canvas: Canvas, out: &Path) -> Vec<String> {
     }
     args.extend([
         "-an".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
         "-c:v".into(),
         "libx264".into(),
+        "-profile:v".into(),
+        "high".into(),
         "-preset".into(),
         "veryfast".into(),
         "-crf".into(),
@@ -919,6 +1213,135 @@ fn concat_args(list_path: &Path, out: &Path) -> Vec<String> {
         out.display().to_string(),
     ]);
     args
+}
+
+/// Build an ffmpeg `xfade` filtergraph chaining `inputs.len() >= 2` normalized
+/// silent video clips, where `joins[k]` gives `(transition_name, dur_s)` between
+/// clip `k` and clip `k + 1`, and `durs[k]` is clip `k`'s real probed duration.
+/// Normalizes timebase + PTS per input (`settb=AVTB,fps=…,setpts=PTS-STARTPTS`)
+/// so `xfade` never drops or freezes frames at boundaries.
+fn xfade_filter_graph(durs: &[f64], joins: &[(String, f64)], fps: u32) -> String {
+    debug_assert_eq!(durs.len(), joins.len() + 1);
+    let mut parts = Vec::with_capacity(durs.len() + joins.len());
+    for idx in 0..durs.len() {
+        parts.push(format!(
+            "[{idx}:v]settb=AVTB,fps={fps},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[in{idx}]"
+        ));
+    }
+    let mut running_dur = durs[0];
+    let mut prev_label = "[in0]".to_string();
+    for (idx, (kind, td)) in joins.iter().enumerate() {
+        let offset = (running_dur - td).max(0.0);
+        let next_in = format!("[in{}]", idx + 1);
+        let out_label = if idx + 1 == joins.len() {
+            "[vout]".to_string()
+        } else {
+            format!("[vx{idx}]")
+        };
+        parts.push(format!(
+            "{prev_label}{next_in}xfade=transition={kind}:duration={td:.3}:offset={offset:.3}{out_label}"
+        ));
+        running_dur = offset + durs[idx + 1];
+        prev_label = out_label;
+    }
+    parts.join(";")
+}
+
+fn xfade_args(inputs: &[PathBuf], filter: &str, canvas: Canvas, out: &Path) -> Vec<String> {
+    let mut args = base_args();
+    for p in inputs {
+        args.extend(["-i".into(), p.display().to_string()]);
+    }
+    args.extend([
+        "-filter_complex".into(),
+        filter.into(),
+        "-map".into(),
+        "[vout]".into(),
+        "-an".into(),
+        "-r".into(),
+        canvas.fps.to_string(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-profile:v".into(),
+        "high".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        "23".into(),
+        "-video_track_timescale".into(),
+        "90000".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        out.display().to_string(),
+    ]);
+    args
+}
+
+/// Assemble a contiguous run of xfade-linked segments in bounded batches of up to
+/// 12 inputs per ffmpeg process so memory stays low even on long music videos.
+fn render_xfade_run(
+    run_paths: &[PathBuf],
+    run_durs: &[f64],
+    run_joins: &[(String, f64)],
+    canvas: Canvas,
+    work: &Path,
+    run_idx: usize,
+) -> Result<PathBuf> {
+    const MAX_BATCH: usize = 12;
+    if run_paths.len() == 1 {
+        return Ok(run_paths[0].clone());
+    }
+    // Probe real encoded durations so xfade offsets never drift by even 1 frame.
+    let actual_durs: Vec<f64> = run_paths
+        .iter()
+        .zip(run_durs.iter())
+        .map(|(p, &fallback)| {
+            probe_media(p)
+                .ok()
+                .map(|m| m.duration_s)
+                .filter(|&d| d > 0.05)
+                .unwrap_or(fallback)
+        })
+        .collect();
+
+    let mut acc_path = run_paths[0].clone();
+    let mut acc_dur = actual_durs[0];
+    let mut pos = 1usize;
+    let mut batch_idx = 0usize;
+
+    while pos < run_paths.len() {
+        let take = (MAX_BATCH - 1).min(run_paths.len() - pos);
+        let mut batch_paths = Vec::with_capacity(take + 1);
+        let mut batch_durs = Vec::with_capacity(take + 1);
+        let mut batch_joins = Vec::with_capacity(take);
+        batch_paths.push(acc_path.clone());
+        batch_durs.push(acc_dur);
+        for k in 0..take {
+            let seg_i = pos + k;
+            batch_paths.push(run_paths[seg_i].clone());
+            batch_durs.push(actual_durs[seg_i]);
+            batch_joins.push(run_joins[seg_i - 1].clone());
+        }
+        let filter = xfade_filter_graph(&batch_durs, &batch_joins, canvas.fps);
+        let out = work.join(format!("xfade-r{run_idx}-b{batch_idx}.mp4"));
+        run_ffmpeg(&xfade_args(&batch_paths, &filter, canvas, &out))?;
+
+        let mut planned_dur = batch_durs[0];
+        for (k, (_, td)) in batch_joins.iter().enumerate() {
+            planned_dur = (planned_dur - td).max(0.0) + batch_durs[k + 1];
+        }
+        acc_dur = probe_media(&out)
+            .ok()
+            .map(|m| m.duration_s)
+            .filter(|&d| d > 0.05)
+            .unwrap_or(planned_dur);
+        acc_path = out;
+        pos += take;
+        batch_idx += 1;
+    }
+    Ok(acc_path)
 }
 
 /// One mixable audio source, placed on the master clock.
@@ -1130,7 +1553,7 @@ fn src_identity(path: &Path) -> String {
 /// Deterministic content key over everything that shapes the segment's bytes.
 fn segment_cache_key(plan: &SegmentPlan, canvas: Canvas) -> String {
     let mut s = format!(
-        "u2b1|{}x{}@{}|{:?}|{}|{:.3}|{:.3}|{:.3}|{:.3}|{:.4}|{:.4}|{}|{:.3}|{:.3}",
+        "u2b2|{}x{}@{}|{:?}|{}|{:.3}|{:.3}|{:.3}|{:.3}|{:.4}|{:.4}|{}|{:.3}|{:.3}",
         canvas.w,
         canvas.h,
         canvas.fps,
@@ -1146,6 +1569,12 @@ fn segment_cache_key(plan: &SegmentPlan, canvas: Canvas) -> String {
         plan.fade_in_s,
         plan.fade_out_s,
     );
+    if plan.fade_in_color != "black" || plan.fade_out_color != "black" {
+        s.push_str(&format!(
+            "|fc:{}:{}",
+            plan.fade_in_color, plan.fade_out_color
+        ));
+    }
     if let Some(lb) = &plan.letterbox {
         s.push_str(&format!(
             "|lb{:.4},{:.3},{:.3}",
@@ -1421,7 +1850,6 @@ fn render_plans(
     let _cache_guard = SEGMENT_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     prune_segment_cache(cache, SEGMENT_CACHE_MAX_BYTES, &keep);
 
-    let mut list_body = String::new();
     for (plan, cached) in plans.iter().zip(cached_paths.iter()) {
         if !cached.is_file() {
             // Render beside the final name, then rename — atomic within the
@@ -1434,12 +1862,56 @@ fn render_plans(
             touch_mtime(cached);
             info!(key = %cached.file_stem().unwrap_or_default().to_string_lossy(), "craft segment cache hit");
         }
-        list_body.push_str(&format!("file '{}'\n", cached.display()));
     }
-    let list_path = work.join("concat.txt");
-    std::fs::write(&list_path, list_body)?;
+
+    let has_xfade = plans.iter().any(|p| p.xfade_in.is_some());
     let master = work.join("master.mp4");
-    run_ffmpeg(&concat_args(&list_path, &master))?;
+    if !has_xfade {
+        let mut list_body = String::new();
+        for cached in &cached_paths {
+            list_body.push_str(&format!("file '{}'\n", cached.display()));
+        }
+        let list_path = work.join("concat.txt");
+        std::fs::write(&list_path, list_body)?;
+        run_ffmpeg(&concat_args(&list_path, &master))?;
+    } else {
+        // Partition into contiguous xfade-linked runs; only runs with >=2 segments
+        // re-encode via xfade, and all runs join via zero-copy concat.
+        let mut run_outputs: Vec<PathBuf> = Vec::new();
+        let mut i = 0usize;
+        let mut run_idx = 0usize;
+        while i < plans.len() {
+            let mut run_paths = vec![cached_paths[i].clone()];
+            let mut run_durs = vec![plans[i].dur];
+            let mut run_joins: Vec<(String, f64)> = Vec::new();
+            let mut j = i + 1;
+            while j < plans.len() {
+                if let Some(xf) = &plans[j].xfade_in {
+                    run_paths.push(cached_paths[j].clone());
+                    run_durs.push(plans[j].dur);
+                    run_joins.push(xf.clone());
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let out = render_xfade_run(&run_paths, &run_durs, &run_joins, canvas, work, run_idx)?;
+            run_outputs.push(out);
+            run_idx += 1;
+            i = j;
+        }
+        if run_outputs.len() == 1 {
+            std::fs::copy(&run_outputs[0], &master)?;
+        } else {
+            let mut list_body = String::new();
+            for p in &run_outputs {
+                list_body.push_str(&format!("file '{}'\n", p.display()));
+            }
+            let list_path = work.join("concat-xfade.txt");
+            std::fs::write(&list_path, list_body)?;
+            run_ffmpeg(&concat_args(&list_path, &master))?;
+        }
+    }
 
     // Audio master pass — one mix on the master clock.
     let mut audio_inputs: Vec<(PathBuf, f64, f64)> = Vec::new();
@@ -1606,6 +2078,7 @@ mod tests {
             zoom_to: 1.0,
             card_color: String::new(),
             captions: vec![],
+            transition: None,
         }
     }
 
@@ -1981,6 +2454,9 @@ mod tests {
             captions: vec![],
             fade_in_s: 0.5,
             fade_out_s: 0.0,
+            fade_in_color: "black",
+            fade_out_color: "black",
+            xfade_in: None,
             letterbox: None,
         }
     }
@@ -1990,6 +2466,12 @@ mod tests {
         let args = segment_args(&test_plan(SegmentKind::Clip), CANVAS, Path::new("/w/s.mp4"));
         assert_eq!(args[0], "-nostdin");
         assert!(args.contains(&"-an".to_string()));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-pix_fmt" && w[1] == "yuv420p"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-profile:v" && w[1] == "high"));
         assert!(args.windows(2).any(|w| w[0] == "-t" && w[1] == "3.500"));
         // speed ≠ 1: -t is OUTPUT duration (plan.dur), not the source window
         let mut sped = test_plan(SegmentKind::Clip);
@@ -2510,5 +2992,157 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
         ));
         let count2 = std::fs::read_dir(&cache).unwrap().flatten().count();
         assert_eq!(count2, 4, "second render re-used every cached segment");
+    }
+
+    #[test]
+    fn transitions_plan_dip_flash_and_xfade_accurately() {
+        // flash_white keeps exact duration (zero overlap) and paints white fades
+        let a = clip("01A", 0.0, 4.0);
+        let mut b = clip("01B", 0.0, 4.0);
+        b.transition = Some(TransitionSpec {
+            kind: "flash_white".into(),
+            dur_s: 0.5,
+        });
+        let tl = bare_timeline(vec![a, b]);
+        let (plans, total) = plan_one(&tl, probe(4.0, 640, 360, 24.0, false)).unwrap();
+        assert!((total - 8.0).abs() < 1e-6);
+        assert_eq!(plans[0].fade_out_color, "white");
+        assert_eq!(plans[1].fade_in_color, "white");
+        assert!(plans[1].xfade_in.is_none());
+
+        // xfade dissolve overlaps by dur_s and adjusts master clock
+        let a2 = clip("01A", 0.0, 4.0);
+        let mut b2 = clip("01B", 0.0, 4.0);
+        b2.transition = Some(TransitionSpec {
+            kind: "dissolve".into(),
+            dur_s: 0.5,
+        });
+        let tl2 = bare_timeline(vec![a2, b2]);
+        let (plans2, total2) = plan_one(&tl2, probe(4.0, 640, 360, 24.0, false)).unwrap();
+        assert!((total2 - 7.5).abs() < 1e-6);
+        assert!((plans2[1].start_master - 3.5).abs() < 1e-6);
+        assert_eq!(
+            plans2[1].xfade_in.as_ref().map(|(k, _)| k.as_str()),
+            Some("dissolve")
+        );
+
+        // segment 0 cannot have a non-cut incoming transition
+        let mut bad0 = clip("01A", 0.0, 4.0);
+        bad0.transition = Some(TransitionSpec {
+            kind: "fade".into(),
+            dur_s: 0.5,
+        });
+        assert!(plan_one(
+            &bare_timeline(vec![bad0]),
+            probe(4.0, 640, 360, 24.0, false)
+        )
+        .is_err());
+
+        // unknown xfade kind is rejected (no filtergraph injection)
+        let a3 = clip("01A", 0.0, 4.0);
+        let mut bad3 = clip("01B", 0.0, 4.0);
+        bad3.transition = Some(TransitionSpec {
+            kind: "fade:offset=0;evil".into(),
+            dur_s: 0.5,
+        });
+        assert!(plan_one(
+            &bare_timeline(vec![a3, bad3]),
+            probe(4.0, 640, 360, 24.0, false)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn e2e_extract_frame_and_xfade_render() {
+        if !ffmpeg_available() || !ffprobe_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let library = Library::new(&root);
+        let jobs = JobStore::open(&dir.path().join("jobs.sqlite")).unwrap();
+
+        let v1 = dir.path().join("v1.mp4");
+        let v2 = dir.path().join("v2.mp4");
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x180:rate=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            v1.to_str().unwrap(),
+        ]);
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:duration=2:size=320x180:rate=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            v2.to_str().unwrap(),
+        ]);
+
+        // Extract exact last frame and verify it imports as a PNG library image
+        let extracted = extract_frame(
+            &library,
+            &jobs,
+            &v1,
+            FramePosition::Last,
+            Some("last frame test"),
+            None,
+        )
+        .unwrap();
+        assert!(extracted.ok);
+        assert!(matches!(
+            extracted.assets[0].kind,
+            crate::types::AssetKind::Image
+        ));
+        let frame_path = PathBuf::from(extracted.assets[0].local_path.as_ref().unwrap());
+        let png_bytes = std::fs::read(&frame_path).unwrap();
+        assert_eq!(&png_bytes[..8], b"\x89PNG\r\n\x1a\n");
+
+        // Render two clips joined with a 0.5s dissolve xfade -> ~3.5s total
+        let j1 = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&v1).unwrap(),
+                "v1.mp4",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let j2 = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&v2).unwrap(),
+                "v2.mp4",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let c1 = clip(&j1.job_id.to_string(), 0.0, 2.0);
+        let mut c2 = clip(&j2.job_id.to_string(), 0.0, 2.0);
+        c2.transition = Some(TransitionSpec {
+            kind: "dissolve".into(),
+            dur_s: 0.5,
+        });
+        let tl = bare_timeline(vec![c1, c2]);
+        let out = render_timeline(&library, &jobs, &root, &tl, None).unwrap();
+        assert!(out.ok);
+        let out_path = PathBuf::from(out.assets[0].local_path.as_ref().unwrap());
+        let p = probe_media(&out_path).unwrap();
+        assert!(
+            (p.duration_s - 3.5).abs() < 0.3,
+            "expected ~3.5s after 0.5s dissolve, got {:.3}s",
+            p.duration_s
+        );
     }
 }
