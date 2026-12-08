@@ -24,7 +24,7 @@ pub enum Error {
     #[error("missing credential: {0}")]
     MissingCredential(String),
 
-    #[error("upstream xAI HTTP {status}: {body}")]
+    #[error("upstream HTTP {status}: {body}")]
     Upstream { status: u16, body: String },
 
     #[error("upstream request failed: {0}")]

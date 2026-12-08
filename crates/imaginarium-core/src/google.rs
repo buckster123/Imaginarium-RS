@@ -229,7 +229,8 @@ impl GoogleClient {
             rf["background"] = json!(bg.as_str());
         }
         if output_format == ImageOutputFormat::Svg {
-            rf["mime_type"] = json!("image/svg+xml");
+            // Google Interactions API requires response_format.mime_type to remain image/png|image/jpeg;
+            // setting generation_config.image_config.task = "svg_layering" triggers editable SVG output.
             if !payload
                 .get("generation_config")
                 .is_some_and(Value::is_object)
@@ -415,12 +416,13 @@ impl GoogleClient {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or(
-                "Decompose this flat image into separate full-canvas visual layers: clean inpainted background (layer 0), foreground subjects, objects, and text elements.",
+                "Decompose this flat image into separate full-canvas pixel-registered layers without cropping or re-centering: layer 0 is the clean background with foreground objects removed and inpainted, and each subsequent layer is an isolated foreground subject, object, or text element on a transparent background.",
             );
         let img_part = self.media_ref_to_part(&req.image, "image")?;
+        // Layer decomposition on Nano Banana 3 is prompt-driven; omit `background: "transparent"`
+        // so Layer 0 remains an opaque inpainted background while Layers 1..N are transparent RGBA PNGs.
         let mut rf = json!({
             "type": "image",
-            "task": "layer_decomposition",
             "mime_type": "image/png",
         });
         if let Some(sz) = Self::map_google_image_size(req.resolution.as_deref()) {
@@ -435,7 +437,6 @@ impl GoogleClient {
             ],
             "generation_config": {
                 "thinking_level": tl.as_str(),
-                "image_config": { "task": "layer_decomposition" }
             },
             "response_format": rf,
         }))
@@ -988,7 +989,8 @@ impl GoogleClient {
 pub(crate) fn extract_interaction_media(body: &Value, expected_type: &str) -> Vec<ExtractedMedia> {
     let mut out = Vec::new();
     let push_part = |out: &mut Vec<ExtractedMedia>, part: &Value| {
-        if part.get("type").and_then(Value::as_str) == Some(expected_type) {
+        let ptype = part.get("type").and_then(Value::as_str);
+        if ptype == Some(expected_type) {
             out.push(ExtractedMedia {
                 data_b64: part.get("data").and_then(Value::as_str).map(str::to_string),
                 uri: part.get("uri").and_then(Value::as_str).map(str::to_string),
@@ -997,6 +999,21 @@ pub(crate) fn extract_interaction_media(body: &Value, expected_type: &str) -> Ve
                     .and_then(Value::as_str)
                     .map(str::to_string),
             });
+        } else if expected_type == "image" && ptype == Some("text") {
+            // Nano Banana 3 `svg_layering` can emit raw `<svg ...>...</svg>` in a text part
+            // alongside the raster preview PNG. Capture it cleanly as an `image/svg+xml` asset.
+            if let Some(txt) = part.get("text").and_then(Value::as_str) {
+                if let (Some(start), Some(end)) = (txt.find("<svg"), txt.rfind("</svg>")) {
+                    let svg_slice = &txt[start..end + "</svg>".len()];
+                    out.push(ExtractedMedia {
+                        data_b64: Some(
+                            base64::engine::general_purpose::STANDARD.encode(svg_slice.as_bytes()),
+                        ),
+                        uri: None,
+                        mime_type: Some("image/svg+xml".into()),
+                    });
+                }
+            }
         }
     };
 
@@ -1666,7 +1683,7 @@ mod tests {
             output_format: ImageOutputFormat::Svg,
         };
         let sp = g.build_image_generate_payload(&svg_req, None);
-        assert_eq!(sp["response_format"]["mime_type"], "image/svg+xml");
+        assert_eq!(sp["response_format"]["mime_type"], "image/png");
         assert_eq!(
             sp["generation_config"]["image_config"]["task"],
             "svg_layering"
@@ -1729,8 +1746,9 @@ mod tests {
                 thinking_level: None,
             })
             .unwrap();
-        assert_eq!(decomp["response_format"]["task"], "layer_decomposition");
+        assert_eq!(decomp["response_format"]["mime_type"], "image/png");
         assert!(decomp["response_format"].get("background").is_none());
+        assert!(decomp["response_format"].get("task").is_none());
         assert_eq!(decomp["generation_config"]["thinking_level"], "high");
 
         let up = g
