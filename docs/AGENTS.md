@@ -103,6 +103,21 @@ args = ["mcp", "--proxy", "http://fat:8791"]
 - **Token hygiene:** always reference previous generations via `library:{job_id}` (or `library:{job_id}#n`) rather than inlining base64. Numeric/bool tool args must be real JSON numbers/bools, not strings.
 - **Spend &amp; rate limits:** optional `[limits]` spend caps return `error_type=spend_limit`. Paid generate/edit/extend is token-bucketed (`paid_rpm`, default 30/min): HTTP 429 + `error_type=rate_limit` + `Retry-After`. Polls, audio analysis, frame extraction, import, and craft are free.
 
+## Agent Skills (Plug-and-Play Runbooks)
+
+Rather than teaching your agent Imaginarium's workflows from scratch, two progressive-disclosure skills ship in the repository under `.agents/skills/`:
+
+- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ [`references/models-and-params.md`](../.agents/skills/imaginarium/references/models-and-params.md)) — general image/video generation, multi-provider selection (xAI + Google Gemini), `library:{job_id}` chaining, Video 1.5 keyframes/voices, and local `craft_video` assembly.
+- **[`imaginarium-music-video`](../.agents/skills/imaginarium-music-video/SKILL.md)** (+ [`references/timeline-cookbook.md`](../.agents/skills/imaginarium-music-video/references/timeline-cookbook.md)) — end-to-end autonomous music-video production: optional track creation via Sonus-RS MCP (or BYO audio), beat/section analysis, visual bible & shot plates, hybrid `1.5` + `1.5-lite` budgeting, contact-sheet visual QC, beat-locked mastering, and `ffprobe` stream checks.
+
+Install globally for Antigravity / Claude Code / Codex / Hermes across all workspaces:
+
+```bash
+mkdir -p ~/.agents/skills
+ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium ~/.agents/skills/imaginarium
+ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium-music-video ~/.agents/skills/imaginarium-music-video
+```
+
 ## Wire format
 
 Newline-delimited JSON-RPC 2.0 over stdio, protocol `2024-11-05` (compatible with Antigravity CLI `server/discover` → `initialize` fallback, Hermes, Claude Code, and ApexOS `agentd`). Logs on **stderr** only.

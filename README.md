@@ -145,6 +145,22 @@ crates/
 ui-web/                # Vue 3 studio (source + committed dist/)
 openapi/               # imaginarium-v1.yaml — the HTTP contract
 docs/                  # architecture, agents, multi-node, licensing, ApexOS embed
+.agents/skills/        # portable agent skills (`imaginarium`, `imaginarium-music-video`)
+```
+
+## Agent Skills
+
+Two ready-to-use skills ship in [`.agents/skills/`](.agents/skills/) (standard `SKILL.md` format — auto-discovered by Antigravity CLI, Claude Code, Codex, Hermes, and ApexOS):
+
+- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — general media studio runbook (multi-provider model selection, `library:{job_id}` chaining, Video 1.5 keyframes/`last_frame`/voices, local `craft_video` assembly, and hard-won guardrails).
+- **[`imaginarium-music-video`](.agents/skills/imaginarium-music-video/SKILL.md)** — full end-to-end autonomous music-video pipeline: optional track creation with [Sonus-RS](https://github.com/buckster123/Sonus-RS) (or BYO audio), beat/section analysis, visual bible & consistency locking, hybrid `1.5` + `1.5-lite` budgeting, contact-sheet QC, beat-locked `craft_video` mastering, and `ffprobe` stream verification.
+
+To make both skills available across **all** your workspaces globally:
+
+```bash
+mkdir -p ~/.agents/skills
+ln -s "$(pwd)/.agents/skills/imaginarium" ~/.agents/skills/imaginarium
+ln -s "$(pwd)/.agents/skills/imaginarium-music-video" ~/.agents/skills/imaginarium-music-video
 ```
 
 <details>
