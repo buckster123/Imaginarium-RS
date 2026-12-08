@@ -1133,6 +1133,11 @@ fn segment_vf(plan: &SegmentPlan, canvas: Canvas) -> String {
             ));
         }
     }
+    // Always clamp back to yuv420p + SAR 1:1 at the tail of the filtergraph:
+    // filters like `fade=c=white` promote frames to yuv444p/RGB, which would
+    // otherwise encode as High 4:4:4 Predictive and force VLC/hardware decoders
+    // to re-init the video surface across `-c copy` concat joins.
+    vf.push("setsar=1,format=yuv420p".to_string());
     vf.join(",")
 }
 
@@ -1175,8 +1180,12 @@ fn segment_args(plan: &SegmentPlan, canvas: Canvas, out: &Path) -> Vec<String> {
     }
     args.extend([
         "-an".into(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
         "-c:v".into(),
         "libx264".into(),
+        "-profile:v".into(),
+        "high".into(),
         "-preset".into(),
         "veryfast".into(),
         "-crf".into(),
@@ -1216,7 +1225,7 @@ fn xfade_filter_graph(durs: &[f64], joins: &[(String, f64)], fps: u32) -> String
     let mut parts = Vec::with_capacity(durs.len() + joins.len());
     for idx in 0..durs.len() {
         parts.push(format!(
-            "[{idx}:v]settb=AVTB,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[in{idx}]"
+            "[{idx}:v]settb=AVTB,fps={fps},setsar=1,format=yuv420p,setpts=PTS-STARTPTS[in{idx}]"
         ));
     }
     let mut running_dur = durs[0];
@@ -1255,6 +1264,8 @@ fn xfade_args(inputs: &[PathBuf], filter: &str, canvas: Canvas, out: &Path) -> V
         "yuv420p".into(),
         "-c:v".into(),
         "libx264".into(),
+        "-profile:v".into(),
+        "high".into(),
         "-preset".into(),
         "veryfast".into(),
         "-crf".into(),
@@ -1542,7 +1553,7 @@ fn src_identity(path: &Path) -> String {
 /// Deterministic content key over everything that shapes the segment's bytes.
 fn segment_cache_key(plan: &SegmentPlan, canvas: Canvas) -> String {
     let mut s = format!(
-        "u2b1|{}x{}@{}|{:?}|{}|{:.3}|{:.3}|{:.3}|{:.3}|{:.4}|{:.4}|{}|{:.3}|{:.3}",
+        "u2b2|{}x{}@{}|{:?}|{}|{:.3}|{:.3}|{:.3}|{:.3}|{:.4}|{:.4}|{}|{:.3}|{:.3}",
         canvas.w,
         canvas.h,
         canvas.fps,
@@ -2455,6 +2466,12 @@ mod tests {
         let args = segment_args(&test_plan(SegmentKind::Clip), CANVAS, Path::new("/w/s.mp4"));
         assert_eq!(args[0], "-nostdin");
         assert!(args.contains(&"-an".to_string()));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-pix_fmt" && w[1] == "yuv420p"));
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "-profile:v" && w[1] == "high"));
         assert!(args.windows(2).any(|w| w[0] == "-t" && w[1] == "3.500"));
         // speed ≠ 1: -t is OUTPUT duration (plan.dur), not the source window
         let mut sped = test_plan(SegmentKind::Clip);
