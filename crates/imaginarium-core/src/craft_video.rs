@@ -1208,15 +1208,22 @@ fn concat_args(list_path: &Path, out: &Path) -> Vec<String> {
 
 /// Build an ffmpeg `xfade` filtergraph chaining `inputs.len() >= 2` normalized
 /// silent video clips, where `joins[k]` gives `(transition_name, dur_s)` between
-/// clip `k` and clip `k + 1`, and `durs[k]` is clip `k`'s duration in seconds.
-fn xfade_filter_graph(durs: &[f64], joins: &[(String, f64)]) -> String {
+/// clip `k` and clip `k + 1`, and `durs[k]` is clip `k`'s real probed duration.
+/// Normalizes timebase + PTS per input (`settb=AVTB,fps=…,setpts=PTS-STARTPTS`)
+/// so `xfade` never drops or freezes frames at boundaries.
+fn xfade_filter_graph(durs: &[f64], joins: &[(String, f64)], fps: u32) -> String {
     debug_assert_eq!(durs.len(), joins.len() + 1);
-    let mut parts = Vec::with_capacity(joins.len());
+    let mut parts = Vec::with_capacity(durs.len() + joins.len());
+    for idx in 0..durs.len() {
+        parts.push(format!(
+            "[{idx}:v]settb=AVTB,fps={fps},format=yuv420p,setpts=PTS-STARTPTS[in{idx}]"
+        ));
+    }
     let mut running_dur = durs[0];
-    let mut prev_label = "[0:v]".to_string();
+    let mut prev_label = "[in0]".to_string();
     for (idx, (kind, td)) in joins.iter().enumerate() {
         let offset = (running_dur - td).max(0.0);
-        let next_in = format!("[{}:v]", idx + 1);
+        let next_in = format!("[in{}]", idx + 1);
         let out_label = if idx + 1 == joins.len() {
             "[vout]".to_string()
         } else {
@@ -1251,7 +1258,7 @@ fn xfade_args(inputs: &[PathBuf], filter: &str, canvas: Canvas, out: &Path) -> V
         "-preset".into(),
         "veryfast".into(),
         "-crf".into(),
-        "22".into(),
+        "23".into(),
         "-video_track_timescale".into(),
         "90000".into(),
         "-movflags".into(),
@@ -1275,8 +1282,21 @@ fn render_xfade_run(
     if run_paths.len() == 1 {
         return Ok(run_paths[0].clone());
     }
+    // Probe real encoded durations so xfade offsets never drift by even 1 frame.
+    let actual_durs: Vec<f64> = run_paths
+        .iter()
+        .zip(run_durs.iter())
+        .map(|(p, &fallback)| {
+            probe_media(p)
+                .ok()
+                .map(|m| m.duration_s)
+                .filter(|&d| d > 0.05)
+                .unwrap_or(fallback)
+        })
+        .collect();
+
     let mut acc_path = run_paths[0].clone();
-    let mut acc_dur = run_durs[0];
+    let mut acc_dur = actual_durs[0];
     let mut pos = 1usize;
     let mut batch_idx = 0usize;
 
@@ -1290,19 +1310,23 @@ fn render_xfade_run(
         for k in 0..take {
             let seg_i = pos + k;
             batch_paths.push(run_paths[seg_i].clone());
-            batch_durs.push(run_durs[seg_i]);
+            batch_durs.push(actual_durs[seg_i]);
             batch_joins.push(run_joins[seg_i - 1].clone());
         }
-        let filter = xfade_filter_graph(&batch_durs, &batch_joins);
+        let filter = xfade_filter_graph(&batch_durs, &batch_joins, canvas.fps);
         let out = work.join(format!("xfade-r{run_idx}-b{batch_idx}.mp4"));
         run_ffmpeg(&xfade_args(&batch_paths, &filter, canvas, &out))?;
 
-        let mut new_dur = batch_durs[0];
+        let mut planned_dur = batch_durs[0];
         for (k, (_, td)) in batch_joins.iter().enumerate() {
-            new_dur = (new_dur - td).max(0.0) + batch_durs[k + 1];
+            planned_dur = (planned_dur - td).max(0.0) + batch_durs[k + 1];
         }
+        acc_dur = probe_media(&out)
+            .ok()
+            .map(|m| m.duration_s)
+            .filter(|&d| d > 0.05)
+            .unwrap_or(planned_dur);
         acc_path = out;
-        acc_dur = new_dur;
         pos += take;
         batch_idx += 1;
     }
