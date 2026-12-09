@@ -99,17 +99,17 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_video_generate",
-            "Generate video via xAI grok-imagine-video-1.5 (default), 1.5-lite (budget T2V/I2V $0.02–0.03/s), legacy video, OR Google gemini-omni-1.2-flash (alias 'omni': 3–15s, 360p/720p/1080p/4k, up to 6 reference_images, image + last_frame interpolation 3–10s). Video 1.5 supports T2V, I2V (image=), last_frame=, up to 4 mid-video keyframes ([{image, timestamp_s}]), up to 14 reference_images, and up to 3 preset voice_ids (reference_audios), all combinable in one request! prompt is optional whenever any frame is pinned. On xAI, 1080p is solo T2V/I2V only; refs/voices/pinned frames cap at 720p. Supports cinema aspect ratios 21:9 and 5:2. For chaining pass library:{job_id}. Defaults wait until done; set no_wait=true then job_status/job_wait.",
+            "Generate video via xAI grok-imagine-video-1.5 (default), 1.5-lite, legacy video, Google gemini-omni-1.2-flash ('omni'), OR MiniMax H3: minimax-h3-max ('h3-max', fal.ai T2VA/I2VA/Ref2VA), minimax-h3-lipsync ('h3-lipsync', fal.ai portrait + 5s–15m audio lip-sync), minimax-h3-turbo ('h3-turbo'), and minimax-h3-omni ('h3' / 'h3-omni', self-hosted zero-ComfyUI vLLM-Omni at 127.0.0.1:8813). MiniMax H3 supports up to 9 reference_images, 3 reference_videos (motion/style transfer — e.g. Blender guides!), and 3 reference_audios (library:{job_id} TTS/Sonus stems!) with native 32 kHz stereo audio & lip-sync. Prompt tags normalize <IMAGE_N>/@ImageN -> <Picture N>, <VIDEO_N> -> <Video N>, <AUDIO_N> -> <Audio N>. Defaults wait until done; set no_wait=true then job_status/job_wait.",
             json!({
                 "type": "object",
                 "properties": {
-                    "prompt": { "type": "string", "description": "Optional when image, last_frame, or keyframes is set; required for pure T2V/R2V." },
-                    "image": { "type": "string", "description": "First frame pin / I2V start frame: library:{job_id}, URL, data: URL, or file_id" },
-                    "last_frame": { "type": "string", "description": "Closing frame pin (Video 1.5 & Google Omni): library:{job_id}, URL, data: URL, or file_id. Same image as image makes a loop." },
+                    "prompt": { "type": "string", "description": "Optional when image, last_frame, keyframes, or minimax-h3-lipsync is set; required for T2V/Ref2VA." },
+                    "image": { "type": "string", "description": "First frame pin / I2V start frame / portrait for minimax-h3-lipsync: library:{job_id}, URL, data: URL, or file_id" },
+                    "last_frame": { "type": "string", "description": "Closing frame pin (Video 1.5, Google Omni, MiniMax H3): library:{job_id}, URL, data: URL, or file_id." },
                     "keyframes": {
                         "type": "array",
                         "maxItems": 4,
-                        "description": "Mid-video keyframe anchors (Video 1.5 only, max 4, 0 < timestamp_s < duration, >= 1/3s apart).",
+                        "description": "Mid-video keyframe anchors (Video 1.5 max 4; MiniMax H3 Max max 1 middle frame).",
                         "items": {
                             "type": "object",
                             "properties": {
@@ -119,13 +119,16 @@ pub fn all_tool_schemas() -> Vec<Value> {
                             "required": ["image", "timestamp_s"]
                         }
                     },
-                    "reference_images": { "type": "array", "items": { "type": "string" }, "maxItems": 14, "description": "Up to 14 on Video 1.5, 6 on Google Omni, 7 on legacy video. Combinable with image/last_frame on Video 1.5 & Omni." },
-                    "reference_audios": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "Video 1.5 preset voice_ids (eve, ara, leo, rex, …). Tag <AUDIO_0>…" },
+                    "reference_images": { "type": "array", "items": { "type": "string" }, "maxItems": 14, "description": "Up to 14 on Video 1.5, 9 on MiniMax H3, 6 on Google Omni, 7 on legacy video." },
+                    "reference_videos": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "MiniMax H3 Ref2VA reference videos (up to 3, library:{job_id} or URL — e.g. Blender motion guides or prior clips). Tag as <Video 1>…" },
+                    "reference_audios": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "Video 1.5 preset voice_ids (eve, ara, leo, …) OR MiniMax H3 / Lip-Sync audio clips (library:{job_id}, URL, data: URL). Tag <Audio 1>… on H3." },
                     "voice_id": { "type": "string", "description": "Shorthand for a single reference_audios entry" },
-                    "model": { "type": "string", "description": "xAI: 1.5 (default) | 1.5-lite | video · Google: omni (gemini-omni-1.2-flash)" },
-                    "duration": { "type": "integer", "minimum": 1, "maximum": 15 },
+                    "model": { "type": "string", "description": "xAI: 1.5 (default) | 1.5-lite | video · Google: omni · MiniMax H3: h3-omni (self-hosted vLLM-Omni) | h3-max (fal.ai) | h3-lipsync (fal.ai) | h3-turbo (fal.ai)" },
+                    "duration": { "type": "integer", "minimum": 1, "maximum": 900, "description": "Seconds: 1–15s on xAI/Omni, 4–15s on h3-omni, 5–15s on h3-max/turbo, 5–900s on h3-lipsync." },
                     "aspect_ratio": { "type": "string", "description": "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2" },
-                    "resolution": { "type": "string", "enum": ["360p", "480p", "720p", "1080p", "4k"] },
+                    "resolution": { "type": "string", "enum": ["360p", "480p", "720p", "768p", "1080p", "2k", "4k"] },
+                    "seed": { "type": "integer", "minimum": 0, "description": "Optional reproducible random seed (MiniMax H3 models)." },
+                    "enable_transcription": { "type": "boolean", "default": true, "description": "Enable transcription alignment guidance on minimax-h3-lipsync." },
                     "no_wait": { "type": "boolean", "default": false }
                 }
             }),
@@ -267,6 +270,21 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "include_beats": { "type": "boolean", "default": false, "description": "Include every individual beat timestamp (downbeats_s is always returned)" }
                 },
                 "required": ["source"]
+            }),
+        ),
+        tool(
+            "imaginarium_slice_audio",
+            "Slice an exact time window [start_s, start_s + duration_s] from an audio or video file via ffmpeg (free, sample-accurate WAV or MP3) and import it straight into the library as library:{job_id}. Ideal for feeding chorus vocal stems or dialogue lines into MiniMax H3 Lip-Sync / Ref2VA.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "source": { "type": "string", "description": "library:{job_id}, bare job_id, or local file path (local MCP)" },
+                    "start_s": { "type": "number", "minimum": 0.0, "description": "Start offset in seconds" },
+                    "duration_s": { "type": "number", "minimum": 0.1, "maximum": 900.0, "description": "Slice duration in seconds" },
+                    "format": { "type": "string", "enum": ["wav", "mp3"], "default": "wav" },
+                    "note": { "type": "string", "description": "Optional note stored on the sliced audio job" }
+                },
+                "required": ["source", "start_s", "duration_s"]
             }),
         ),
         tool(

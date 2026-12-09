@@ -15,9 +15,11 @@ use crate::client::{
 };
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::fal::FalClient;
 use crate::google::GoogleClient;
 use crate::jobs::JobStore;
 use crate::library::Library;
+use crate::minimax_omni::MinimaxOmniClient;
 use crate::models::{self, ModelId, ProviderId, VideoMode};
 use crate::types::{JobId, JobResult};
 
@@ -168,6 +170,8 @@ pub struct ProviderRouter {
     use_local_rate: bool,
     xai: OnceLock<ImagineClient>,
     google: OnceLock<GoogleClient>,
+    fal: OnceLock<FalClient>,
+    minimax_omni: OnceLock<MinimaxOmniClient>,
 }
 
 impl ProviderRouter {
@@ -177,6 +181,8 @@ impl ProviderRouter {
             use_local_rate: true,
             xai: OnceLock::new(),
             google: OnceLock::new(),
+            fal: OnceLock::new(),
+            minimax_omni: OnceLock::new(),
         }
     }
 
@@ -198,6 +204,19 @@ impl ProviderRouter {
                 env_hint: self.cfg.google.api_key_env.clone(),
             },
             ProviderStatus {
+                id: ProviderId::Fal,
+                configured: self.cfg.resolve_fal_api_key().is_ok(),
+                env_hint: self.cfg.fal.api_key_env.clone(),
+            },
+            ProviderStatus {
+                id: ProviderId::MinimaxOmni,
+                configured: !self.cfg.resolve_minimax_omni_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_MINIMAX_OMNI_URL ({})",
+                    self.cfg.resolve_minimax_omni_url()
+                ),
+            },
+            ProviderStatus {
                 id: ProviderId::Local,
                 configured: true,
                 env_hint: format!(
@@ -209,7 +228,9 @@ impl ProviderRouter {
     }
 
     pub fn has_any_provider_credentials(&self) -> bool {
-        self.cfg.resolve_api_key().is_ok() || self.cfg.resolve_google_api_key().is_ok()
+        self.cfg.resolve_api_key().is_ok()
+            || self.cfg.resolve_google_api_key().is_ok()
+            || self.cfg.resolve_fal_api_key().is_ok()
     }
 
     fn xai(&self) -> Result<&ImagineClient> {
@@ -238,10 +259,35 @@ impl ProviderRouter {
             .ok_or_else(|| Error::config("Google client failed to initialize"))
     }
 
+    fn fal(&self) -> Result<&FalClient> {
+        if self.fal.get().is_none() {
+            let mut c = FalClient::from_config(&self.cfg)?;
+            if !self.use_local_rate {
+                c = c.without_local_rate();
+            }
+            let _ = self.fal.set(c);
+        }
+        self.fal
+            .get()
+            .ok_or_else(|| Error::config("fal client failed to initialize"))
+    }
+
+    fn minimax_omni(&self) -> Result<&MinimaxOmniClient> {
+        if self.minimax_omni.get().is_none() {
+            let c = MinimaxOmniClient::from_config(&self.cfg)?;
+            let _ = self.minimax_omni.set(c);
+        }
+        self.minimax_omni
+            .get()
+            .ok_or_else(|| Error::config("MiniMax Omni client failed to initialize"))
+    }
+
     fn provider_for(&self, id: ProviderId) -> Result<&dyn MediaProvider> {
         match id {
             ProviderId::Xai => Ok(self.xai()?),
             ProviderId::Google => Ok(self.google()?),
+            ProviderId::Fal => Ok(self.fal()?),
+            ProviderId::MinimaxOmni => Ok(self.minimax_omni()?),
             ProviderId::Local => Err(Error::invalid_mode(
                 "local provider supports speech/TTS models only",
             )),

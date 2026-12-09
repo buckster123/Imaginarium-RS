@@ -1268,13 +1268,24 @@ impl MediaProvider for GoogleClient {
     ) -> Result<JobResult> {
         let model = req.model.unwrap_or(ModelId::GeminiOmni12Flash);
         let keyframe_timestamps: Vec<f64> = req.keyframes.iter().map(|k| k.timestamp_s).collect();
+        let has_voice_id_audio = req
+            .reference_audios
+            .iter()
+            .any(|a| matches!(a, crate::types::AudioReference::VoiceId(_)));
+        let has_media_audio = req
+            .reference_audios
+            .iter()
+            .any(|a| matches!(a, crate::types::AudioReference::Media(_)));
         validate_video(&VideoValidation {
             model,
             has_image: req.image.is_some(),
             has_last_frame: req.last_frame.is_some(),
             keyframe_timestamps: &keyframe_timestamps,
             reference_count: req.reference_images.len(),
+            reference_video_count: req.reference_videos.len(),
             audio_count: req.reference_audios.len(),
+            has_voice_id_audio,
+            has_media_audio,
             aspect_ratio: req.aspect_ratio.as_deref(),
             resolution: req.resolution.as_deref(),
             duration: req.duration,
@@ -1791,10 +1802,13 @@ mod tests {
             }),
             keyframes: vec![],
             reference_images: vec![],
+            reference_videos: vec![],
             reference_audios: vec![],
             duration: Some(8),
             aspect_ratio: Some("16:9".into()),
             resolution: Some("1080p".into()),
+            seed: None,
+            enable_transcription: None,
         };
         let vp = g
             .build_video_generate_payload(&vid_req, ModelId::GeminiOmni12Flash, 8, true)

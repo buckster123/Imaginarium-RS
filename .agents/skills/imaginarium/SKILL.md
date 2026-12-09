@@ -85,6 +85,15 @@ Assemble up to **96 segments** (`clip`, `still` with Ken Burns `zoom_from`/`zoom
 5. **Multi-Layer Scene Decomposition (`imaginarium_image_decompose`):** Splits any raster image into 3–6 layers saved as `library:{job_id}#0` (clean inpainted opaque background) + `#1..#N` (transparent RGBA cutouts for mist, embers, foreground subjects). Feed `#1..#N` directly into `craft_video` `image_overlays` with `x_end`/`y_end` for instant 2.5D parallax scenes!
 6. **Direct Super-Resolution (`imaginarium_image_upscale`):** Upscales any image to `2k`, `4k`, or `8k` (`resolution: "4k"`) while cleanly preserving RGBA alpha channels.
 
+### G. MiniMax H3 (`Ref2VA`, Native 32 kHz Audio & Lip-Sync — Zero ComfyUI)
+- **Self-Hosted Open Weights (`minimax-h3-omni`, aliases `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va`):** Streams binary `multipart/form-data` `input_references` to `vLLM-Omni` (`POST /v1/videos`, default `http://127.0.0.1:8813` via `apexrouter studio up --recipe studio-h3-96gb` or `IMAGINARIUM_MINIMAX_OMNI_URL`). Auto-selects `t2va`, `fl2va`, or `ref2va`. Supports up to **9 images, 3 reference videos, and 3 reference audio clips** (`4–15s`, `480p`/`768p`/`1080p`/`2k`, `$0` marginal API spend).
+- **Serverless Cloud (`fal.ai`, requires `FAL_KEY`):**
+  - `minimax-h3-lipsync` (`h3-lipsync`): portrait `image` + 1 audio clip (`reference_audios: ["library:<clip_id>"]`) from **5s up to 15 minutes**! Ideal for singing chorus close-ups or narrated monologues.
+  - `minimax-h3-max` (`h3-max`): full `T2VA`, `I2VA`, and `Ref2VA` (`≤9` images, `≤3` videos, `≤3` audio clips; `$0.05/$0.08/$0.16/s` at `480p`/`768p`/`1080p–2k`; audio inputs free).
+  - `minimax-h3-turbo` (`h3-turbo`): budget `T2VA`/`I2VA` (`$0.025/$0.04/s` at `480p`/`768p`).
+- **1-Call Audio Slicer (`imaginarium_slice_audio` / `imaginarium audio slice`):** Extracts an exact `[start_s, start_s + duration_s]` stereo WAV/MP3 slice from any imported song or video directly into `library:{job_id}` so you can feed exact vocal chorus stems into `minimax-h3-lipsync` or `Ref2VA`.
+- **Prompt Tag Syntax:** Official MiniMax H3 uses 1-based `<Picture 1>`, `<Video 1>`, `<Audio 1>`, `<Subject 1>`, and `<d> "dialogue" </d>` (shorthand `<IMAGE_1>`/`@Image1`, `<VIDEO_1>`, `<AUDIO_1>` are auto-normalized and index-validated before dispatch). Pure audio-only `Ref2VA` without any image or video reference is rejected.
+
 ---
 
 ## 4. Non-Obvious Invariants & Gotchas

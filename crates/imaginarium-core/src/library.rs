@@ -287,6 +287,47 @@ pub fn media_from_local_input(s: &str, library_root: &Path) -> MediaRef {
     MediaRef::from_user_input(s)
 }
 
+/// Resolve an audio reference from a network / MCP caller:
+/// - `library:{job_id}` / `http(s)://` / `data:` / `file_…` → `AudioReference::Media` (bare paths rejected!)
+/// - bare preset voice slug (`eve`, `ara`, `leo`, …) → `AudioReference::VoiceId`
+pub fn audio_from_node_input(s: &str, library_root: &Path) -> Result<crate::types::AudioReference> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Err(Error::invalid_mode("audio reference must be non-empty"));
+    }
+    if crate::types::AudioReference::looks_like_media(t) {
+        Ok(crate::types::AudioReference::Media(media_from_node_input(
+            t,
+            library_root,
+        )?))
+    } else {
+        Ok(crate::types::AudioReference::VoiceId(
+            crate::models::parse_voice_id(t)?,
+        ))
+    }
+}
+
+/// CLI-side variant of [`audio_from_node_input`] (allows local audio file paths).
+pub fn audio_from_local_input(
+    s: &str,
+    library_root: &Path,
+) -> Result<crate::types::AudioReference> {
+    let t = s.trim();
+    if t.is_empty() {
+        return Err(Error::invalid_mode("audio reference must be non-empty"));
+    }
+    if crate::types::AudioReference::looks_like_media(t) {
+        Ok(crate::types::AudioReference::Media(media_from_local_input(
+            t,
+            library_root,
+        )))
+    } else {
+        Ok(crate::types::AudioReference::VoiceId(
+            crate::models::parse_voice_id(t)?,
+        ))
+    }
+}
+
 fn extension_from_name(name: &str) -> Option<String> {
     Path::new(name)
         .extension()

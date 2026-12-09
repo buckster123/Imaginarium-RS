@@ -7,9 +7,11 @@ pub mod config;
 pub mod craft_video;
 pub mod error;
 pub mod estimate;
+pub mod fal;
 pub mod google;
 pub mod jobs;
 pub mod library;
+pub mod minimax_omni;
 pub mod models;
 pub mod paths;
 pub mod provider;
@@ -21,14 +23,17 @@ pub mod types;
 pub use client::VideoKeyframe;
 pub use config::Config;
 pub use error::{Error, Result};
+pub use fal::FalClient;
 pub use google::GoogleClient;
+pub use minimax_omni::MinimaxOmniClient;
 pub use models::{
-    catalog, default_video_model_for, parse_optional_image_background,
-    parse_optional_image_output_format, parse_optional_image_quality,
-    parse_optional_thinking_level, parse_reference_audios, validate_image, validate_image_extras,
-    validate_image_power_options, validate_image_quality, validate_video, validate_video_generate,
-    ImageBackground, ImageOutputFormat, ImageQuality, ModelId, ModelInfo, ProviderId,
-    ThinkingLevel, VideoMode, VideoValidation, MAX_VIDEO_KEYFRAMES,
+    catalog, default_video_model_for, h3_dimensions_for, normalize_h3_prompt_tags,
+    parse_optional_image_background, parse_optional_image_output_format,
+    parse_optional_image_quality, parse_optional_thinking_level, parse_reference_audios,
+    validate_h3_prompt_tags, validate_image, validate_image_extras, validate_image_power_options,
+    validate_image_quality, validate_video, validate_video_generate, ImageBackground,
+    ImageOutputFormat, ImageQuality, ModelId, ModelInfo, ProviderId, ThinkingLevel, VideoMode,
+    VideoValidation, MAX_VIDEO_KEYFRAMES,
 };
 pub use provider::{MediaProvider, ProviderRouter, ProviderStatus};
 pub use rate_limit::{is_paid_upstream, RateLimiter};

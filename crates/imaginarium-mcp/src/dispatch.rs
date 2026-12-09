@@ -92,6 +92,7 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         "imaginarium_import_media" => backend.import_media(args).await,
         "imaginarium_speech_generate" => backend.speech_generate(args).await,
         "imaginarium_analyze_audio" => backend.analyze_audio(args).await,
+        "imaginarium_slice_audio" => backend.slice_audio(args).await,
         "imaginarium_extract_frame" => backend.extract_frame(args).await,
         "imaginarium_job_status" => {
             let job_id = args["job_id"]

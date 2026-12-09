@@ -10,10 +10,10 @@ use imaginarium_core::client::{
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
-use imaginarium_core::library::{media_from_node_input, Library};
+use imaginarium_core::library::{audio_from_node_input, media_from_node_input, Library};
 use imaginarium_core::models::{
     parse_model_selector, parse_optional_image_background, parse_optional_image_output_format,
-    parse_optional_image_quality, parse_optional_thinking_level, parse_reference_audios, ModelId,
+    parse_optional_image_quality, parse_optional_thinking_level, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::{JobId, JobResult};
@@ -51,6 +51,8 @@ pub trait Backend: Send + Sync {
     async fn speech_generate(&self, args: &Value) -> Result<Value>;
     /// Analyze audio BPM, downbeats, energy curve, sections, and beat-locked shots.
     async fn analyze_audio(&self, args: &Value) -> Result<Value>;
+    /// Slice an exact audio window into the media library (for H3 Lip-Sync / Ref2VA).
+    async fn slice_audio(&self, args: &Value) -> Result<Value>;
     /// Extract a lossless PNG frame (first/last/timestamp) into the media library.
     async fn extract_frame(&self, args: &Value) -> Result<Value>;
 }
@@ -363,18 +365,34 @@ impl Backend for LocalBackend {
             .transpose()
             .map_err(|e| anyhow!(e))?;
         let keyframes = parse_mcp_keyframes(args, &self.library.root)?;
-        let reference_audios = match args["reference_audios"].as_array() {
-            Some(a) => parse_reference_audios(a.iter().filter_map(|v| v.as_str()))
+        let ref_videos = match args["reference_videos"].as_array() {
+            Some(a) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(|s| media_from_node_input(s, &self.library.root))
+                .collect::<std::result::Result<Vec<_>, _>>()
                 .map_err(|e| anyhow!(e))?,
+            None => Vec::new(),
+        };
+        let raw_audios: Vec<&str> = match args["reference_audios"].as_array() {
+            Some(a) => a.iter().filter_map(|v| v.as_str()).collect(),
             None => {
-                // Also accept a single string or voice_id alias.
                 if let Some(one) = args["voice_id"].as_str().or_else(|| args["voice"].as_str()) {
-                    parse_reference_audios([one]).map_err(|e| anyhow!(e))?
+                    vec![one]
                 } else {
                     Vec::new()
                 }
             }
         };
+        let reference_audios = raw_audios
+            .into_iter()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| audio_from_node_input(s, &self.library.root))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| anyhow!(e))?;
+        let seed = args["seed"].as_u64();
+        let enable_transcription = crate::args::optional_bool(args, "enable_transcription")?;
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
         let r = self
@@ -388,10 +406,13 @@ impl Backend for LocalBackend {
                     last_frame,
                     keyframes,
                     reference_images: refs,
+                    reference_videos: ref_videos,
                     reference_audios,
                     duration: crate::args::optional_u32(args, "duration")?,
                     aspect_ratio: args["aspect_ratio"].as_str().map(str::to_string),
                     resolution: args["resolution"].as_str().map(str::to_string),
+                    seed,
+                    enable_transcription,
                 },
                 &self.library,
                 Some(&jobs),
@@ -706,6 +727,42 @@ impl Backend for LocalBackend {
         Ok(serde_json::to_value(analysis)?)
     }
 
+    async fn slice_audio(&self, args: &Value) -> Result<Value> {
+        let source = args["source"]
+            .as_str()
+            .or_else(|| args["job_id"].as_str())
+            .ok_or_else(|| {
+                anyhow!("source required (library:{{job_id}}, job_id, or local path)")
+            })?;
+        let start_s = crate::args::optional_f64(args, "start_s")?
+            .ok_or_else(|| anyhow!("start_s required"))?;
+        let duration_s = crate::args::optional_f64(args, "duration_s")?
+            .ok_or_else(|| anyhow!("duration_s required"))?;
+        let format = match args["format"].as_str() {
+            Some(f) => imaginarium_core::audio_analysis::AudioSliceFormat::parse(f)
+                .map_err(|e| anyhow!(e))?,
+            None => imaginarium_core::audio_analysis::AudioSliceFormat::Wav,
+        };
+        let note = args["note"].as_str().map(str::to_string);
+        let (path, source_job_id) = resolve_local_or_library_path(source, &self.library.root)?;
+        let jobs = self.jobs()?;
+        let library = self.library.clone();
+        let req = imaginarium_core::audio_analysis::AudioSliceRequest {
+            start_s,
+            duration_s,
+            format,
+            note,
+            source_job_id,
+        };
+        let r = tokio::task::spawn_blocking(move || {
+            imaginarium_core::audio_analysis::slice_audio_to_library(&path, &req, &library, &jobs)
+        })
+        .await
+        .map_err(|e| anyhow!("audio slice task: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(job_json(r))
+    }
+
     async fn extract_frame(&self, args: &Value) -> Result<Value> {
         let video = args["video"]
             .as_str()
@@ -918,6 +975,10 @@ impl Backend for ProxyBackend {
 
     async fn analyze_audio(&self, args: &Value) -> Result<Value> {
         self.post("/v1/audio/analyze", args.clone()).await
+    }
+
+    async fn slice_audio(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio/slice", args.clone()).await
     }
 
     async fn extract_frame(&self, args: &Value) -> Result<Value> {

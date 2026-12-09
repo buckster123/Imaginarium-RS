@@ -12,10 +12,10 @@ use imaginarium_core::client::{
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate::{self, CostEstimate};
 use imaginarium_core::jobs::JobStore;
-use imaginarium_core::library::{media_from_local_input, Library};
+use imaginarium_core::library::{audio_from_local_input, media_from_local_input, Library};
 use imaginarium_core::models::{
     self, parse_optional_image_background, parse_optional_image_quality,
-    parse_optional_thinking_level, parse_reference_audios, ImageOutputFormat, ModelId,
+    parse_optional_thinking_level, ImageOutputFormat, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
 use imaginarium_core::types::MediaRef;
@@ -262,16 +262,22 @@ enum VideoCmd {
         /// Video 1.5 mid-video keyframe anchor as TIMESTAMP_S=IMAGE (repeatable, max 4)
         #[arg(long = "keyframe")]
         keyframes: Vec<String>,
-        /// Video 1.5 preset voice_id (repeatable, max 3). Makes this R2V.
-        #[arg(long = "voice")]
+        /// Video 1.5 preset voice_id OR MiniMax H3 audio clip (repeatable, max 3)
+        #[arg(long = "voice", alias = "ref-audio")]
         voices: Vec<String>,
+        /// MiniMax H3 reference video clip (repeatable, max 3; path, library:{job_id}, URL)
+        #[arg(long = "ref-video")]
+        ref_videos: Vec<String>,
+        /// Optional reproducible random seed (MiniMax H3)
+        #[arg(long)]
+        seed: Option<u64>,
         /// Submit and return immediately (poll with status/wait)
         #[arg(long)]
         no_wait: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Image-to-video (defaults to grok-imagine-video-1.5; combinable with last-frame/keyframes/refs on 1.5)
+    /// Image-to-video / MiniMax H3 Lip-Sync (defaults to grok-imagine-video-1.5)
     I2v {
         #[arg(long)]
         image: String,
@@ -285,33 +291,45 @@ enum VideoCmd {
         aspect_ratio: Option<String>,
         #[arg(long = "res")]
         resolution: Option<String>,
-        /// Video 1.5 closing frame pin (same as --image creates a loop)
+        /// Video 1.5 / H3 closing frame pin (same as --image creates a loop)
         #[arg(long = "last-frame")]
         last_frame: Option<String>,
         /// Video 1.5 mid-video keyframe anchor as TIMESTAMP_S=IMAGE (repeatable, max 4)
         #[arg(long = "keyframe")]
         keyframes: Vec<String>,
-        /// Video 1.5 reference images (repeatable, max 14)
-        #[arg(long = "ref")]
+        /// Reference images (repeatable; max 14 on 1.5, 9 on H3)
+        #[arg(long = "ref", alias = "ref-image")]
         references: Vec<String>,
-        /// Video 1.5 preset voice_id (repeatable, max 3)
-        #[arg(long = "voice")]
+        /// MiniMax H3 reference video clips (repeatable, max 3)
+        #[arg(long = "ref-video")]
+        ref_videos: Vec<String>,
+        /// Video 1.5 preset voice_id OR MiniMax H3 / Lip-Sync audio clip (repeatable, max 3)
+        #[arg(long = "voice", alias = "ref-audio")]
         voices: Vec<String>,
+        /// Optional reproducible random seed (MiniMax H3)
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Enable transcription guidance on minimax-h3-lipsync (default true)
+        #[arg(long)]
+        transcription: Option<bool>,
         #[arg(long)]
         no_wait: bool,
         #[arg(long)]
         json: bool,
     },
-    /// Reference-to-video (one or more --ref images; optional --image/--last-frame/--keyframe/--voice on 1.5)
+    /// Reference-to-video (R2V / MiniMax H3 Ref2VA with --ref, --ref-video, --ref-audio)
     Ref {
         #[arg(short = 'p', long)]
         prompt: Option<String>,
-        #[arg(long = "ref", required = true)]
+        #[arg(long = "ref", alias = "ref-image")]
         references: Vec<String>,
-        /// Optional Video 1.5 first frame pin (occupies <IMAGE_0>)
+        /// MiniMax H3 reference video clips (repeatable, max 3)
+        #[arg(long = "ref-video")]
+        ref_videos: Vec<String>,
+        /// Optional first frame pin
         #[arg(long)]
         image: Option<String>,
-        /// Optional Video 1.5 closing frame pin
+        /// Optional closing frame pin
         #[arg(long = "last-frame")]
         last_frame: Option<String>,
         /// Optional Video 1.5 mid-video keyframe anchor as TIMESTAMP_S=IMAGE (repeatable, max 4)
@@ -325,9 +343,12 @@ enum VideoCmd {
         aspect_ratio: Option<String>,
         #[arg(long = "res")]
         resolution: Option<String>,
-        /// Video 1.5 preset voice_id (repeatable, max 3). Tag as <AUDIO_0>…
-        #[arg(long = "voice")]
+        /// Video 1.5 preset voice_id OR MiniMax H3 audio clip (repeatable, max 3)
+        #[arg(long = "voice", alias = "ref-audio")]
         voices: Vec<String>,
+        /// Optional reproducible random seed (MiniMax H3)
+        #[arg(long)]
+        seed: Option<u64>,
         #[arg(long)]
         no_wait: bool,
         #[arg(long)]
@@ -402,6 +423,24 @@ enum AudioCmd {
         max_shot_s: f64,
         #[arg(long)]
         include_beats: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Slice an exact audio window [start_s, start_s + duration_s] into library:{job_id} (for H3 Lip-Sync / Ref2VA)
+    Slice {
+        /// Local audio/video file, library:{job_id}, or bare job_id
+        source: String,
+        /// Start offset in seconds
+        #[arg(long = "start")]
+        start_s: f64,
+        /// Slice duration in seconds (0 < duration <= 900)
+        #[arg(long = "duration")]
+        duration_s: f64,
+        /// Output format: wav (default) or mp3
+        #[arg(long, default_value = "wav")]
+        format: String,
+        #[arg(long)]
+        note: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -978,6 +1017,8 @@ async fn main() -> Result<()> {
                     last_frame,
                     keyframes,
                     voices,
+                    ref_videos,
+                    seed,
                     no_wait,
                     json,
                 } => {
@@ -985,12 +1026,24 @@ async fn main() -> Result<()> {
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
-                    let reference_audios = parse_reference_audios(voices)?;
                     let lib_dir = cfg.library_dir();
+                    let reference_audios = voices
+                        .iter()
+                        .map(|s| audio_from_local_input(s, &lib_dir))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    let reference_videos: Vec<MediaRef> = ref_videos
+                        .iter()
+                        .map(|s| media_from_local_input(s, &lib_dir))
+                        .collect();
                     let last_frame = last_frame
                         .as_deref()
                         .map(|s| media_from_local_input(s, &lib_dir));
                     let keyframes = parse_cli_keyframes(keyframes, &lib_dir)?;
+                    let default_res = if model.map(ModelId::is_minimax_h3).unwrap_or(false) {
+                        "768p".into()
+                    } else {
+                        cfg.defaults.video_resolution.clone()
+                    };
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
@@ -1001,12 +1054,13 @@ async fn main() -> Result<()> {
                                 last_frame,
                                 keyframes,
                                 reference_images: vec![],
+                                reference_videos,
                                 reference_audios,
                                 duration: Some(*duration),
                                 aspect_ratio: aspect_ratio.clone().or_else(|| Some("16:9".into())),
-                                resolution: resolution
-                                    .clone()
-                                    .or_else(|| Some(cfg.defaults.video_resolution.clone())),
+                                resolution: resolution.clone().or(Some(default_res)),
+                                seed: *seed,
+                                enable_transcription: None,
                             },
                             &library,
                             Some(&store),
@@ -1026,7 +1080,10 @@ async fn main() -> Result<()> {
                     last_frame,
                     keyframes,
                     references,
+                    ref_videos,
                     voices,
+                    seed,
+                    transcription,
                     no_wait,
                     json,
                 } => {
@@ -1043,7 +1100,14 @@ async fn main() -> Result<()> {
                         .iter()
                         .map(|s| media_from_local_input(s, &lib_dir))
                         .collect();
-                    let reference_audios = parse_reference_audios(voices)?;
+                    let reference_videos: Vec<MediaRef> = ref_videos
+                        .iter()
+                        .map(|s| media_from_local_input(s, &lib_dir))
+                        .collect();
+                    let reference_audios = voices
+                        .iter()
+                        .map(|s| audio_from_local_input(s, &lib_dir))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
@@ -1054,10 +1118,13 @@ async fn main() -> Result<()> {
                                 last_frame,
                                 keyframes,
                                 reference_images: refs,
+                                reference_videos,
                                 reference_audios,
                                 duration: Some(*duration),
                                 aspect_ratio: aspect_ratio.clone(),
                                 resolution: resolution.clone(),
+                                seed: *seed,
+                                enable_transcription: *transcription,
                             },
                             &library,
                             Some(&store),
@@ -1070,6 +1137,7 @@ async fn main() -> Result<()> {
                 VideoCmd::Ref {
                     prompt,
                     references,
+                    ref_videos,
                     image,
                     last_frame,
                     keyframes,
@@ -1078,6 +1146,7 @@ async fn main() -> Result<()> {
                     aspect_ratio,
                     resolution,
                     voices,
+                    seed,
                     no_wait,
                     json,
                 } => {
@@ -1090,6 +1159,10 @@ async fn main() -> Result<()> {
                         .iter()
                         .map(|s| media_from_local_input(s, &lib_dir))
                         .collect();
+                    let reference_videos: Vec<MediaRef> = ref_videos
+                        .iter()
+                        .map(|s| media_from_local_input(s, &lib_dir))
+                        .collect();
                     let image = image
                         .as_deref()
                         .map(|s| media_from_local_input(s, &lib_dir));
@@ -1097,7 +1170,15 @@ async fn main() -> Result<()> {
                         .as_deref()
                         .map(|s| media_from_local_input(s, &lib_dir));
                     let keyframes = parse_cli_keyframes(keyframes, &lib_dir)?;
-                    let reference_audios = parse_reference_audios(voices)?;
+                    let reference_audios = voices
+                        .iter()
+                        .map(|s| audio_from_local_input(s, &lib_dir))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
+                    let default_res = if model.map(ModelId::is_minimax_h3).unwrap_or(false) {
+                        "768p".into()
+                    } else {
+                        cfg.defaults.video_resolution.clone()
+                    };
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
@@ -1108,12 +1189,13 @@ async fn main() -> Result<()> {
                                 last_frame,
                                 keyframes,
                                 reference_images: refs,
+                                reference_videos,
                                 reference_audios,
                                 duration: Some(*duration),
                                 aspect_ratio: aspect_ratio.clone().or_else(|| Some("16:9".into())),
-                                resolution: resolution
-                                    .clone()
-                                    .or_else(|| Some(cfg.defaults.video_resolution.clone())),
+                                resolution: resolution.clone().or(Some(default_res)),
+                                seed: *seed,
+                                enable_transcription: None,
                             },
                             &library,
                             Some(&store),
@@ -1300,6 +1382,32 @@ async fn main() -> Result<()> {
                             );
                         }
                     }
+                }
+                AudioCmd::Slice {
+                    source,
+                    start_s,
+                    duration_s,
+                    format,
+                    note,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let store = JobStore::open(&cfg.db_path())?;
+                    let (src_path, src_job_id) =
+                        resolve_cli_media_path(source, &cfg.library_dir())?;
+                    let fmt = imaginarium_core::audio_analysis::AudioSliceFormat::parse(format)?;
+                    let req = imaginarium_core::audio_analysis::AudioSliceRequest {
+                        start_s: *start_s,
+                        duration_s: *duration_s,
+                        format: fmt,
+                        note: note.clone(),
+                        source_job_id: src_job_id,
+                    };
+                    let result = imaginarium_core::audio_analysis::slice_audio_to_library(
+                        &src_path, &req, &library, &store,
+                    )
+                    .context("audio slice failed")?;
+                    print_job_result(&result, *json)?;
                 }
                 AudioCmd::Speak {
                     text,

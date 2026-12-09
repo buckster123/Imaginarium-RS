@@ -30,6 +30,15 @@ pub const NB3_USD_2K: f64 = 0.0672;
 pub const NB3_USD_4K: f64 = 0.1344;
 pub const NB3_USD_8K: f64 = 0.3402;
 
+/// MiniMax H3 Max & Lip-Sync rates on `fal.ai` (per output second; audio refs free).
+pub const H3_MAX_USD_480P: f64 = 0.05;
+pub const H3_MAX_USD_768P: f64 = 0.08;
+pub const H3_MAX_USD_1080P: f64 = 0.16;
+
+/// MiniMax H3 Max Turbo rates on `fal.ai` (per output second).
+pub const H3_TURBO_USD_480P: f64 = 0.025;
+pub const H3_TURBO_USD_768P: f64 = 0.04;
+
 /// Studio / config default when the caller omitted resolution.
 pub const DEFAULT_VIDEO_RES: &str = "720p";
 
@@ -94,33 +103,47 @@ pub fn estimate_image_with_resolution(
 pub fn estimate_video(model: ModelId, duration_s: u32, resolution: Option<&str>) -> CostEstimate {
     let info = models::get(model);
     let units = f64::from(duration_s.max(1));
-    let (res, assumed) = normalize_video_res(resolution);
+    let (res, assumed) = normalize_video_res(model, resolution);
     let per_sec = video_usd_per_sec(model, res);
-    let assumed_note = if assumed {
-        "; resolution omitted, assumed 720p"
+    let note = if model == ModelId::MinimaxH3Omni {
+        format!(
+            "self-hosted vLLM-Omni at {res} — $0.00 marginal API spend (GPU rental amortized separately)"
+        )
     } else {
-        ""
+        let assumed_note = if assumed {
+            format!("; resolution omitted, assumed {res}")
+        } else {
+            String::new()
+        };
+        format!("approx ${per_sec:.3}/s at {res}{assumed_note}; input fees extra")
     };
     CostEstimate {
         model: model.as_str().into(),
         unit: info.unit.into(),
         units,
         estimated_usd: per_sec * units,
-        note: format!("approx ${per_sec:.2}/s at {res}{assumed_note}; input fees extra"),
+        note,
         resolution: Some(res.into()),
     }
 }
 
-fn normalize_video_res(resolution: Option<&str>) -> (&'static str, bool) {
+fn normalize_video_res(model: ModelId, resolution: Option<&str>) -> (&'static str, bool) {
+    let default_res = if model.is_minimax_h3() {
+        "768p"
+    } else {
+        DEFAULT_VIDEO_RES
+    };
     match resolution.map(str::trim).filter(|s| !s.is_empty()) {
-        None => (DEFAULT_VIDEO_RES, true),
+        None => (default_res, true),
         Some(s) => match s.to_ascii_lowercase().as_str() {
             "360p" | "360" => ("360p", false),
             "480p" | "480" => ("480p", false),
             "720p" | "720" => ("720p", false),
+            "768p" | "768" => ("768p", false),
             "1080p" | "1080" => ("1080p", false),
+            "2k" | "1440p" => ("2k", false),
             "4k" => ("4k", false),
-            _ => (DEFAULT_VIDEO_RES, true),
+            _ => (default_res, true),
         },
     }
 }
@@ -147,6 +170,16 @@ pub fn video_usd_per_sec(model: ModelId, resolution: &str) -> f64 {
             "720p" | "1080p" => VIDEO_USD_720P,
             _ => VIDEO_USD_480P,
         },
+        ModelId::MinimaxH3Max | ModelId::MinimaxH3Lipsync => match resolution {
+            "480p" => H3_MAX_USD_480P,
+            "1080p" | "2k" => H3_MAX_USD_1080P,
+            _ => H3_MAX_USD_768P,
+        },
+        ModelId::MinimaxH3Turbo => match resolution {
+            "480p" => H3_TURBO_USD_480P,
+            _ => H3_TURBO_USD_768P,
+        },
+        ModelId::MinimaxH3Omni => 0.0,
         other => models::get(other).approx_usd_unit,
     }
 }
@@ -216,5 +249,20 @@ mod tests {
         assert!((mid.estimated_usd - 0.30).abs() < 1e-9);
         assert!((hi.estimated_usd - 1.40).abs() < 1e-9);
         assert!((omitted.estimated_usd - mid.estimated_usd).abs() < 1e-9);
+    }
+
+    #[test]
+    fn minimax_h3_estimates_match_fal_and_self_hosted_tiers() {
+        let h3_480 = estimate_video(ModelId::MinimaxH3Max, 10, Some("480p"));
+        let h3_768 = estimate_video(ModelId::MinimaxH3Max, 10, None);
+        let h3_2k = estimate_video(ModelId::MinimaxH3Lipsync, 10, Some("2k"));
+        let turbo = estimate_video(ModelId::MinimaxH3Turbo, 10, Some("768p"));
+        let omni = estimate_video(ModelId::MinimaxH3Omni, 10, Some("768p"));
+        assert!((h3_480.estimated_usd - 0.50).abs() < 1e-9);
+        assert!((h3_768.estimated_usd - 0.80).abs() < 1e-9);
+        assert_eq!(h3_768.resolution.as_deref(), Some("768p"));
+        assert!((h3_2k.estimated_usd - 1.60).abs() < 1e-9);
+        assert!((turbo.estimated_usd - 0.40).abs() < 1e-9);
+        assert_eq!(omni.estimated_usd, 0.0);
     }
 }

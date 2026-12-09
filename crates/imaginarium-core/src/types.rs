@@ -222,7 +222,7 @@ impl JobResult {
 }
 
 /// Media input reference accepted by the core.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum MediaRef {
     Url {
@@ -284,6 +284,85 @@ impl MediaRef {
     }
 }
 
+/// Audio reference accepted on video generation requests.
+///
+/// Supports BOTH xAI Video 1.5 preset voice names (`eve`, `ara`, `leo`, …) AND
+/// real audio media clips (`library:{job_id}`, `http(s)://…`, `data:…`, local files)
+/// used by MiniMax H3 (`Ref2VA` & `Lip-Sync`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioReference {
+    /// Preset voice identifier (xAI Video 1.5 `reference_audios`).
+    VoiceId(String),
+    /// Concrete audio clip reference (MiniMax H3 `Ref2VA` / `Lip-Sync`).
+    Media(MediaRef),
+}
+
+impl AudioReference {
+    /// Heuristic distinguishing a media reference (`library:`, URL, path, audio filename)
+    /// from a bare preset voice slug (`eve`, `ara`, `leo`).
+    pub fn looks_like_media(s: &str) -> bool {
+        let t = s.trim();
+        if t.starts_with("library:")
+            || t.starts_with("http://")
+            || t.starts_with("https://")
+            || t.starts_with("data:")
+            || t.starts_with("file_")
+            || t.contains('/')
+            || t.contains('\\')
+        {
+            return true;
+        }
+        if let Some((_, ext)) = t.rsplit_once('.') {
+            let ext_l = ext.to_ascii_lowercase();
+            return matches!(
+                ext_l.as_str(),
+                "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aac" | "opus" | "mp4" | "webm" | "mov"
+            );
+        }
+        false
+    }
+
+    /// Parse a local CLI / trusted user audio reference (local paths allowed).
+    pub fn from_user_input(s: &str) -> Result<Self> {
+        let t = s.trim();
+        if t.is_empty() {
+            return Err(Error::invalid_mode("audio reference must be non-empty"));
+        }
+        if Self::looks_like_media(t) {
+            Ok(Self::Media(MediaRef::from_user_input(t)))
+        } else {
+            Ok(Self::VoiceId(crate::models::parse_voice_id(t)?))
+        }
+    }
+
+    /// Parse a network / MCP caller audio reference (local filesystem paths forbidden).
+    pub fn from_remote_input(s: &str) -> Result<Self> {
+        let t = s.trim();
+        if t.is_empty() {
+            return Err(Error::invalid_mode("audio reference must be non-empty"));
+        }
+        if Self::looks_like_media(t) {
+            Ok(Self::Media(MediaRef::from_remote_input(t)?))
+        } else {
+            Ok(Self::VoiceId(crate::models::parse_voice_id(t)?))
+        }
+    }
+
+    pub fn as_voice_id(&self) -> Option<&str> {
+        match self {
+            Self::VoiceId(v) => Some(v.as_str()),
+            Self::Media(_) => None,
+        }
+    }
+
+    pub fn as_media(&self) -> Option<&MediaRef> {
+        match self {
+            Self::Media(m) => Some(m),
+            Self::VoiceId(_) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,5 +397,23 @@ mod tests {
             MediaRef::from_user_input("/tmp/a.png"),
             MediaRef::Path { .. }
         ));
+    }
+
+    #[test]
+    fn audio_reference_distinguishes_voices_and_media() {
+        assert_eq!(
+            AudioReference::from_user_input("Eve").unwrap(),
+            AudioReference::VoiceId("eve".into())
+        );
+        assert!(matches!(
+            AudioReference::from_remote_input("https://example.com/vox.wav").unwrap(),
+            AudioReference::Media(MediaRef::Url { .. })
+        ));
+        assert!(matches!(
+            AudioReference::from_user_input("/tmp/chorus.wav").unwrap(),
+            AudioReference::Media(MediaRef::Path { .. })
+        ));
+        assert!(AudioReference::from_remote_input("/etc/passwd").is_err());
+        assert!(AudioReference::from_remote_input("chorus.wav").is_err());
     }
 }
