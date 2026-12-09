@@ -1,78 +1,114 @@
 <template>
-  <section class="card">
-    <div class="head">
-      <h2>Jobs</h2>
-      <div class="head-acts">
-        <label class="auto muted">
-          <input type="checkbox" v-model="autoRefresh" /> auto
-        </label>
-        <button class="btn" :disabled="loading" @click="load">Refresh</button>
+  <div class="jobs-shell">
+    <!-- Left Table -->
+    <div class="jobs-main">
+      <div class="jobs-bar">
+        <h2>Jobs <span class="muted mono" style="font-size: 0.8rem">({{ items.length }})</span></h2>
+        <div class="head-acts">
+          <label class="auto muted">
+            <input type="checkbox" v-model="autoRefresh" /> auto-poll
+          </label>
+          <button class="btn btn-sm" :disabled="loading" @click="load">↻ Refresh</button>
+        </div>
       </div>
-    </div>
-    <p v-if="flash" class="ok muted">
-      Latest: <span class="mono">{{ flash.job_id }}</span>
-    </p>
-    <p v-if="error" class="err">{{ error }}</p>
-    <p v-if="!items.length && !loading" class="muted empty">
-      No jobs yet — generate something in Image or Video.
-    </p>
-    <table v-if="items.length">
-      <thead>
-        <tr>
-          <th>Job</th>
-          <th>Status</th>
-          <th>Mode</th>
-          <th>Model</th>
-          <th>Created</th>
-          <th></th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr v-for="j in items" :key="j.job_id">
-          <td class="mono">{{ short(j.job_id) }}</td>
-          <td>
-            <span class="badge" :class="badgeClass(j.status)">{{ j.status }}</span>
-          </td>
-          <td>{{ j.mode }}</td>
-          <td class="mono">{{ j.model }}</td>
-          <td class="muted">{{ j.created_at }}</td>
-          <td class="acts">
-            <button class="btn btn-ghost" @click="open(j)">View</button>
-            <button
-              v-if="isPending(j.status)"
-              class="btn btn-ghost"
-              :disabled="waiting === j.job_id"
-              @click="wait(j)"
-            >
-              Wait
-            </button>
-          </td>
-        </tr>
-      </tbody>
-    </table>
 
-    <div v-if="detail" class="detail card">
-      <h3>
-        Detail <span class="mono">{{ detail.job_id }}</span>
-      </h3>
-      <pre class="mono">{{ pretty(detail) }}</pre>
-      <div v-if="mediaUrl" class="media">
-        <video v-if="isVideo" class="thumb" controls :src="mediaUrl" />
-        <img v-else class="thumb" :src="mediaUrl" alt="asset" />
+      <p v-if="error" class="err" style="padding: 0.5rem 1rem">{{ error }}</p>
+
+      <div class="table-wrap" v-if="items.length">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 56px"></th>
+              <th>Job</th>
+              <th>Status</th>
+              <th>Mode</th>
+              <th>Model</th>
+              <th>Prompt</th>
+              <th>Created</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="j in items"
+              :key="j.job_id"
+              :class="{ active: detail?.job_id === j.job_id }"
+              @click="open(j)"
+            >
+              <td>
+                <img
+                  :src="thumbSrc(j.job_id)"
+                  class="row-thumb alpha-bg"
+                  loading="lazy"
+                  alt=""
+                  @error="(e) => (e.target.style.opacity = '0.1')"
+                />
+              </td>
+              <td class="mono">{{ short(j.job_id) }}</td>
+              <td>
+                <span class="badge" :class="badgeClass(j.status)">{{ j.status }}</span>
+              </td>
+              <td>{{ j.mode }}</td>
+              <td class="mono">{{ j.model }}</td>
+              <td class="prompt-col muted">{{ j.prompt || '—' }}</td>
+              <td class="muted mono" style="font-size: 0.76rem">{{ shortTime(j.created_at) }}</td>
+              <td class="acts" @click.stop>
+                <button
+                  v-if="isPending(j.status)"
+                  class="btn btn-sm"
+                  :disabled="waiting === j.job_id"
+                  @click="wait(j)"
+                >
+                  Wait
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
+      <p v-else-if="!loading" class="muted empty">
+        No jobs yet — generate something in Image or Video Studio.
+      </p>
+    </div>
+
+    <!-- Right Inspector -->
+    <aside class="inspector" v-if="detail">
+      <div class="stage-bar">
+        <div class="row" style="align-items: center; gap: 0.45rem">
+          <span class="badge" :class="badgeClass(detail.status)">{{ detail.status }}</span>
+          <span class="mono muted">{{ short(detail.job_id) }}</span>
+        </div>
+        <button class="btn btn-sm btn-ghost" @click="detail = null">×</button>
+      </div>
+
+      <div class="insp-body">
+        <div v-if="mediaUrl" class="media">
+          <video v-if="isVideo" class="insp-media" controls :src="mediaUrl" />
+          <img v-else class="insp-media alpha-bg" :src="mediaUrl" alt="asset" />
+        </div>
+
+        <p v-if="detail.error" class="err">{{ detail.error }}</p>
+        <p v-if="detail.prompt" class="prompt-full">{{ detail.prompt }}</p>
+
+        <details class="json-box">
+          <summary class="muted">Raw job JSON</summary>
+          <pre class="mono">{{ pretty(detail) }}</pre>
+        </details>
+      </div>
+
       <ChainBar
         v-if="detail.job_id"
         :result="detail"
         @chain="(p) => windowDispatchChain(p)"
         @to-jobs="() => {}"
       />
-    </div>
-  </section>
+    </aside>
+  </div>
 </template>
 
 <script setup>
 import { ref, watch, onMounted, onUnmounted, computed } from 'vue'
-import { api, getToken } from '../api'
+import { api, authedContentUrl, authedThumbUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
 import ChainBar from './ChainBar.vue'
 
@@ -89,13 +125,16 @@ let timer = null
 
 const mediaUrl = computed(() => {
   if (!detail.value?.job_id) return ''
-  const t = getToken()
-  return api.libraryContentUrl(detail.value.job_id) + (t ? `?token=${encodeURIComponent(t)}` : '')
+  return authedContentUrl(detail.value.job_id)
 })
 const isVideo = computed(() => {
   const a = detail.value?.assets?.[0]
   const p = a?.local_path || a?.url || ''
-  return /\.mp4|\.webm/i.test(p) || a?.kind === 'video' || String(detail.value?.mode || '').includes('video')
+  return (
+    /\.mp4|\.webm/i.test(p) ||
+    a?.kind === 'video' ||
+    String(detail.value?.mode || '').includes('video')
+  )
 })
 
 watch(
@@ -110,13 +149,21 @@ watch(
 
 watch(autoRefresh, (v) => {
   clearInterval(timer)
-  if (v) timer = setInterval(() => {
-    if (items.value.some((j) => isPending(j.status))) load({ quiet: true })
-  }, 4000)
+  if (v)
+    timer = setInterval(() => {
+      if (items.value.some((j) => isPending(j.status))) load({ quiet: true })
+    }, 4000)
 })
 
+function thumbSrc(id) {
+  return authedThumbUrl(id)
+}
 function short(id) {
   return id?.length > 12 ? id.slice(0, 10) + '…' : id
+}
+function shortTime(ts) {
+  if (!ts) return ''
+  return String(ts).replace('T', ' ').slice(0, 19)
 }
 function pretty(o) {
   return JSON.stringify(o, null, 2)
@@ -140,7 +187,7 @@ async function load(opts = {}) {
   if (!opts.quiet) loading.value = true
   error.value = ''
   try {
-    const data = await api.jobs(40)
+    const data = await api.jobs(60)
     items.value = Array.isArray(data) ? data : data.jobs || []
   } catch (e) {
     if (!opts.quiet) {
@@ -187,64 +234,157 @@ onUnmounted(() => clearInterval(timer))
 </script>
 
 <style scoped>
-.head {
+.jobs-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  height: calc(100vh - var(--topbar-h));
+  overflow: hidden;
+}
+@media (max-width: 1024px) {
+  .jobs-shell {
+    grid-template-columns: 1fr;
+    height: auto;
+    overflow: visible;
+  }
+}
+.jobs-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.jobs-bar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 0.75rem;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(16, 21, 31, 0.72);
+}
+.jobs-bar h2 {
+  margin: 0;
+  font-size: 1rem;
 }
 .head-acts {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.65rem;
   align-items: center;
 }
 .auto {
   display: flex;
   gap: 0.35rem;
   align-items: center;
-  font-size: 0.85rem;
+  font-size: 0.82rem;
 }
-h2,
-h3 {
-  margin: 0;
+.table-wrap {
+  flex: 1;
+  overflow: auto;
 }
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 0.9rem;
+  font-size: 0.84rem;
 }
 th,
 td {
   text-align: left;
-  padding: 0.45rem 0.35rem;
+  padding: 0.45rem 0.65rem;
   border-bottom: 1px solid var(--border);
+  vertical-align: middle;
 }
 th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
   color: var(--muted);
-  font-weight: 500;
-  font-size: 0.75rem;
+  font-weight: 600;
+  font-size: 0.72rem;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.05em;
+  z-index: 2;
+}
+tbody tr {
+  cursor: pointer;
+  transition: background 0.12s;
+}
+tbody tr:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+tbody tr.active {
+  background: rgba(224, 178, 81, 0.08);
+}
+.row-thumb {
+  width: 44px;
+  height: 32px;
+  border-radius: 5px;
+  object-fit: cover;
+  display: block;
+  border: 1px solid var(--border);
+}
+.prompt-col {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .acts {
-  display: flex;
-  gap: 0.25rem;
-}
-.detail {
-  margin-top: 1rem;
-}
-pre {
-  max-height: 240px;
-  overflow: auto;
-  background: var(--bg);
-  padding: 0.75rem;
-  border-radius: 8px;
-  font-size: 0.78rem;
-}
-.media {
-  margin-top: 0.75rem;
+  white-space: nowrap;
 }
 .empty {
-  padding: 1rem 0;
+  padding: 2.5rem;
+  text-align: center;
+}
+
+.inspector {
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  height: 100%;
+  min-height: 0;
+}
+@media (max-width: 1024px) {
+  .inspector {
+    width: 100%;
+    height: auto;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
+.insp-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.9rem;
+}
+.insp-media {
+  width: 100%;
+  max-height: 340px;
+  object-fit: contain;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  margin-bottom: 0.75rem;
+}
+.prompt-full {
+  font-size: 0.85rem;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.75rem;
+  margin: 0 0 0.75rem;
+}
+.json-box summary {
+  cursor: pointer;
+  font-size: 0.8rem;
+  margin-bottom: 0.45rem;
+}
+pre {
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  padding: 0.7rem;
+  border-radius: 8px;
+  font-size: 0.74rem;
 }
 </style>

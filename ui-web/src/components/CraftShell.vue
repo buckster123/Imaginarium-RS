@@ -1,9 +1,23 @@
 <template>
-  <div>
-    <div class="mode-bar">
-      <button class="tab" :class="{ active: mode === 'image' }" @click="mode = 'image'">Image craft</button>
-      <button class="tab" :class="{ active: mode === 'video' }" @click="mode = 'video'">Video craft</button>
+  <div class="craft-shell">
+    <div class="sub-bar">
+      <div class="seg">
+        <button class="seg-btn" :class="{ active: mode === 'image' }" @click="mode = 'image'">
+          ✎ Image Craft &amp; Mask
+        </button>
+        <button class="seg-btn" :class="{ active: mode === 'video' }" @click="mode = 'video'">
+          ✂ Video Craft Timeline
+        </button>
+      </div>
+      <span class="muted sub-hint">
+        {{
+          mode === 'image'
+            ? 'Paint, crop, color-grade, or paint a hard binary mask for Nano Banana 3 fill'
+            : 'Trim, mix fades, add text overlays, and render locally with ffmpeg'
+        }}
+      </span>
     </div>
+
     <ImageCraft
       v-show="mode === 'image'"
       :chain-payload="imageChain"
@@ -51,22 +65,27 @@ watch(
 </script>
 
 <style scoped>
-.mode-bar {
+.craft-shell {
   display: flex;
-  gap: 0.4rem;
-  margin-bottom: 0.85rem;
+  flex-direction: column;
+  height: calc(100vh - var(--topbar-h));
 }
-.tab {
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--muted);
-  border-radius: 999px;
-  padding: 0.4rem 0.9rem;
-  cursor: pointer;
+@media (max-width: 1024px) {
+  .craft-shell {
+    height: auto;
+  }
 }
-.tab.active {
-  color: var(--gold);
-  border-color: var(--gold-dim);
-  background: rgba(212, 168, 75, 0.08);
+.sub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.45rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(16, 21, 31, 0.75);
+}
+.sub-hint {
+  font-size: 0.8rem;
 }
 </style>

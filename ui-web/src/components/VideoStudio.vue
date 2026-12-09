@@ -1,148 +1,221 @@
 <template>
-  <div class="grid">
-    <section class="card">
-      <h2>Video studio</h2>
-      <div class="mode-row">
-        <button
-          v-for="m in modes"
-          :key="m.id"
-          class="tab"
-          :class="{ active: mode === m.id }"
-          @click="mode = m.id"
-        >
-          {{ m.label }}
-        </button>
-      </div>
+  <div class="workstation">
+    <!-- Left Control Rail -->
+    <aside class="rail">
+      <div class="rail-scroll">
+        <div class="seg mode-seg">
+          <button
+            v-for="m in modes"
+            :key="m.id"
+            class="seg-btn"
+            :class="{ active: mode === m.id }"
+            @click="mode = m.id"
+          >
+            {{ m.label }}
+          </button>
+        </div>
 
-      <div class="field">
-        <label>Prompt</label>
-        <textarea
-          v-model="prompt"
-          placeholder="Slow orbit over hillside amphitheater…  (Ctrl+Enter)"
-          @keydown="onPromptKey"
-        />
-      </div>
+        <div class="field">
+          <div class="field-head">
+            <label>Prompt</label>
+            <span class="kbd">Ctrl+↵</span>
+          </div>
+          <textarea
+            v-model="prompt"
+            placeholder="Slow anamorphic dolly across rain-slicked basalt cliffs…"
+            @keydown="onPromptKey"
+          />
+        </div>
 
-      <div class="row">
         <div class="field">
           <label>Model</label>
           <select v-model="model">
-            <option value="">auto</option>
+            <option value="">auto (1.5 generate / video edit+extend)</option>
             <option value="1.5">grok-imagine-video-1.5 (xAI flagship)</option>
             <option value="1.5-lite">grok-imagine-video-1.5-lite (xAI fast/budget)</option>
-            <option value="video">grok-imagine-video (xAI legacy)</option>
-            <option value="omni">gemini-omni-1.2-flash (Google AV)</option>
+            <option value="video">grok-imagine-video (xAI legacy / edit / extend)</option>
+            <option value="omni">gemini-omni-1.2-flash (Google AV · up to 4K)</option>
           </select>
         </div>
-        <div class="field" v-if="mode === 't2v' || mode === 'i2v' || mode === 'r2v'">
-          <label>Duration (s)</label>
-          <input v-model.number="duration" type="number" min="1" max="15" />
+
+        <div class="grid-2">
+          <div class="field" v-if="mode === 't2v' || mode === 'i2v' || mode === 'r2v'">
+            <label>Duration (s)</label>
+            <input v-model.number="duration" type="number" min="1" max="15" />
+          </div>
+          <div class="field" v-if="mode === 'extend'">
+            <label>Extend (s)</label>
+            <input v-model.number="extDuration" type="number" min="2" max="10" />
+          </div>
+          <div class="field">
+            <label>Aspect Ratio</label>
+            <select v-model="aspect">
+              <option value="">default</option>
+              <option>16:9</option>
+              <option>21:9</option>
+              <option>9:16</option>
+              <option>1:1</option>
+              <option>5:2</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Resolution</label>
+            <select v-model="resolution">
+              <option value="720p">720p</option>
+              <option value="480p">480p</option>
+              <option value="1080p" :disabled="isR2vLike">1080p (solo T2V/I2V)</option>
+            </select>
+          </div>
         </div>
-        <div class="field" v-if="mode === 'extend'">
-          <label>Extend (s)</label>
-          <input v-model.number="extDuration" type="number" min="2" max="10" />
+
+        <div class="voices-box" v-if="mode === 't2v' || mode === 'r2v'">
+          <div class="voices-title">Preset Voices (Video 1.5 · &lt;AUDIO_0..2&gt;)</div>
+          <div class="grid-3">
+            <div class="field" v-for="i in 3" :key="'v' + i">
+              <label>Voice {{ i - 1 }}</label>
+              <select v-model="voices[i - 1]">
+                <option value="">none</option>
+                <option v-for="v in voiceIds" :key="v" :value="v">{{ v }}</option>
+              </select>
+            </div>
+          </div>
         </div>
-        <div class="field">
-          <label>Aspect</label>
-          <select v-model="aspect">
-            <option value="">default</option>
-            <option>16:9</option>
-            <option>9:16</option>
-            <option>1:1</option>
-            <option>21:9</option>
-            <option>5:2</option>
-          </select>
+
+        <div v-if="mode === 'i2v' || mode === 'edit' || mode === 'extend'" class="field">
+          <div class="field-head">
+            <label>{{ mode === 'i2v' ? 'Start image' : 'Source video' }}</label>
+            <button
+              v-if="oneFile || oneRef"
+              class="btn btn-sm btn-ghost"
+              type="button"
+              @click="clearOne"
+            >
+              Clear
+            </button>
+          </div>
+          <div
+            class="drop"
+            :class="{ drag }"
+            @dragover.prevent="drag = true"
+            @dragleave="drag = false"
+            @drop.prevent="onDropOne"
+            @click="$refs.one.click()"
+          >
+            <img
+              v-if="mode === 'i2v' && onePreviewUrl"
+              :src="onePreviewUrl"
+              class="src-preview alpha-bg"
+              alt="start frame"
+            />
+            <div>{{ oneLabel }}</div>
+            <div v-if="chainNote" class="ok mono" style="font-size: 0.76rem">{{ chainNote }}</div>
+          </div>
+          <input
+            ref="one"
+            type="file"
+            :accept="mode === 'i2v' ? 'image/*' : 'video/*'"
+            hidden
+            @change="onPickOne"
+          />
         </div>
-        <div class="field">
-          <label>Resolution</label>
-          <select v-model="resolution">
-            <option value="720p">720p</option>
-            <option value="480p">480p</option>
-            <option value="1080p" :disabled="isR2vLike">1080p (1.5 T2V/I2V)</option>
-          </select>
+
+        <div v-if="mode === 'r2v'" class="field">
+          <label>Reference images (or voices only)</label>
+          <div
+            class="drop"
+            :class="{ drag }"
+            @dragover.prevent="drag = true"
+            @dragleave="drag = false"
+            @drop.prevent="onDropRefs"
+            @click="$refs.refs.click()"
+          >
+            {{ refFiles.length ? refFiles.map((f) => f.name).join(', ') : 'Drop reference images' }}
+          </div>
+          <input ref="refs" type="file" accept="image/*" multiple hidden @change="onPickRefs" />
         </div>
+
+        <label class="check">
+          <input type="checkbox" v-model="noWait" />
+          Submit only (no_wait) — monitor in Jobs
+        </label>
       </div>
 
-      <div class="row" v-if="mode === 't2v' || mode === 'r2v'">
-        <div class="field" v-for="i in 3" :key="'v' + i">
-          <label>Voice {{ i - 1 }} {{ i === 1 ? '(1.5)' : '' }}</label>
-          <select v-model="voices[i - 1]">
-            <option value="">none</option>
-            <option v-for="v in voiceIds" :key="v" :value="v">{{ v }}</option>
-          </select>
+      <!-- Sticky Rail Footer -->
+      <div class="rail-footer">
+        <p v-if="error" class="err foot-msg">{{ error }}</p>
+        <div class="est-row">
+          <span v-if="estimate" class="muted mono est-text">
+            ≈ ${{ Number(estimate.estimated_usd).toFixed(4) }} · {{ estimate.model }}
+          </span>
+          <span v-else class="muted est-text">Ready</span>
+          <span v-if="busy" class="badge run">{{ busyMsg }}</span>
         </div>
-      </div>
-
-      <div v-if="mode === 'i2v' || mode === 'edit' || mode === 'extend'" class="field">
-        <label>{{ mode === 'i2v' ? 'Start image' : 'Source video' }}</label>
-        <div
-          class="drop"
-          :class="{ drag }"
-          @dragover.prevent="drag = true"
-          @dragleave="drag = false"
-          @drop.prevent="onDropOne"
-          @click="$refs.one.click()"
-        >
-          {{ oneLabel }}
-          <div v-if="chainNote" class="ok">{{ chainNote }}</div>
-        </div>
-        <input
-          ref="one"
-          type="file"
-          :accept="mode === 'i2v' ? 'image/*' : 'video/*'"
-          hidden
-          @change="onPickOne"
-        />
-      </div>
-
-      <div v-if="mode === 'r2v'" class="field">
-        <label>Reference images (or voices only)</label>
-        <div
-          class="drop"
-          :class="{ drag }"
-          @dragover.prevent="drag = true"
-          @dragleave="drag = false"
-          @drop.prevent="onDropRefs"
-          @click="$refs.refs.click()"
-        >
-          {{ refFiles.length ? refFiles.map((f) => f.name).join(', ') : 'Drop refs' }}
-        </div>
-        <input ref="refs" type="file" accept="image/*" multiple hidden @change="onPickRefs" />
-      </div>
-
-      <label class="check">
-        <input type="checkbox" v-model="noWait" /> Submit only (no_wait) — poll from Jobs
-      </label>
-
-      <p v-if="estimate" class="muted">
-        Est. ≈ ${{ Number(estimate.estimated_usd).toFixed(4) }} · {{ estimate.model }} ·
-        {{ estimate.note }}
-      </p>
-      <p v-if="error" class="err">{{ error }}</p>
-      <p v-if="busy" class="muted run-line">{{ busyMsg }}</p>
-
-      <div class="row">
-        <button class="btn" :disabled="busy" @click="refreshEstimate">Estimate</button>
-        <button class="btn btn-primary" :disabled="busy || !canRun" @click="run">
-          {{ busy ? 'Working…' : 'Run' }}
+        <button class="btn btn-primary run-btn" :disabled="busy || !canRun" @click="run">
+          {{ busy ? busyMsg || 'Working…' : runLabel }}
         </button>
       </div>
-    </section>
+    </aside>
 
-    <section class="card" v-if="result">
-      <h3>
-        Result <span class="badge" :class="badgeClass(result.status)">{{ result.status }}</span>
-      </h3>
-      <p class="mono muted">job {{ result.job_id }}</p>
-      <video v-if="videoSrc" class="thumb" controls :src="videoSrc" />
-      <ChainBar :result="result" @chain="emitChain" @to-jobs="emitJobs" />
+    <!-- Right Cinema Theater Stage -->
+    <section class="stage-pane">
+      <div class="stage-bar">
+        <div class="stage-meta">
+          <template v-if="result">
+            <span class="badge" :class="badgeClass(result.status)">{{ result.status }}</span>
+            <span v-if="result.model" class="badge mono">{{ result.model }}</span>
+            <span class="mono muted job-id">{{ result.job_id }}</span>
+          </template>
+          <span v-else class="muted">Cinema Viewport</span>
+        </div>
+      </div>
+
+      <div class="stage-canvas">
+        <div v-if="busy && !result" class="empty-stage">
+          <div class="spinner"></div>
+          <p class="gold">{{ busyMsg || 'Rendering video…' }}</p>
+          <p class="muted">Video jobs can take 30–120s — or enable no_wait to batch in parallel</p>
+        </div>
+
+        <div v-else-if="!result" class="empty-stage">
+          <div class="empty-icon">▶</div>
+          <h3>Cinema Viewport</h3>
+          <p class="muted">
+            Generate from text, animate a still via <strong>I2V</strong>, or pick any recent clip
+            from the filmstrip below.
+          </p>
+        </div>
+
+        <div v-else class="video-wrap">
+          <video v-if="videoSrc" class="hero-video" controls autoplay loop :src="videoSrc" />
+          <p v-else class="muted">Job submitted ({{ result.status }}) — track progress in Jobs.</p>
+        </div>
+      </div>
+
+      <ChainBar v-if="result" :result="result" @chain="emitChain" @to-jobs="emitJobs" />
+
+      <div class="filmstrip" v-if="recentVideos.length">
+        <span class="film-label muted">Recent</span>
+        <div class="film-scroll">
+          <button
+            v-for="j in recentVideos"
+            :key="j.job_id"
+            class="film-item"
+            :class="{ active: result?.job_id === j.job_id }"
+            type="button"
+            :title="`${j.model || j.mode} · ${j.job_id}`"
+            @click="inspectJob(j)"
+          >
+            <img :src="thumbSrc(j.job_id)" loading="lazy" alt="" />
+          </button>
+        </div>
+      </div>
     </section>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted } from 'vue'
-import { api, authedContentUrl, fileToDataUrl } from '../api'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { api, authedContentUrl, authedThumbUrl, fileToDataUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
 import ChainBar from './ChainBar.vue'
 
@@ -170,7 +243,8 @@ const voices = ref(['', '', ''])
 const voiceIds = ['eve', 'ara', 'leo', 'rex']
 const noWait = ref(false)
 const oneFile = ref(null)
-const oneDataUrl = ref('')
+const oneRef = ref('')
+const onePreviewUrl = ref('')
 const chainNote = ref('')
 const refFiles = ref([])
 const drag = ref(false)
@@ -178,14 +252,15 @@ const busy = ref(false)
 const busyMsg = ref('')
 const error = ref('')
 const result = ref(null)
+const recentVideos = ref([])
 const estimate = ref(null)
 let tickTimer = null
 let startedAt = 0
 
 const oneLabel = computed(() => {
   if (oneFile.value) return oneFile.value.name
-  if (oneDataUrl.value) return 'Loaded from library job'
-  return 'Drop or choose file'
+  if (oneRef.value) return 'Loaded from library'
+  return mode.value === 'i2v' ? 'Drop or choose start image' : 'Drop or choose source video'
 })
 
 const selectedVoices = computed(() => voices.value.filter(Boolean))
@@ -195,8 +270,8 @@ const isR2vLike = computed(
 
 const canRun = computed(() => {
   if (mode.value === 'edit' || mode.value === 'extend')
-    return (!!oneFile.value || !!oneDataUrl.value) && !!prompt.value.trim()
-  if (mode.value === 'i2v') return !!oneFile.value || !!oneDataUrl.value
+    return (!!oneFile.value || !!oneRef.value) && !!prompt.value.trim()
+  if (mode.value === 'i2v') return !!oneFile.value || !!oneRef.value
   if (mode.value === 'r2v')
     return (
       !!prompt.value.trim() && (refFiles.value.length > 0 || selectedVoices.value.length > 0)
@@ -204,12 +279,21 @@ const canRun = computed(() => {
   return !!prompt.value.trim()
 })
 
+const runLabel = computed(() => {
+  if (mode.value === 'i2v') return 'Animate Image → Video'
+  if (mode.value === 'extend') return 'Extend Clip'
+  if (mode.value === 'edit') return 'Edit Video'
+  if (mode.value === 'r2v') return 'Generate Reference Video'
+  return 'Generate Video'
+})
+
 const videoSrc = computed(() => {
-  if (!result.value?.job_id) return ''
+  const st = String(result.value?.status || '').toLowerCase()
+  if (!result.value?.job_id || (st !== 'done' && st !== 'completed')) return ''
   return authedContentUrl(result.value.job_id)
 })
 
-watch([mode, duration, model, aspect, resolution, selectedVoices], () => {
+watch([mode, duration, extDuration, model, aspect, resolution, selectedVoices], () => {
   if (isR2vLike.value && resolution.value === '1080p') resolution.value = '720p'
   savePrefs()
   refreshEstimate()
@@ -221,13 +305,13 @@ watch(
     if (!p) return
     if (p.action === 'i2v') {
       mode.value = 'i2v'
-      await loadJobMedia(p.result, 'image', p.assetIndex || 0)
+      loadJobMedia(p.result, p.assetIndex || 0)
     } else if (p.action === 'extend') {
       mode.value = 'extend'
-      await loadJobMedia(p.result, 'video', p.assetIndex || 0)
+      loadJobMedia(p.result, p.assetIndex || 0)
     } else if (p.action === 'video-edit') {
       mode.value = 'edit'
-      await loadJobMedia(p.result, 'video', p.assetIndex || 0)
+      loadJobMedia(p.result, p.assetIndex || 0)
     }
     emit('chain-consumed')
   }
@@ -261,35 +345,64 @@ function loadPrefs() {
   }
 }
 
-async function loadJobMedia(job, _kind, assetIndex = 0) {
+function clearOne() {
+  if (onePreviewUrl.value && onePreviewUrl.value.startsWith('blob:')) {
+    URL.revokeObjectURL(onePreviewUrl.value)
+  }
   oneFile.value = null
-  oneDataUrl.value = ''
+  oneRef.value = ''
+  onePreviewUrl.value = ''
   chainNote.value = ''
+}
+
+function loadJobMedia(job, assetIndex = 0) {
+  clearOne()
+  if (!job?.job_id) return
+  oneRef.value = assetIndex > 0 ? `library:${job.job_id}#${assetIndex}` : `library:${job.job_id}`
+  onePreviewUrl.value = authedContentUrl(job.job_id, assetIndex)
+  const idxTag = assetIndex > 0 ? `#${assetIndex}` : ''
+  chainNote.value = `${job.job_id.slice(0, 12)}…${idxTag}`
+}
+
+async function loadRecent() {
   try {
-    const url = authedContentUrl(job.job_id, assetIndex)
-    const res = await fetch(url)
-    if (!res.ok) throw new Error(`load asset HTTP ${res.status}`)
-    const blob = await res.blob()
-    const dataUrl = await new Promise((resolve, reject) => {
-      const r = new FileReader()
-      r.onload = () => resolve(r.result)
-      r.onerror = reject
-      r.readAsDataURL(blob)
-    })
-    oneDataUrl.value = dataUrl
-    const idxTag = assetIndex > 0 ? `#${assetIndex}` : ''
-    chainNote.value = `From job ${job.job_id.slice(0, 12)}…${idxTag}`
-    toastOk('Media loaded from library')
+    const data = await api.jobs(30)
+    const list = Array.isArray(data) ? data : data.jobs || []
+    recentVideos.value = list
+      .filter((j) => {
+        const m = String(j.mode || '').toLowerCase()
+        const st = String(j.status || '').toLowerCase()
+        return (
+          (st === 'done' || st === 'completed') &&
+          (m.includes('video') ||
+            m.includes('t2v') ||
+            m.includes('i2v') ||
+            m.includes('extend') ||
+            m === 'craft')
+        )
+      })
+      .slice(0, 14)
+  } catch {
+    /* ignore */
+  }
+}
+
+async function inspectJob(j) {
+  try {
+    result.value = await api.job(j.job_id)
   } catch (e) {
     toastErr(e.message || String(e))
   }
 }
 
+function thumbSrc(id) {
+  return authedThumbUrl(id)
+}
+
 async function refreshEstimate() {
   try {
     const m =
-      model.value ||
-      (mode.value === 'edit' || mode.value === 'extend' ? 'video' : '1.5')
+      model.value || (mode.value === 'edit' || mode.value === 'extend' ? 'video' : '1.5')
     const d = mode.value === 'extend' ? extDuration.value : duration.value
     estimate.value = await api.estimate({
       kind: 'video',
@@ -302,16 +415,18 @@ async function refreshEstimate() {
   }
 }
 
+function setOneFile(f) {
+  clearOne()
+  if (!f) return
+  oneFile.value = f
+  if (f.type.startsWith('image/')) onePreviewUrl.value = URL.createObjectURL(f)
+}
 function onPickOne(e) {
-  oneFile.value = e.target.files?.[0] || null
-  oneDataUrl.value = ''
-  chainNote.value = ''
+  setOneFile(e.target.files?.[0] || null)
 }
 function onDropOne(e) {
   drag.value = false
-  oneFile.value = e.dataTransfer.files?.[0] || null
-  oneDataUrl.value = ''
-  chainNote.value = ''
+  setOneFile(e.dataTransfer.files?.[0] || null)
 }
 function onPickRefs(e) {
   refFiles.value = [...(e.target.files || [])]
@@ -342,7 +457,7 @@ function setBusy(v, msg) {
     clearInterval(tickTimer)
     tickTimer = setInterval(() => {
       const s = Math.round((Date.now() - startedAt) / 1000)
-      busyMsg.value = `Working… ${s}s (video can take a bit)`
+      busyMsg.value = `Working… ${s}s`
       emit('busy', { busy: true, label: `${s}s` })
     }, 500)
   } else {
@@ -360,7 +475,7 @@ function emitJobs(job) {
 }
 
 async function oneMedia() {
-  if (oneDataUrl.value) return oneDataUrl.value
+  if (oneRef.value) return oneRef.value
   if (oneFile.value) return fileToDataUrl(oneFile.value)
   throw new Error('media required')
 }
@@ -369,7 +484,6 @@ async function run() {
   error.value = ''
   if (!canRun.value) return
   setBusy(true, 'Working…')
-  result.value = null
   try {
     const bodyBase = {
       prompt: prompt.value || undefined,
@@ -378,19 +492,20 @@ async function run() {
       aspect_ratio: aspect.value || undefined,
       resolution: resolution.value || undefined,
     }
+    let out
     if (mode.value === 't2v') {
-      result.value = await api.videoGen({
+      out = await api.videoGen({
         ...bodyBase,
         duration: duration.value,
         reference_audios: selectedVoices.value.length ? selectedVoices.value : undefined,
       })
     } else if (mode.value === 'i2v') {
       const image = await oneMedia()
-      result.value = await api.videoGen({ ...bodyBase, image, duration: duration.value })
+      out = await api.videoGen({ ...bodyBase, image, duration: duration.value })
     } else if (mode.value === 'r2v') {
       const reference_images = []
       for (const f of refFiles.value) reference_images.push(await fileToDataUrl(f))
-      result.value = await api.videoGen({
+      out = await api.videoGen({
         ...bodyBase,
         reference_images: reference_images.length ? reference_images : undefined,
         reference_audios: selectedVoices.value.length ? selectedVoices.value : undefined,
@@ -398,7 +513,7 @@ async function run() {
       })
     } else if (mode.value === 'edit') {
       const video = await oneMedia()
-      result.value = await api.videoEdit({
+      out = await api.videoEdit({
         prompt: prompt.value,
         video,
         model: model.value || undefined,
@@ -406,7 +521,7 @@ async function run() {
       })
     } else {
       const video = await oneMedia()
-      result.value = await api.videoExtend({
+      out = await api.videoExtend({
         prompt: prompt.value,
         video,
         duration: extDuration.value,
@@ -414,8 +529,9 @@ async function run() {
         no_wait: noWait.value,
       })
     }
-    toastOk(`Video ${result.value.status || 'submitted'}`)
-    emit('done', result.value)
+    result.value = out
+    emit('done', out)
+    loadRecent()
   } catch (e) {
     error.value = e.message || String(e)
     toastErr(error.value)
@@ -427,51 +543,198 @@ async function run() {
 onMounted(() => {
   loadPrefs()
   refreshEstimate()
+  loadRecent()
+})
+
+onUnmounted(() => {
+  clearOne()
+  clearInterval(tickTimer)
 })
 </script>
 
 <style scoped>
-.grid {
-  display: grid;
-  gap: 1rem;
-  grid-template-columns: 1.2fr 1fr;
+.mode-seg {
+  width: 100%;
+  margin-bottom: 0.85rem;
 }
-@media (max-width: 900px) {
-  .grid {
-    grid-template-columns: 1fr;
-  }
+.mode-seg .seg-btn {
+  flex: 1;
+  text-align: center;
+  padding: 0.4rem 0.25rem;
 }
-h2,
-h3 {
-  margin: 0 0 0.75rem;
-}
-.mode-row {
+.field-head {
   display: flex;
-  gap: 0.35rem;
-  margin-bottom: 1rem;
-  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
 }
-.tab {
-  background: transparent;
+.voices-box {
   border: 1px solid var(--border);
-  color: var(--muted);
-  border-radius: 999px;
-  padding: 0.35rem 0.75rem;
-  cursor: pointer;
+  border-radius: 10px;
+  padding: 0.6rem 0.7rem 0.2rem;
+  margin-bottom: 0.75rem;
+  background: rgba(255, 255, 255, 0.02);
 }
-.tab.active {
-  color: var(--gold);
-  border-color: var(--gold-dim);
+.voices-title {
+  font-size: 0.7rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 0.45rem;
+}
+.grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+.src-preview {
+  max-height: 92px;
+  max-width: 100%;
+  border-radius: 6px;
+  margin-bottom: 0.4rem;
+  object-fit: contain;
 }
 .check {
   display: flex;
-  gap: 0.5rem;
+  gap: 0.45rem;
   align-items: center;
-  margin: 0.5rem 0 1rem;
+  margin: 0.4rem 0;
   color: var(--muted);
+  font-size: 0.84rem;
+  cursor: pointer;
+}
+.est-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.est-text {
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.foot-msg {
+  margin: 0;
+  font-size: 0.8rem;
+}
+.run-btn {
+  width: 100%;
+  padding: 0.62rem 1rem;
   font-size: 0.9rem;
 }
-.run-line {
-  color: var(--warn);
+
+.stage-meta {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.job-id {
+  font-size: 0.78rem;
+}
+.video-wrap {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.hero-video {
+  max-width: 100%;
+  max-height: calc(100vh - 245px);
+  width: 100%;
+  border-radius: 10px;
+  background: #000;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+  border: 1px solid var(--border);
+}
+.empty-stage {
+  text-align: center;
+  max-width: 420px;
+  padding: 2rem 1rem;
+}
+.empty-icon {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 0.85rem;
+  border-radius: 14px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(224, 178, 81, 0.28);
+  color: var(--gold);
+  font-size: 1.35rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.empty-stage h3 {
+  margin: 0 0 0.4rem;
+}
+.empty-stage p {
+  margin: 0.25rem 0;
+  font-size: 0.86rem;
+}
+.spinner {
+  width: 34px;
+  height: 34px;
+  margin: 0 auto 0.85rem;
+  border: 3px solid var(--border-strong);
+  border-top-color: var(--gold);
+  border-radius: 50%;
+  animation: spin 0.85s linear infinite;
+}
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.filmstrip {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  padding: 0.5rem 0.9rem;
+  border-top: 1px solid var(--border);
+  background: rgba(10, 13, 19, 0.92);
+}
+.film-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  flex-shrink: 0;
+}
+.film-scroll {
+  display: flex;
+  gap: 0.45rem;
+  overflow-x: auto;
+  padding: 2px 0;
+}
+.film-item {
+  width: 78px;
+  height: 48px;
+  padding: 0;
+  border-radius: 7px;
+  overflow: hidden;
+  border: 1.5px solid var(--border);
+  background: #05070b;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: border-color 0.14s, transform 0.1s;
+}
+.film-item:hover {
+  border-color: var(--gold-dim);
+  transform: translateY(-1px);
+}
+.film-item.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(224, 178, 81, 0.25);
+}
+.film-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 </style>

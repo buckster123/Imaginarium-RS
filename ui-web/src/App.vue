@@ -2,31 +2,45 @@
   <div class="shell">
     <header class="top">
       <div class="brand">
-        <span class="mark">🏛️</span>
-        <div>
+        <span class="mark" aria-hidden="true">◆</span>
+        <div class="brand-text">
           <h1>Imaginarium</h1>
-          <p class="tag">local-first · xAI Imagine + Google Nano Banana 3 studio</p>
+          <span class="studio-pill">Studio+</span>
         </div>
       </div>
-      <nav v-if="authed" class="tabs">
+
+      <nav v-if="authed" class="seg nav-seg" aria-label="Primary studio navigation">
         <button
           v-for="t in tabs"
           :key="t.id"
-          class="tab"
+          class="seg-btn"
           :class="{ active: tab === t.id }"
           @click="tab = t.id"
         >
+          <span class="nav-ico" aria-hidden="true">{{ t.icon }}</span>
           {{ t.label }}
         </button>
       </nav>
+
       <div class="top-right" v-if="authed">
-        <span v-if="globalBusy" class="badge run">working… {{ busyLabel }}</span>
-        <span class="badge mono" title="Node health">{{ healthLabel }}</span>
-        <button class="btn btn-ghost" @click="logout">Lock</button>
+        <span v-if="globalBusy" class="badge run pulse">● {{ busyLabel || 'working…' }}</span>
+        <div class="providers" v-if="providers.length" title="Configured upstream providers on this node">
+          <span
+            v-for="p in providers"
+            :key="p.id"
+            class="badge"
+            :class="p.configured ? 'done' : ''"
+          >
+            <span class="dot" :class="{ on: p.configured }"></span>
+            {{ p.id === 'xai' ? 'xAI' : p.id === 'google' ? 'Google' : p.id }}
+          </span>
+        </div>
+        <span class="badge mono hide-sm" title="Node health">{{ healthLabel }}</span>
+        <button class="btn btn-sm btn-ghost" @click="logout" title="Clear session token">Lock</button>
       </div>
     </header>
 
-    <main class="main">
+    <main class="main" :class="{ padded: isPaddedTab }">
       <TokenGate v-if="!authed" @unlocked="onUnlock" />
       <template v-else>
         <ImageStudio
@@ -52,21 +66,18 @@
           @busy="onBusy"
           @chain-consumed="craftChain = null"
         />
-        <JobBoard v-if="tab === 'jobs'" :flash="flashJob" @select="selectedJob = $event" />
-        <LibraryView v-else-if="tab === 'library'" />
+        <LibraryView v-if="tab === 'library'" />
+        <JobBoard v-else-if="tab === 'jobs'" :flash="flashJob" @select="selectedJob = $event" />
         <SettingsView v-else-if="tab === 'settings'" />
       </template>
     </main>
 
-    <footer class="foot muted">
-      Imaginarium-RS · BYOK xAI + Google Gemini · Studio+ Craft · ApexOS-compatible LAN tokens · no cloud UI
-    </footer>
     <ToastHost />
   </div>
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { api, clearToken, getToken } from './api'
 import { toastOk, toastErr } from './toast'
 import TokenGate from './components/TokenGate.vue'
@@ -79,17 +90,18 @@ import SettingsView from './components/SettingsView.vue'
 import ToastHost from './components/ToastHost.vue'
 
 const tabs = [
-  { id: 'image', label: 'Image' },
-  { id: 'video', label: 'Video' },
-  { id: 'craft', label: 'Craft' },
-  { id: 'jobs', label: 'Jobs' },
-  { id: 'library', label: 'Library' },
-  { id: 'settings', label: 'Settings' },
+  { id: 'image', label: 'Image', icon: '✦' },
+  { id: 'video', label: 'Video', icon: '▶' },
+  { id: 'craft', label: 'Craft', icon: '✎' },
+  { id: 'library', label: 'Library', icon: '⊞' },
+  { id: 'jobs', label: 'Jobs', icon: '≡' },
+  { id: 'settings', label: 'Settings', icon: '⚙' },
 ]
 
 const authed = ref(false)
 const tab = ref('image')
 const healthLabel = ref('…')
+const providers = ref([])
 const flashJob = ref(null)
 const selectedJob = ref(null)
 const globalBusy = ref(false)
@@ -100,19 +112,31 @@ const craftChain = ref(null)
 const imageRef = ref(null)
 const videoRef = ref(null)
 
+const isPaddedTab = computed(() => !authed.value || tab.value === 'settings')
+
 async function probe() {
   try {
     const h = await api.health()
-    healthLabel.value = `${h.product || 'ok'} v${h.version || '?'}`
+    healthLabel.value = `v${h.version || '?'}`
   } catch {
     healthLabel.value = 'offline'
+  }
+}
+
+async function fetchProviders() {
+  try {
+    const data = await api.models()
+    providers.value = Array.isArray(data?.providers) ? data.providers : []
+  } catch {
+    providers.value = []
   }
 }
 
 async function tryAuth() {
   if (!getToken()) {
     try {
-      await api.models()
+      const data = await api.models()
+      providers.value = Array.isArray(data?.providers) ? data.providers : []
       authed.value = true
       return
     } catch {
@@ -121,7 +145,8 @@ async function tryAuth() {
     }
   }
   try {
-    await api.models()
+    const data = await api.models()
+    providers.value = Array.isArray(data?.providers) ? data.providers : []
     authed.value = true
   } catch (e) {
     if (e.status === 401) {
@@ -134,21 +159,26 @@ async function tryAuth() {
   }
 }
 
-function onUnlock() {
+async function onUnlock() {
   authed.value = true
   toastOk('Studio unlocked')
-  probe()
+  await Promise.all([probe(), fetchProviders()])
 }
 
 function logout() {
   clearToken()
   authed.value = false
+  providers.value = []
   toastOk('Locked')
 }
 
 function onJob(job) {
   flashJob.value = job
-  toastOk(`Job ${job.status || 'done'}: ${String(job.job_id || '').slice(0, 12)}…`)
+  if (job?.ok === false) {
+    toastErr(job.error || `Job failed: ${String(job.job_id || '').slice(0, 12)}…`)
+  } else {
+    toastOk(`Job ${job.status || 'done'}: ${String(job.job_id || '').slice(0, 12)}…`)
+  }
 }
 
 function onBusy({ busy, label }) {
@@ -163,7 +193,7 @@ function handleChain(payload) {
     tab.value = 'video'
     toastOk(
       action === 'i2v'
-        ? 'Loaded still → Video I2V'
+        ? 'Loaded image → Video I2V'
         : action === 'extend'
           ? 'Loaded clip → Extend'
           : 'Loaded clip → AI edit'
@@ -196,7 +226,7 @@ function handleChain(payload) {
   } else if (action === 'craft' || action === 'image-craft') {
     craftChain.value = { action, result, assetIndex: payload.assetIndex }
     tab.value = 'craft'
-    toastOk('Loaded still → Image craft')
+    toastOk('Loaded image → Image craft')
   } else if (action === 'video-craft' || action === 'craft-video') {
     craftChain.value = { action, result }
     tab.value = 'craft'
@@ -204,105 +234,153 @@ function handleChain(payload) {
   }
 }
 
-function onKey(e) {
-  if (e.key === 'Escape') {
-    // toasts self-dismiss; Esc focuses nothing special
-  }
+function onChainEvent(ev) {
+  handleChain(ev.detail)
+}
+function onToJobsEvent(ev) {
+  flashJob.value = ev.detail
+  tab.value = 'jobs'
 }
 
-// expose chain handler to children via provide would be cleaner — children emit chain to parent
-// Image/Video emit 'chain' to App — wire below by listening... actually ChainBar is inside studios
-// Studios will emit 'chain' up
-
 onMounted(async () => {
-  window.addEventListener('keydown', onKey)
-  // listen for chain from studios via custom event bus-lite
-  window.addEventListener('imaginarium-chain', (ev) => handleChain(ev.detail))
-  window.addEventListener('imaginarium-to-jobs', (ev) => {
-    flashJob.value = ev.detail
-    tab.value = 'jobs'
-  })
+  window.addEventListener('imaginarium-chain', onChainEvent)
+  window.addEventListener('imaginarium-to-jobs', onToJobsEvent)
   await probe()
   await tryAuth()
 })
 
 onUnmounted(() => {
-  window.removeEventListener('keydown', onKey)
+  window.removeEventListener('imaginarium-chain', onChainEvent)
+  window.removeEventListener('imaginarium-to-jobs', onToJobsEvent)
 })
 </script>
 
 <style scoped>
 .shell {
-  min-height: 100%;
+  min-height: 100vh;
+  width: 100%;
   display: flex;
   flex-direction: column;
-  max-width: 1200px;
-  margin: 0 auto;
-  padding: 1rem 1.25rem 2rem;
 }
+
 .top {
+  position: sticky;
+  top: 0;
+  z-index: 500;
+  min-height: var(--topbar-h);
   display: flex;
   align-items: center;
-  gap: 1.25rem;
+  justify-content: space-between;
+  gap: 1rem;
   flex-wrap: wrap;
-  margin-bottom: 1.25rem;
-  padding-bottom: 1rem;
+  padding: 0.45rem 1.15rem;
+  background: rgba(11, 15, 22, 0.88);
+  backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
 }
+
 .brand {
   display: flex;
-  gap: 0.75rem;
+  gap: 0.55rem;
   align-items: center;
 }
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: linear-gradient(135deg, #e7bd62, #9e6f1e);
+  color: #161005;
+  font-size: 0.95rem;
+  font-weight: 800;
+  box-shadow: 0 2px 10px rgba(224, 178, 81, 0.25);
+}
+
+.brand-text {
+  display: flex;
+  align-items: baseline;
+  gap: 0.45rem;
+}
+
 .brand h1 {
   margin: 0;
-  font-size: 1.35rem;
+  font-size: 1.06rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.studio-pill {
+  font-size: 0.68rem;
   font-weight: 650;
-  letter-spacing: 0.02em;
-}
-.mark {
-  font-size: 1.8rem;
-  line-height: 1;
-}
-.tag {
-  margin: 0.1rem 0 0;
-  font-size: 0.78rem;
-  color: var(--muted);
-}
-.tabs {
-  display: flex;
-  gap: 0.35rem;
-  flex: 1;
-  flex-wrap: wrap;
-}
-.tab {
-  background: transparent;
-  border: 1px solid transparent;
-  color: var(--muted);
-  padding: 0.45rem 0.85rem;
-  border-radius: 999px;
-  cursor: pointer;
-}
-.tab:hover {
-  color: var(--text);
-}
-.tab.active {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
   color: var(--gold);
-  border-color: var(--gold-dim);
-  background: rgba(212, 168, 75, 0.08);
+  background: var(--gold-soft);
+  border: 1px solid rgba(224, 178, 81, 0.28);
+  border-radius: 999px;
+  padding: 0.06rem 0.42rem;
 }
+
+.nav-seg {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.nav-ico {
+  font-size: 0.8em;
+  margin-right: 0.22rem;
+  opacity: 0.85;
+}
+
 .top-right {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-left: auto;
+  gap: 0.45rem;
 }
+
+.providers {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+  opacity: 0.5;
+}
+.dot.on {
+  background: var(--ok);
+  opacity: 1;
+  box-shadow: 0 0 6px rgba(92, 212, 139, 0.6);
+}
+
+.pulse {
+  animation: pulse 1.6s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.65; }
+}
+
 .main {
   flex: 1;
+  min-height: 0;
+  width: 100%;
 }
-.foot {
-  margin-top: 2rem;
-  font-size: 0.75rem;
-  text-align: center;
+.main.padded {
+  padding: 1.25rem;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
+@media (max-width: 760px) {
+  .hide-sm {
+    display: none;
+  }
 }
 </style>

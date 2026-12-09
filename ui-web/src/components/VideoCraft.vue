@@ -1,99 +1,117 @@
 <template>
   <div class="vcraft">
-    <aside class="tools card">
-      <h2>Video craft</h2>
-      <p class="muted tip">Kdenlive-light · ffmpeg on the fat node</p>
+    <aside class="rail">
+      <div class="rail-scroll">
+        <div class="field">
+          <label>Add clip from job ID</label>
+          <div class="row">
+            <input v-model="jobInput" class="grow" placeholder="paste job ULID" @keydown.enter="addJob" />
+            <button class="btn btn-sm" @click="addJob">Add</button>
+          </div>
+          <button class="btn btn-sm" style="margin-top: 0.35rem" @click="loadRecentVideos">
+            + Pull recent video jobs
+          </button>
+        </div>
 
-      <div class="field">
-        <label>Add clip from job id</label>
+        <div v-if="clips.length" class="clip-list">
+          <div
+            v-for="(c, i) in clips"
+            :key="c.uid"
+            class="clip card"
+            :class="{ selected: selected === i }"
+            @click="selectClip(i)"
+          >
+            <div class="clip-head">
+              <span class="mono">#{{ i + 1 }} · {{ short(c.job_id) }}</span>
+              <div class="row" style="gap: 0.2rem">
+                <button class="btn btn-sm btn-ghost" :disabled="i === 0" @click.stop="move(i, -1)">↑</button>
+                <button class="btn btn-sm btn-ghost" :disabled="i === clips.length - 1" @click.stop="move(i, 1)">↓</button>
+                <button class="btn btn-sm btn-ghost" @click.stop="removeClip(i)">×</button>
+              </div>
+            </div>
+            <div class="grid-3">
+              <div class="field">
+                <label>In (s)</label>
+                <input type="number" min="0" step="0.1" v-model.number="c.in_s" />
+              </div>
+              <div class="field">
+                <label>Out (s)</label>
+                <input type="number" min="0" step="0.1" v-model.number="c.out_s" placeholder="end" />
+              </div>
+              <div class="field">
+                <label>Gain dB</label>
+                <input type="number" step="0.5" v-model.number="c.gain_db" />
+              </div>
+            </div>
+          </div>
+        </div>
+        <p v-else class="muted tip">Add library video jobs above, trim/order them, and render locally.</p>
+
+        <div class="grid-2">
+          <div class="field"><label>Audio fade in {{ audioIn }}s</label>
+            <input type="range" min="0" max="3" step="0.05" v-model.number="audioIn" /></div>
+          <div class="field"><label>Audio fade out {{ audioOut }}s</label>
+            <input type="range" min="0" max="3" step="0.05" v-model.number="audioOut" /></div>
+          <div class="field"><label>Video fade in {{ videoIn }}s</label>
+            <input type="range" min="0" max="3" step="0.05" v-model.number="videoIn" /></div>
+          <div class="field"><label>Video fade out {{ videoOut }}s</label>
+            <input type="range" min="0" max="3" step="0.05" v-model.number="videoOut" /></div>
+        </div>
+
+        <div class="field">
+          <label>Text overlay (optional)</label>
+          <input v-model="overlayText" placeholder="Opening title or caption" />
+        </div>
+        <div class="grid-2" v-if="overlayText.trim()">
+          <div class="field"><label>Start (s)</label><input type="number" min="0" step="0.1" v-model.number="ovStart" /></div>
+          <div class="field"><label>End (s)</label><input type="number" min="0" step="0.1" v-model.number="ovEnd" /></div>
+        </div>
+
+        <div class="field"><label>Note</label><input v-model="note" placeholder="Master cut v1" /></div>
+      </div>
+
+      <div class="rail-footer">
+        <p v-if="error" class="err" style="margin: 0">{{ error }}</p>
+        <p v-if="lastId" class="ok mono" style="margin: 0; font-size: 0.76rem">Saved {{ lastId }}</p>
+        <button class="btn btn-primary" style="width: 100%" :disabled="!clips.length || busy" @click="render()">
+          {{ busy ? busyMsg : 'Render Timeline → Library' }}
+        </button>
         <div class="row">
-          <input v-model="jobInput" class="grow" placeholder="paste job ULID" @keydown.enter="addJob" />
-          <button class="btn" @click="addJob">Add</button>
-        </div>
-        <button class="btn" @click="loadRecentVideos">From recent jobs</button>
-      </div>
-
-      <div v-if="clips.length" class="clip-list">
-        <div v-for="(c, i) in clips" :key="c.uid" class="clip card">
-          <div class="clip-head">
-            <span class="mono">{{ short(c.job_id) }}</span>
-            <button class="btn btn-ghost" @click="removeClip(i)">×</button>
-          </div>
-          <div class="row">
-            <div class="field">
-              <label>In (s)</label>
-              <input type="number" min="0" step="0.1" v-model.number="c.in_s" />
-            </div>
-            <div class="field">
-              <label>Out (s)</label>
-              <input type="number" min="0" step="0.1" v-model.number="c.out_s" placeholder="end" />
-            </div>
-            <div class="field">
-              <label>Gain dB</label>
-              <input type="number" step="0.5" v-model.number="c.gain_db" />
-            </div>
-          </div>
-          <div class="row">
-            <button class="btn btn-ghost" :disabled="i === 0" @click="move(i, -1)">↑</button>
-            <button class="btn btn-ghost" :disabled="i === clips.length - 1" @click="move(i, 1)">↓</button>
-          </div>
+          <button class="btn btn-sm grow" :disabled="!clips.length || busy" @click="renderThen('extend')">
+            Render → Extend
+          </button>
+          <button class="btn btn-sm grow" :disabled="!clips.length || busy" @click="renderThen('video-edit')">
+            Render → AI Edit
+          </button>
         </div>
       </div>
-      <p v-else class="muted">Add one or more library video jobs, set trims, render.</p>
-
-      <div class="field"><label>Audio fade in {{ audioIn }}s</label>
-        <input type="range" min="0" max="3" step="0.05" v-model.number="audioIn" /></div>
-      <div class="field"><label>Audio fade out {{ audioOut }}s</label>
-        <input type="range" min="0" max="3" step="0.05" v-model.number="audioOut" /></div>
-      <div class="field"><label>Video fade in {{ videoIn }}s</label>
-        <input type="range" min="0" max="3" step="0.05" v-model.number="videoIn" /></div>
-      <div class="field"><label>Video fade out {{ videoOut }}s</label>
-        <input type="range" min="0" max="3" step="0.05" v-model.number="videoOut" /></div>
-
-      <div class="field">
-        <label>Text overlay (optional)</label>
-        <input v-model="overlayText" placeholder="frenship protocol" />
-      </div>
-      <div class="row">
-        <div class="field"><label>Start s</label><input type="number" min="0" step="0.1" v-model.number="ovStart" /></div>
-        <div class="field"><label>End s</label><input type="number" min="0" step="0.1" v-model.number="ovEnd" /></div>
-      </div>
-
-      <div class="field"><label>Note</label><input v-model="note" placeholder="laundry rave cut" /></div>
-
-      <p v-if="error" class="err">{{ error }}</p>
-      <button class="btn btn-primary" :disabled="!clips.length || busy" @click="render()">
-        {{ busy ? busyMsg : 'Render → library' }}
-      </button>
-      <div class="row loop-row">
-        <button class="btn btn-primary" :disabled="!clips.length || busy" @click="renderThen('extend')">
-          Render → Extend
-        </button>
-        <button class="btn" :disabled="!clips.length || busy" @click="renderThen('video-edit')">
-          Render → AI edit
-        </button>
-      </div>
-      <p v-if="lastId" class="ok mono">Saved {{ lastId }}</p>
-      <p class="muted tip" style="margin-top: 0.5rem">
-        Loop: trim/fade → extend · AI edit the cut · craft still → I2V
-      </p>
     </aside>
 
-    <section class="preview card">
-      <h3>Preview source</h3>
-      <p class="muted" v-if="!selected">Select a clip or render to preview output.</p>
-      <video v-if="previewUrl" class="vid" controls :src="previewUrl" />
-      <div class="row" style="margin-top: 0.75rem">
-        <button
-          v-for="(c, i) in clips"
-          :key="c.uid"
-          class="btn"
-          :class="{ 'btn-primary': selected === i }"
-          @click="selectClip(i)"
-        >
-          Clip {{ i + 1 }}
-        </button>
+    <section class="stage-pane">
+      <div class="stage-bar">
+        <span class="muted">
+          {{ result ? `Rendered ${result.job_id}` : selected != null ? `Previewing Clip #${selected + 1}` : 'Timeline Monitor' }}
+        </span>
+        <div class="row" v-if="clips.length">
+          <button
+            v-for="(c, i) in clips"
+            :key="c.uid"
+            class="btn btn-sm"
+            :class="{ 'btn-primary': selected === i && !result }"
+            @click="result = null; selectClip(i)"
+          >
+            Clip {{ i + 1 }}
+          </button>
+        </div>
       </div>
+
+      <div class="stage-canvas">
+        <video v-if="previewUrl" class="vid" controls :src="previewUrl" />
+        <div v-else class="muted" style="text-align: center">
+          Select a clip or render your timeline to preview here.
+        </div>
+      </div>
+
       <ChainBar v-if="result" :result="result" @chain="emitChain" @to-jobs="emitJobs" />
     </section>
   </div>
@@ -289,29 +307,24 @@ function emitJobs(job) {
 <style scoped>
 .vcraft {
   display: grid;
-  grid-template-columns: 340px 1fr;
-  gap: 1rem;
-  align-items: start;
+  grid-template-columns: 380px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .vcraft {
     grid-template-columns: 1fr;
+    overflow: visible;
   }
 }
-h2, h3 { margin: 0 0 0.5rem; }
-.tip { margin: 0 0 0.75rem; font-size: 0.82rem; }
+.tip { margin: 0 0 0.75rem; font-size: 0.8rem; }
 .grow { flex: 1; min-width: 0; }
-.clip-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.75rem 0; max-height: 280px; overflow: auto; }
-.clip { padding: 0.65rem; }
-.clip-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.35rem; }
-.vid { width: 100%; max-height: 420px; border-radius: 8px; background: #000; }
-.loop-row { margin-top: 0.45rem; }
-input[type='number'], input:not([type]) {
-  width: 100%;
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 0.45rem 0.55rem;
-  color: inherit;
-}
+.grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.4rem; }
+.clip-list { display: flex; flex-direction: column; gap: 0.5rem; margin: 0.65rem 0; }
+.clip { padding: 0.6rem; cursor: pointer; }
+.clip.selected { border-color: var(--gold-dim); background: rgba(224, 178, 81, 0.05); }
+.clip-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; font-size: 0.82rem; }
+.vid { width: 100%; max-height: calc(100vh - 230px); border-radius: 10px; background: #000; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); border: 1px solid var(--border); }
+input[type='range'] { width: 100%; }
 </style>
