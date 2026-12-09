@@ -8,12 +8,17 @@
         <button class="seg-btn" :class="{ active: mode === 'video' }" @click="mode = 'video'">
           ✂ Video Craft Timeline
         </button>
+        <button class="seg-btn" :class="{ active: mode === 'blender' }" @click="mode = 'blender'">
+          ❖ 3D Scene (Blender)
+        </button>
       </div>
       <span class="muted sub-hint">
         {{
           mode === 'image'
             ? 'Paint, crop, color-grade, or paint a hard binary mask for Nano Banana 3 fill'
-            : 'Trim, mix fades, add text overlays, and render locally with ffmpeg'
+            : mode === 'video'
+              ? 'Trim, mix fades, add text overlays, and render locally with ffmpeg'
+              : 'Optional local Blender 3D parallax, motion guides (for V2V restyle), audio-reactive scenes & 3D emblems'
         }}
       </span>
     </div>
@@ -32,6 +37,12 @@
       @busy="$emit('busy', $event)"
       @chain-consumed="$emit('chain-consumed')"
     />
+    <BlenderStudio
+      v-show="mode === 'blender'"
+      @done="$emit('done', $event)"
+      @busy="$emit('busy', $event)"
+      @chain="$emit('chain', $event)"
+    />
   </div>
 </template>
 
@@ -39,11 +50,12 @@
 import { ref, watch } from 'vue'
 import ImageCraft from './ImageCraft.vue'
 import VideoCraft from './VideoCraft.vue'
+import BlenderStudio from './BlenderStudio.vue'
 
 const props = defineProps({
   chainPayload: { type: Object, default: null },
 })
-defineEmits(['done', 'busy', 'chain-consumed'])
+defineEmits(['done', 'busy', 'chain', 'chain-consumed'])
 
 const mode = ref('image')
 const imageChain = ref(null)

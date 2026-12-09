@@ -184,6 +184,49 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_craft_blender",
+            "Render a local 3D / procedural clip via optional headless Blender (free, $0 API spend — requires Blender 4.2+/5.2 LTS on PATH or config.blender.binary). Outputs normalized H.264 yuv420p MP4 straight into library:{job_id} so it chains directly into imaginarium_video_edit (V2V restyle of exact 3D choreography!) or imaginarium_craft_video. \
+             Presets: \
+             - parallax_3d: projects NB3 image decompose layers (source_job_id) onto real 3D Z-planes with a 35mm camera move (push_in|pull_back|arc_left|arc_right|crane_up|drift), optional dof_fstop, and 3D particles (none|embers|dust|snow). \
+             - motion_guide: renders deterministic full-viewport 3D camera choreography (scenes: vortex_corridor|cathedral_orbit|monolith_rise|orbital_spheres|falling_shards|wave_horizon; styles: shaded|clay|wireframe|silhouette) with optional export_passes: ['depth','normal'] for video_edit / future motion-ref models. \
+             - audio_reactive: drives 3D procedural visualizers (chladni_grid|copper_filaments|orbital_rings|obsidian_monolith|star_tunnel) from an analyzed library audio_job_id's downbeats & energy curves. \
+             - emblem_3d: extrudes/embosses a transparent RGBA PNG or SVG (source_job_id) into metallic 3D geometry (brushed_copper|obsidian_glass|chrome|matte_gold) with sweeping tungsten rim light (camera_move: reveal_orbit|slow_push|tilt_rise).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "enum": ["parallax_3d", "motion_guide", "audio_reactive", "emblem_3d"] },
+                    "source_job_id": { "type": "string", "description": "library:{job_id} for parallax_3d (NB3 decompose) or emblem_3d (transparent PNG/SVG)" },
+                    "audio_job_id": { "type": "string", "description": "library:{job_id} audio track for audio_reactive" },
+                    "scene": { "type": "string", "description": "Scene name for motion_guide or audio_reactive" },
+                    "camera_move": { "type": "string", "description": "Camera motion preset for parallax_3d or emblem_3d" },
+                    "style": { "type": "string", "enum": ["shaded", "clay", "wireframe", "silhouette"], "description": "Shading style for motion_guide" },
+                    "material": { "type": "string", "enum": ["brushed_copper", "obsidian_glass", "chrome", "matte_gold"], "description": "Material for emblem_3d" },
+                    "palette": { "type": "string", "enum": ["obsidian_copper", "nordic_slate", "monochrome", "emerald_abyss", "solar_ember"] },
+                    "bg_color": { "type": "string", "description": "Optional #RRGGBB background override" },
+                    "accent_color": { "type": "string", "description": "Optional #RRGGBB accent override" },
+                    "engine": { "type": "string", "enum": ["eevee", "workbench", "cycles"], "description": "Optional Blender engine override" },
+                    "particles": { "type": "string", "enum": ["none", "embers", "dust", "snow"], "description": "3D particle motes for parallax_3d" },
+                    "aspect_ratio": { "type": "string", "description": "21:9 (default), 16:9, 9:16, 1:1, 4:3, 5:2" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "fps": { "type": "integer", "default": 24, "minimum": 12, "maximum": 60 },
+                    "dur_s": { "type": "number", "default": 6.0, "minimum": 0.25, "maximum": 30.0 },
+                    "in_s": { "type": "number", "default": 0.0, "description": "Audio start offset for audio_reactive" },
+                    "intensity": { "type": "number", "default": 1.0 },
+                    "speed": { "type": "number", "default": 1.0 },
+                    "depth_spread_m": { "type": "number", "default": 7.5 },
+                    "dof_fstop": { "type": "number", "default": 0.0 },
+                    "extrude_depth": { "type": "number", "default": 0.14 },
+                    "seed": { "type": "integer", "default": 42 },
+                    "samples": { "type": "integer", "default": 0 },
+                    "export_passes": { "type": "array", "items": { "type": "string", "enum": ["beauty", "depth", "normal"] } },
+                    "note": { "type": "string" },
+                    "wait": { "type": "boolean", "default": false }
+                },
+                "required": ["preset"]
+            }),
+        ),
+        tool(
             "imaginarium_import_media",
             "Import a local file (MP3, WAV, PNG, JPEG, WebP, MP4; max 40 MB) or base64/data-URL into the Imaginarium media library. Returns a completed JobResult whose job_id can be referenced as library:{job_id} in video_generate (image, last_frame, keyframes, reference_images), analyze_audio, extract_frame, and craft_video (music/clips/stills).",
             json!({

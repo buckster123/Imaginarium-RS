@@ -73,6 +73,17 @@
           </div>
           <div class="muted mono" style="font-size: 0.76rem">{{ p.env_hint || '—' }}</div>
         </div>
+        <div v-if="blenderStatus" class="prov-card">
+          <div class="prov-top">
+            <strong>Local Blender 3D</strong>
+            <span class="badge" :class="blenderStatus.ready ? 'done' : 'fail'">
+              {{ blenderStatus.ready ? `v${blenderStatus.version} · Ready` : 'Optional · Absent' }}
+            </span>
+          </div>
+          <div class="muted mono" style="font-size: 0.76rem">
+            {{ blenderStatus.ready ? `${blenderStatus.binary} (${blenderStatus.default_engine})` : 'Install Blender 4.2+/5.2 LTS or set blender.binary' }}
+          </div>
+        </div>
       </div>
 
       <div class="cat-wrap" v-if="catalog.length">
@@ -116,6 +127,7 @@ const error = ref('')
 const busy = ref(false)
 
 const providers = computed(() => modelsData.value?.providers || [])
+const blenderStatus = computed(() => modelsData.value?.blender || null)
 const catalog = computed(() => modelsData.value?.models || [])
 
 function saveToken() {

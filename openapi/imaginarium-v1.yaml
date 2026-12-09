@@ -609,6 +609,51 @@ paths:
         "200": { description: "JobResult — done with assets (sync), or pending (no_wait; a failed render flips the job to failed with the error)", content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
         "400": { description: Empty timeline / ffmpeg missing / invalid job_id / bad clip window (sync path) }
 
+  /v1/craft/blender/presets:
+    get:
+      summary: Probe optional headless Blender availability, version, and built-in 3D presets
+      responses:
+        "200": { description: "BlenderStatus ({ available, enabled, ready, binary, version, default_engine, presets })" }
+
+  /v1/craft/blender/render:
+    post:
+      summary: Render a declarative 3D / procedural Blender preset into a library job
+      description: >
+        Optional local 3D engine (zero upstream spend, requires Blender 4.2+/5.2 LTS on PATH or
+        configured via blender.binary). Supports 4 curated safe presets (parallax_3d, motion_guide,
+        audio_reactive, emblem_3d) with optional multi-pass export (beauty, depth, normal) persisted
+        as indexed library assets (`00.mp4`, `01.mp4`, `02.mp4`).
+      parameters:
+        - { name: no_wait, in: query, required: false, schema: { type: boolean, default: false }, description: "true = return a pending job immediately and render in the background; poll GET /v1/jobs/{id}." }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [preset]
+              properties:
+                preset: { type: string, enum: [parallax_3d, motion_guide, audio_reactive, emblem_3d] }
+                source_job_id: { type: string }
+                audio_job_id: { type: string }
+                scene: { type: string }
+                camera_move: { type: string }
+                style: { type: string, enum: [shaded, clay, wireframe, silhouette] }
+                material: { type: string, enum: [brushed_copper, obsidian_glass, chrome, matte_gold] }
+                palette: { type: string }
+                engine: { type: string, enum: [eevee, workbench, cycles] }
+                particles: { type: string, enum: [none, embers, dust, snow] }
+                aspect_ratio: { type: string, default: "21:9" }
+                width: { type: integer }
+                height: { type: integer }
+                fps: { type: integer, default: 24 }
+                dur_s: { type: number, default: 6.0 }
+                export_passes: { type: array, items: { type: string, enum: [beauty, depth, normal] } }
+                note: { type: string }
+      responses:
+        "200": { description: "JobResult — done with rendered MP4 asset(s), or pending when no_wait=true", content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+        "400": { description: Blender unavailable/disabled or invalid preset parameters }
+
   /v1/tokens:
     get:
       summary: List tokens (admin) — hashes never returned

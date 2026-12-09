@@ -25,8 +25,9 @@ One Rust workspace — CLI · MCP · LAN-token HTTP API · pure-Rust music-video
 
 **Imaginarium-RS** wraps modern image and video APIs behind a single trait-backed Rust engine (`MediaProvider` + lazy `ProviderRouter`) and pairs them with a zero-Python `ffmpeg` production toolkit:
 
-- **agents** — 17 granular MCP tools (stdio or thin fat-node proxy) + HTTP API,
-- **humans** — CLI, zero-install Vue 3 Studio+ Obsidian & Gold desktop workstation (Image, Video, **Voice**, Craft/Mask, Visual Library Gallery, Jobs, Settings), or optional native Slint desktop/kiosk app,
+- **agents** — 18 granular MCP tools (stdio or thin fat-node proxy) + HTTP API,
+- **humans** — CLI, zero-install Vue 3 Studio+ Obsidian & Gold desktop workstation (Image, Video, **Voice**, Craft/Mask + optional **3D Scene Blender**, Visual Library Gallery, Jobs, Settings), or optional native Slint desktop/kiosk app,
+- **optional local Blender 3D engine** — auto-detects Blender 4.2+ / 5.2 LTS (`$0` API spend, completely invisible when absent) for 4 declarative presets: `parallax_3d` (true 3D Z-planes from NB3 `decompose`), `motion_guide` (deterministic 3D choreography + optional `depth`/`normal` passes to feed directly into `video_edit` V2V restyling), `audio_reactive` (beat/energy-driven Chladni grids, copper filaments, orbital rings), and `emblem_3d` (metallic 3D reveals from transparent PNG/SVG),
 - **music videos & short-film storytelling** — pure-Rust beat/section/downbeat audio analyzer, multi-provider TTS narration (**Google Gemini 3.8 Flash TTS**, **xAI Grok TTS**, **Local Kokoro / Pocket-TTS**), lossless frame extraction, and content-cached 96-segment `ffmpeg` timelines with beat-synced transitions, transparent RGBA `image_overlays` (2.5D parallax / watermarks), multi-track `audio_tracks` (VO + score + SFX), auto-centered `bg_box` cinema subtitles, and two-pass EBU R128 loudness mastering,
 - **a home lab** — one node holds the keys + disk cache; the rest of the mesh calls it with a bearer token.
 
@@ -75,6 +76,13 @@ imaginarium audio speak -t "Offline narration test." --model local-tts --voice a
 imaginarium library import ./track.mp3 --note "master audio"
 imaginarium audio analyze ./track.mp3 --min-shot-s 4 --max-shot-s 10
 imaginarium video extract-frame library:<clip_id> --position last
+
+# Optional local Blender 3D engine (auto-detected Blender 4.2+ / 5.2 LTS — $0 API spend)
+imaginarium blender status
+imaginarium blender render --preset parallax_3d --source library:<decompose_id> --camera-move push_in --dur 8 --ar 21:9
+imaginarium blender render --preset motion_guide --scene vortex_corridor --pass depth --pass normal --dur 6 --ar 21:9
+imaginarium blender render --preset audio_reactive --scene chladni_grid --audio library:<audio_id> --dur 8 --ar 21:9
+imaginarium blender render --preset emblem_3d --source library:<rgba_png_or_svg_id> --material brushed_copper --dur 6 --ar 21:9
 
 # Serve the studio + API (loopback by default; LAN needs an explicit bind + token)
 export IMAGINARIUM_TOKEN=$(openssl rand -hex 24)

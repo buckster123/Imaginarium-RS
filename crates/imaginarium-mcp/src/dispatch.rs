@@ -88,6 +88,7 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         "imaginarium_video_edit" => backend.video_edit(args).await,
         "imaginarium_video_extend" => backend.video_extend(args).await,
         "imaginarium_craft_video" => backend.craft_video(args).await,
+        "imaginarium_craft_blender" => backend.craft_blender(args).await,
         "imaginarium_import_media" => backend.import_media(args).await,
         "imaginarium_speech_generate" => backend.speech_generate(args).await,
         "imaginarium_analyze_audio" => backend.analyze_audio(args).await,

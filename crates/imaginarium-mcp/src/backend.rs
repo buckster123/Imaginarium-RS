@@ -43,6 +43,8 @@ pub trait Backend: Send + Sync {
     async fn jobs_list(&self, limit: usize) -> Result<Value>;
     /// Render a craft timeline (contract v1) into a library job.
     async fn craft_video(&self, args: &Value) -> Result<Value>;
+    /// Render a local 3D / procedural Blender preset into a library job.
+    async fn craft_blender(&self, args: &Value) -> Result<Value>;
     /// Import a local file or base64/data-URL into the media library.
     async fn import_media(&self, args: &Value) -> Result<Value>;
     /// Synthesize speech/narration audio into the media library.
@@ -164,6 +166,10 @@ impl Backend for LocalBackend {
         let mut doc = models_table_json();
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("providers".into(), json!(self.router.provider_statuses()));
+            obj.insert(
+                "blender".into(),
+                json!(imaginarium_core::blender::probe_status(&self.cfg)),
+            );
         }
         Ok(doc)
     }
@@ -541,6 +547,59 @@ impl Backend for LocalBackend {
         Ok(job_json(pending))
     }
 
+    async fn craft_blender(&self, args: &Value) -> Result<Value> {
+        let req: imaginarium_core::blender::BlenderRenderRequest =
+            serde_json::from_value(args.clone())
+                .map_err(|e| anyhow!("blender request parse: {e}"))?;
+        let wait = crate::args::bool_or(args, "wait", false)?;
+        let jobs = self.jobs()?;
+        let library = self.library.clone();
+        let cfg = self.cfg.clone();
+        if wait {
+            let r = tokio::task::spawn_blocking(move || {
+                imaginarium_core::blender::render_to_library(&cfg, &library, &jobs, &req, None)
+            })
+            .await
+            .map_err(|e| anyhow!("blender task: {e}"))?
+            .map_err(|e| anyhow!(e))?;
+            return Ok(job_json(r));
+        }
+        let job_id = JobId::new();
+        let pending = JobResult::pending(
+            job_id.clone(),
+            imaginarium_core::types::JobMode::CraftExport,
+            "local-blender",
+            req.note
+                .clone()
+                .or_else(|| Some(format!("blender {}", req.preset.as_str()))),
+        );
+        jobs.upsert_result(&pending).map_err(|e| anyhow!(e))?;
+        let db_path = self.cfg.db_path();
+        let jid = job_id.clone();
+        std::thread::spawn(move || {
+            let rendered = imaginarium_core::blender::render_to_library(
+                &cfg,
+                &library,
+                &jobs,
+                &req,
+                Some(jid.clone()),
+            );
+            if let Err(e) = rendered {
+                if let Ok(store) = JobStore::open(&db_path) {
+                    let failed = JobResult::failure(
+                        jid,
+                        imaginarium_core::types::JobMode::CraftExport,
+                        "local-blender",
+                        "blender",
+                        e.to_string(),
+                    );
+                    let _ = store.upsert_result(&failed);
+                }
+            }
+        });
+        Ok(job_json(pending))
+    }
+
     async fn import_media(&self, args: &Value) -> Result<Value> {
         let note = args["note"].as_str().map(str::to_string);
         let filename_arg = args["filename"].as_str().map(str::to_string);
@@ -805,6 +864,16 @@ impl Backend for ProxyBackend {
             "/v1/craft/video/render?no_wait=true".to_string()
         };
         self.post(&path, timeline).await
+    }
+
+    async fn craft_blender(&self, args: &Value) -> Result<Value> {
+        let wait = crate::args::bool_or(args, "wait", false)?;
+        let path = if wait {
+            "/v1/craft/blender/render".to_string()
+        } else {
+            "/v1/craft/blender/render?no_wait=true".to_string()
+        };
+        self.post(&path, args.clone()).await
     }
 
     async fn import_media(&self, args: &Value) -> Result<Value> {
