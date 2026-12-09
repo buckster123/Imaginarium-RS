@@ -35,13 +35,22 @@
             <option value="1.5-lite">grok-imagine-video-1.5-lite (xAI fast/budget)</option>
             <option value="video">grok-imagine-video (xAI legacy / edit / extend)</option>
             <option value="omni">gemini-omni-1.2-flash (Google AV · up to 4K)</option>
+            <option value="h3-omni">minimax-h3-omni (Self-Hosted vLLM-Omni · Ref2VA / 32kHz)</option>
+            <option value="h3-max">minimax-h3-max (fal.ai · Ref2VA / 32kHz / up to 2K)</option>
+            <option value="h3-lipsync">minimax-h3-lipsync (fal.ai · Portrait + Audio Lip-Sync)</option>
+            <option value="h3-turbo">minimax-h3-turbo (fal.ai · Fast Budget AV)</option>
           </select>
         </div>
 
         <div class="grid-2">
           <div class="field" v-if="mode === 't2v' || mode === 'i2v' || mode === 'r2v'">
             <label>Duration (s)</label>
-            <input v-model.number="duration" type="number" min="1" max="15" />
+            <input
+              v-model.number="duration"
+              type="number"
+              :min="isH3Model ? 4 : 1"
+              :max="isH3Lipsync ? 900 : 15"
+            />
           </div>
           <div class="field" v-if="mode === 'extend'">
             <label>Extend (s)</label>
@@ -61,14 +70,22 @@
           <div class="field">
             <label>Resolution</label>
             <select v-model="resolution">
-              <option value="720p">720p</option>
+              <option v-if="!isH3Model" value="720p">720p</option>
+              <option v-if="isH3Model" value="768p">768p (H3 native)</option>
               <option value="480p">480p</option>
-              <option value="1080p" :disabled="isR2vLike">1080p (solo T2V/I2V)</option>
+              <option value="1080p" :disabled="!isH3Model && isR2vLike">
+                {{ isH3Model ? '1080p' : '1080p (solo T2V/I2V)' }}
+              </option>
+              <option v-if="isH3Model && model !== 'h3-turbo'" value="2k">2K</option>
             </select>
+          </div>
+          <div class="field" v-if="isH3Model">
+            <label>Seed (optional)</label>
+            <input v-model="seed" type="number" min="0" placeholder="random" />
           </div>
         </div>
 
-        <div class="voices-box" v-if="mode === 't2v' || mode === 'r2v'">
+        <div class="voices-box" v-if="!isH3Model && (mode === 't2v' || mode === 'r2v')">
           <div class="voices-title">Preset Voices (Video 1.5 · &lt;AUDIO_0..2&gt;)</div>
           <div class="grid-3">
             <div class="field" v-for="i in 3" :key="'v' + i">
@@ -79,6 +96,38 @@
               </select>
             </div>
           </div>
+        </div>
+
+        <div class="voices-box" v-if="isH3Model && (mode === 'r2v' || mode === 'i2v')">
+          <div class="voices-title">
+            {{ isH3Lipsync ? 'H3 Lip-Sync Audio Track (5s–15m)' : 'MiniMax H3 Multimodal Refs (&lt;Video N&gt; / &lt;Audio N&gt;)' }}
+          </div>
+          <div class="field" v-if="!isH3Lipsync">
+            <label>Reference Videos (≤3 · library:{job_id} or upload)</label>
+            <input
+              v-model="refVideoText"
+              placeholder="library:<blender_guide_id>, …"
+            />
+          </div>
+          <div class="field">
+            <label>Reference Audio Clips (≤{{ isH3Lipsync ? 1 : 3 }} · library:{job_id} or upload)</label>
+            <input
+              v-model="refAudioText"
+              placeholder="library:<tts_or_sonus_slice_id>"
+            />
+            <input
+              ref="refAudioInput"
+              type="file"
+              accept="audio/*"
+              :multiple="!isH3Lipsync"
+              style="margin-top: 0.35rem"
+              @change="onPickRefAudios"
+            />
+          </div>
+          <label v-if="isH3Lipsync" class="check">
+            <input type="checkbox" v-model="enableTranscription" />
+            Enable transcription-guided lip-sync alignment
+          </label>
         </div>
 
         <div v-if="mode === 'i2v' || mode === 'edit' || mode === 'extend'" class="field">
@@ -241,6 +290,11 @@ const aspect = ref('16:9')
 const resolution = ref('720p')
 const voices = ref(['', '', ''])
 const voiceIds = ['eve', 'ara', 'leo', 'rex']
+const refVideoText = ref('')
+const refAudioText = ref('')
+const refAudioFiles = ref([])
+const seed = ref('')
+const enableTranscription = ref(true)
 const noWait = ref(false)
 const oneFile = ref(null)
 const oneRef = ref('')
@@ -264,6 +318,22 @@ const oneLabel = computed(() => {
 })
 
 const selectedVoices = computed(() => voices.value.filter(Boolean))
+const isH3Model = computed(() =>
+  ['h3-omni', 'h3-max', 'h3-lipsync', 'h3-turbo'].includes(model.value)
+)
+const isH3Lipsync = computed(() => model.value === 'h3-lipsync')
+const parsedRefVideos = computed(() =>
+  refVideoText.value
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+)
+const parsedRefAudioRefs = computed(() =>
+  refAudioText.value
+    .split(/[\s,]+/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+)
 const isR2vLike = computed(
   () => mode.value === 'r2v' || (mode.value === 't2v' && selectedVoices.value.length > 0)
 )
@@ -271,19 +341,32 @@ const isR2vLike = computed(
 const canRun = computed(() => {
   if (mode.value === 'edit' || mode.value === 'extend')
     return (!!oneFile.value || !!oneRef.value) && !!prompt.value.trim()
-  if (mode.value === 'i2v') return !!oneFile.value || !!oneRef.value
-  if (mode.value === 'r2v')
-    return (
-      !!prompt.value.trim() && (refFiles.value.length > 0 || selectedVoices.value.length > 0)
-    )
+  if (mode.value === 'i2v') {
+    if (isH3Lipsync.value) {
+      return (
+        (!!oneFile.value || !!oneRef.value) &&
+        (parsedRefAudioRefs.value.length > 0 || refAudioFiles.value.length > 0)
+      )
+    }
+    return !!oneFile.value || !!oneRef.value
+  }
+  if (mode.value === 'r2v') {
+    const hasVisual = refFiles.value.length > 0 || parsedRefVideos.value.length > 0
+    const hasAudio =
+      selectedVoices.value.length > 0 ||
+      parsedRefAudioRefs.value.length > 0 ||
+      refAudioFiles.value.length > 0
+    return !!prompt.value.trim() && (hasVisual || (!isH3Model.value && hasAudio))
+  }
   return !!prompt.value.trim()
 })
 
 const runLabel = computed(() => {
+  if (isH3Lipsync.value) return 'Render H3 Lip-Sync Video'
   if (mode.value === 'i2v') return 'Animate Image → Video'
   if (mode.value === 'extend') return 'Extend Clip'
   if (mode.value === 'edit') return 'Edit Video'
-  if (mode.value === 'r2v') return 'Generate Reference Video'
+  if (mode.value === 'r2v') return isH3Model.value ? 'Generate H3 Ref2VA' : 'Generate Reference Video'
   return 'Generate Video'
 })
 
@@ -294,7 +377,14 @@ const videoSrc = computed(() => {
 })
 
 watch([mode, duration, extDuration, model, aspect, resolution, selectedVoices], () => {
-  if (isR2vLike.value && resolution.value === '1080p') resolution.value = '720p'
+  if (isH3Model.value && resolution.value === '720p') resolution.value = '768p'
+  if (!isH3Model.value && (resolution.value === '768p' || resolution.value === '2k')) {
+    resolution.value = '720p'
+  }
+  if (!isH3Model.value && isR2vLike.value && resolution.value === '1080p') {
+    resolution.value = '720p'
+  }
+  if (isH3Lipsync.value && mode.value !== 'i2v') mode.value = 'i2v'
   savePrefs()
   refreshEstimate()
 })
@@ -431,6 +521,9 @@ function onDropOne(e) {
 function onPickRefs(e) {
   refFiles.value = [...(e.target.files || [])]
 }
+function onPickRefAudios(e) {
+  refAudioFiles.value = [...(e.target.files || [])]
+}
 function onDropRefs(e) {
   drag.value = false
   refFiles.value = [...(e.dataTransfer.files || [])].filter((f) => f.type.startsWith('image/'))
@@ -491,24 +584,40 @@ async function run() {
       no_wait: noWait.value,
       aspect_ratio: aspect.value || undefined,
       resolution: resolution.value || undefined,
+      seed: isH3Model.value && seed.value !== '' ? Number(seed.value) : undefined,
+      enable_transcription: isH3Lipsync.value ? enableTranscription.value : undefined,
+    }
+    const collectH3Audios = async () => {
+      const list = [...parsedRefAudioRefs.value]
+      for (const f of refAudioFiles.value) list.push(await fileToDataUrl(f))
+      return list
     }
     let out
     if (mode.value === 't2v') {
       out = await api.videoGen({
         ...bodyBase,
         duration: duration.value,
-        reference_audios: selectedVoices.value.length ? selectedVoices.value : undefined,
+        reference_audios: !isH3Model.value && selectedVoices.value.length ? selectedVoices.value : undefined,
       })
     } else if (mode.value === 'i2v') {
       const image = await oneMedia()
-      out = await api.videoGen({ ...bodyBase, image, duration: duration.value })
+      const h3Audios = isH3Model.value ? await collectH3Audios() : []
+      out = await api.videoGen({
+        ...bodyBase,
+        image,
+        reference_videos: isH3Model.value && parsedRefVideos.value.length ? parsedRefVideos.value : undefined,
+        reference_audios: h3Audios.length ? h3Audios : undefined,
+        duration: duration.value,
+      })
     } else if (mode.value === 'r2v') {
       const reference_images = []
       for (const f of refFiles.value) reference_images.push(await fileToDataUrl(f))
+      const audios = isH3Model.value ? await collectH3Audios() : selectedVoices.value
       out = await api.videoGen({
         ...bodyBase,
         reference_images: reference_images.length ? reference_images : undefined,
-        reference_audios: selectedVoices.value.length ? selectedVoices.value : undefined,
+        reference_videos: isH3Model.value && parsedRefVideos.value.length ? parsedRefVideos.value : undefined,
+        reference_audios: audios.length ? audios : undefined,
         duration: duration.value,
       })
     } else if (mode.value === 'edit') {

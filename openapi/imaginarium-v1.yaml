@@ -372,9 +372,9 @@ paths:
               type: object
               properties:
                 prompt: { type: string }
-                model: { type: string, description: "\"auto\"/omit → grok-imagine-video-1.5. Accepts grok-imagine-video-1.5, grok-imagine-video-1.5-lite (1.5-lite/lite), grok-imagine-video, gemini-omni-1.2-flash (omni)." }
-                image: { type: string, description: "I2V start frame: library:{job_id}, data:, http(s), or file_…" }
-                last_frame: { type: string, description: "Video 1.5 / 1.5-lite closing frame anchor: library:{job_id}, data:, http(s), or file_…" }
+                model: { type: string, description: "\"auto\"/omit → grok-imagine-video-1.5. Accepts grok-imagine-video-1.5, grok-imagine-video-1.5-lite, grok-imagine-video, gemini-omni-1.2-flash (omni), minimax-h3-max (h3-max), minimax-h3-lipsync (h3-lipsync), minimax-h3-turbo (h3-turbo), minimax-h3-omni (h3 / h3-omni)." }
+                image: { type: string, description: "I2V start frame / portrait for minimax-h3-lipsync: library:{job_id}, data:, http(s), or file_…" }
+                last_frame: { type: string, description: "Closing frame anchor (Video 1.5 / Omni / H3): library:{job_id}, data:, http(s), or file_…" }
                 keyframes:
                   type: array
                   maxItems: 4
@@ -382,13 +382,19 @@ paths:
                 reference_images:
                   type: array
                   maxItems: 14
-                  items: { type: string, description: "library:{job_id}, data:, http(s), or file_… (up to 14 on Video 1.5/1.5-lite, up to 7 on legacy)" }
-                reference_audios: { type: array, maxItems: 3, items: { type: string, description: "Video 1.5 preset voice_id (eve, ara, leo, rex, …). Tag <AUDIO_0>… in the prompt. Audio-only R2V is valid." } }
-                voice_id: { type: string, description: "Shorthand for a single reference_audios preset voice_id (MCP parity)." }
+                  items: { type: string, description: "library:{job_id}, data:, http(s), or file_… (up to 14 on Video 1.5, 9 on MiniMax H3, 6 on Omni, 7 on legacy)" }
+                reference_videos:
+                  type: array
+                  maxItems: 3
+                  items: { type: string, description: "MiniMax H3 Ref2VA reference video clips (library:{job_id}, data:, http(s); max 3). Tag <Video 1>…" }
+                reference_audios: { type: array, maxItems: 3, items: { type: string, description: "Video 1.5 preset voice_id (eve, ara, leo, …) OR MiniMax H3 / Lip-Sync audio clip (library:{job_id}, data:, http(s)). Tag <Audio 1>… on H3." } }
+                voice_id: { type: string, description: "Shorthand for a single reference_audios entry (MCP parity)." }
                 voice: { type: string, description: "Alias for voice_id." }
-                duration: { type: integer, description: "1-15s (clamped on xAI; model-validated on Gemini)" }
-                aspect_ratio: { type: string, description: "Includes cinema 21:9 and 5:2 on xAI Video 1.5 / 1.5-lite, plus 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3." }
-                resolution: { type: string, enum: [480p, 720p, 1080p] }
+                duration: { type: integer, description: "Seconds: 1–15s on xAI/Omni, 4–15s on h3-omni, 5–15s on h3-max/turbo, 5–900s on h3-lipsync." }
+                aspect_ratio: { type: string, description: "Includes cinema 21:9 and 5:2, plus 16:9, 9:16, 1:1, 4:3, 3:4, 3:2, 2:3." }
+                resolution: { type: string, enum: [360p, 480p, 720p, 768p, 1080p, 2k, 4k] }
+                seed: { type: integer, description: "Optional reproducible random seed (MiniMax H3 models)." }
+                enable_transcription: { type: boolean, description: "Enable transcription guidance on minimax-h3-lipsync (default true)." }
                 no_wait: { type: boolean, description: "true = return after submit (poll GET /v1/jobs/{id} or POST /v1/jobs/{id}/wait)" }
       responses:
         "200": { description: "JobResult (status may be pending/running when no_wait or on wait timeout)", content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
@@ -482,6 +488,29 @@ paths:
       responses:
         "200": { description: AudioAnalysis JSON (duration_s, bpm, sections, suggested_cuts, optional beats) }
         "400": { description: Invalid source ref or ffmpeg decode error }
+
+  /v1/audio/slice:
+    post:
+      summary: Slice an exact time window from an audio/video library asset into a new library audio clip (write scope)
+      description: >
+        Uses ffmpeg to trim [start_s, start_s + duration_s] into stereo 44.1 kHz WAV or 192 kbps MP3
+        and imports it into the local library as library:{job_id} (ready for MiniMax H3 Lip-Sync / Ref2VA).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source, start_s, duration_s]
+              properties:
+                source: { type: string, description: "Library job id or library:{job_id}" }
+                start_s: { type: number, minimum: 0 }
+                duration_s: { type: number, minimum: 0.1, maximum: 900 }
+                format: { type: string, enum: [wav, mp3], default: wav }
+                note: { type: string }
+      responses:
+        "200": { description: JobResult for the sliced audio clip, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+        "400": { description: Invalid source or time bounds }
 
   /v1/audio/speech:
     post:

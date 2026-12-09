@@ -407,6 +407,12 @@ pub async fn speech_generate(
             };
             (raw.to_vec(), ext)
         }
+        ProviderId::Fal | ProviderId::MinimaxOmni => {
+            return Err(Error::invalid_mode(format!(
+                "{} is not a speech/TTS model",
+                req.model.as_str()
+            )));
+        }
     };
 
     let job_id = JobId::new();

@@ -66,7 +66,19 @@
       <div class="prov-grid" v-if="providers.length">
         <div v-for="p in providers" :key="p.id" class="prov-card">
           <div class="prov-top">
-            <strong>{{ p.id === 'xai' ? 'xAI Grok Imagine' : p.id === 'google' ? 'Google Gemini Interactions' : p.id }}</strong>
+            <strong>{{
+              p.id === 'xai'
+                ? 'xAI Grok Imagine'
+                : p.id === 'google'
+                  ? 'Google Gemini Interactions'
+                  : p.id === 'fal'
+                    ? 'fal.ai (MiniMax H3 Max / Lip-Sync)'
+                    : p.id === 'minimax_omni'
+                      ? 'MiniMax H3 Self-Hosted (vLLM-Omni)'
+                      : p.id === 'local'
+                        ? 'Local TTS Sidecar'
+                        : p.id
+            }}</strong>
             <span class="badge" :class="p.configured ? 'done' : 'fail'">
               {{ p.configured ? 'Configured' : 'Missing Key' }}
             </span>

@@ -117,6 +117,162 @@ pub fn analyze_audio_file(path: &Path, opts: &AudioAnalysisOptions) -> Result<Au
     analyze_pcm(&pcm, ANALYSIS_SAMPLE_RATE, opts)
 }
 
+/// Output format for [`slice_audio_to_library`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AudioSliceFormat {
+    #[default]
+    Wav,
+    Mp3,
+}
+
+impl AudioSliceFormat {
+    pub fn ext(self) -> &'static str {
+        match self {
+            Self::Wav => "wav",
+            Self::Mp3 => "mp3",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "" | "wav" | "pcm" => Ok(Self::Wav),
+            "mp3" => Ok(Self::Mp3),
+            other => Err(Error::invalid_mode(format!(
+                "audio slice format must be wav or mp3 (got {other})"
+            ))),
+        }
+    }
+}
+
+/// Request to slice a time window `[start_s, start_s + duration_s]` from an audio
+/// (or video-with-audio) file into a fresh `library:{job_id}` audio clip ready for
+/// MiniMax H3 Lip-Sync / `Ref2VA` conditioning.
+#[derive(Debug, Clone)]
+pub struct AudioSliceRequest {
+    pub start_s: f64,
+    pub duration_s: f64,
+    pub format: AudioSliceFormat,
+    /// Optional short note saved in library metadata.
+    pub note: Option<String>,
+    /// Optional provenance `source_job_id` when slicing an existing `library:{job_id}`.
+    pub source_job_id: Option<String>,
+}
+
+/// Extract `[start_s, start_s + duration_s]` via `ffmpeg` (sample-accurate trim,
+/// stereo 44.1 kHz PCM WAV or 192 kbps MP3) and import straight into `Library`.
+pub fn slice_audio_to_library(
+    src_path: &Path,
+    req: &AudioSliceRequest,
+    library: &crate::library::Library,
+    jobs: &crate::jobs::JobStore,
+) -> Result<crate::types::JobResult> {
+    if !src_path.is_file() {
+        return Err(Error::other(format!(
+            "audio source file not found: {}",
+            src_path.display()
+        )));
+    }
+    if !req.start_s.is_finite() || req.start_s < 0.0 {
+        return Err(Error::invalid_mode(format!(
+            "start_s must be finite and >= 0 (got {})",
+            req.start_s
+        )));
+    }
+    if !req.duration_s.is_finite() || req.duration_s <= 0.0 || req.duration_s > 900.0 {
+        return Err(Error::invalid_mode(format!(
+            "duration_s must be within (0, 900] seconds (got {})",
+            req.duration_s
+        )));
+    }
+    if !crate::craft_video::ffmpeg_available() {
+        return Err(Error::other(
+            "ffmpeg not found on PATH — install ffmpeg for audio slicing",
+        ));
+    }
+
+    let tmp_name = format!(
+        "imaginarium-slice-{}.{}",
+        ulid::Ulid::new(),
+        req.format.ext()
+    );
+    let tmp_path = std::env::temp_dir().join(tmp_name);
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-nostdin",
+        "-y",
+        "-v",
+        "error",
+        "-ss",
+        &format!("{:.3}", req.start_s),
+        "-i",
+        &src_path.display().to_string(),
+        "-t",
+        &format!("{:.3}", req.duration_s),
+        "-vn",
+        "-ac",
+        "2",
+        "-ar",
+        "44100",
+    ]);
+    match req.format {
+        AudioSliceFormat::Wav => {
+            cmd.args(["-c:a", "pcm_s16le"]);
+        }
+        AudioSliceFormat::Mp3 => {
+            cmd.args(["-c:a", "libmp3lame", "-b:a", "192k"]);
+        }
+    }
+    cmd.arg(&tmp_path);
+
+    let out = cmd
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| Error::other(format!("failed to launch ffmpeg: {e}")))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp_path);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::other(format!(
+            "ffmpeg audio slice failed: {}",
+            stderr.trim()
+        )));
+    }
+
+    let bytes = std::fs::read(&tmp_path)?;
+    let _ = std::fs::remove_file(&tmp_path);
+    if bytes.is_empty() {
+        return Err(Error::other(
+            "ffmpeg audio slice produced an empty file (check start_s against track length)",
+        ));
+    }
+
+    let end_s = req.start_s + req.duration_s;
+    let default_note = format!(
+        "audio slice {:.2}s–{:.2}s ({:.2}s)",
+        req.start_s, end_s, req.duration_s
+    );
+    let note = req.note.as_deref().unwrap_or(&default_note);
+    let provenance = serde_json::json!({
+        "tool": "audio_slice",
+        "start_s": req.start_s,
+        "duration_s": req.duration_s,
+        "end_s": end_s,
+        "format": req.format.ext(),
+        "source_file": src_path.file_name().and_then(|n| n.to_str()),
+    });
+    let hint = format!("slice.{}", req.format.ext());
+    library.import_bytes(
+        jobs,
+        &bytes,
+        &hint,
+        Some(note),
+        req.source_job_id.as_deref(),
+        Some(&provenance),
+    )
+}
+
 fn decode_mono_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
     let output = Command::new("ffmpeg")
         .args([
@@ -980,7 +1136,10 @@ mod tests {
                     has_last_frame: false,
                     keyframe_timestamps: &shot.recommended_keyframe_timestamps_s,
                     reference_count: 0,
+                    reference_video_count: 0,
                     audio_count: 0,
+                    has_voice_id_audio: false,
+                    has_media_audio: false,
                     aspect_ratio: Some("16:9"),
                     resolution: Some("720p"),
                     duration: Some(shot.recommended_gen_duration_s),

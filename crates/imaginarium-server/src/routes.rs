@@ -13,11 +13,11 @@ use imaginarium_core::client::{
 };
 use imaginarium_core::estimate;
 use imaginarium_core::jobs::JobStore;
-use imaginarium_core::library::media_from_node_input;
+use imaginarium_core::library::{audio_from_node_input, media_from_node_input};
 use imaginarium_core::models::{
     parse_model_selector, parse_optional_image_background, parse_optional_image_output_format,
-    parse_optional_image_quality, parse_optional_thinking_level, parse_reference_audios,
-    validate_image, validate_image_extras, validate_image_power_options, ModelId,
+    parse_optional_image_quality, parse_optional_thinking_level, validate_image,
+    validate_image_extras, validate_image_power_options, ModelId,
 };
 use imaginarium_core::tokens::TokenScope;
 use imaginarium_core::types::{JobId, JobMode, JobResult, JobStatus, MediaRef};
@@ -44,6 +44,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/videos/extensions", post(video_extend))
         .route("/v1/videos/extract-frame", post(video_extract_frame))
         .route("/v1/audio/analyze", post(audio_analyze))
+        .route("/v1/audio/slice", post(audio_slice))
         .route("/v1/audio/speech", post(audio_speech))
         .route("/v1/jobs", get(jobs_list))
         .route("/v1/jobs/{id}", get(jobs_get))
@@ -486,7 +487,9 @@ struct VideoGenBody {
     /// Video 1.5 mid-video keyframe anchors (max 4, 0 < timestamp_s < duration).
     keyframes: Option<Vec<VideoKeyframeBody>>,
     reference_images: Option<Vec<String>>,
-    /// Video 1.5 preset voice_ids (max 3). Audio-only R2V is valid.
+    /// Reference video clips (MiniMax H3 Ref2VA, max 3).
+    reference_videos: Option<Vec<String>>,
+    /// Video 1.5 preset voice_ids OR MiniMax H3 audio clips (library:{job_id} / URL / data:). Max 3.
     reference_audios: Option<Vec<String>>,
     /// Shorthand for a single `reference_audios` entry (MCP parity).
     voice_id: Option<String>,
@@ -495,6 +498,10 @@ struct VideoGenBody {
     duration: Option<u32>,
     aspect_ratio: Option<String>,
     resolution: Option<String>,
+    /// Optional reproducible random seed (MiniMax H3).
+    seed: Option<u64>,
+    /// Optional transcription guidance for `minimax-h3-lipsync` (default true).
+    enable_transcription: Option<bool>,
     /// When true, return after submit without polling.
     no_wait: Option<bool>,
 }
@@ -550,6 +557,16 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
+    let ref_videos = match body
+        .reference_videos
+        .unwrap_or_default()
+        .iter()
+        .map(|s| media_from_node_input(s, &lib_root))
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        Ok(v) => v,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
     let raw_audios = match body.reference_audios {
         Some(v) if !v.is_empty() => v,
         _ => match body.voice_id.or(body.voice) {
@@ -557,7 +574,13 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
             None => Vec::new(),
         },
     };
-    let reference_audios = match parse_reference_audios(raw_audios) {
+    let reference_audios = match raw_audios
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .map(|s| audio_from_node_input(s, &lib_root))
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
@@ -576,10 +599,13 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
                 last_frame,
                 keyframes,
                 reference_images: refs,
+                reference_videos: ref_videos,
                 reference_audios,
                 duration: body.duration,
                 aspect_ratio: body.aspect_ratio,
                 resolution: body.resolution,
+                seed: body.seed,
+                enable_transcription: body.enable_transcription,
             },
             &state.library,
             Some(&jobs),
@@ -739,6 +765,51 @@ async fn audio_analyze(
     .await;
     match res {
         Ok(Ok(analysis)) => Json(analysis).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct AudioSliceBody {
+    source: String,
+    start_s: f64,
+    duration_s: f64,
+    format: Option<String>,
+    note: Option<String>,
+}
+
+async fn audio_slice(State(state): State<AppState>, Json(body): Json<AudioSliceBody>) -> Response {
+    let (path, source_job_id) =
+        match resolve_remote_library_ref(&body.source, &state.cfg.library_dir()) {
+            Ok(v) => v,
+            Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+        };
+    let format = match body.format.as_deref() {
+        Some(f) => match imaginarium_core::audio_analysis::AudioSliceFormat::parse(f) {
+            Ok(fmt) => fmt,
+            Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+        },
+        None => imaginarium_core::audio_analysis::AudioSliceFormat::Wav,
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let library = state.library.clone();
+    let req = imaginarium_core::audio_analysis::AudioSliceRequest {
+        start_s: body.start_s,
+        duration_s: body.duration_s,
+        format,
+        note: body.note,
+        source_job_id: Some(source_job_id),
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::audio_analysis::slice_audio_to_library(&path, &req, &library, &jobs)
+    })
+    .await;
+    match res {
+        Ok(Ok(job)) => Json(job).into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

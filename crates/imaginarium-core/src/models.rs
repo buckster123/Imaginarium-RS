@@ -6,11 +6,13 @@ use crate::error::{Error, Result};
 
 /// Upstream media provider backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum ProviderId {
     Xai,
     Google,
     Local,
+    Fal,
+    MinimaxOmni,
 }
 
 impl ProviderId {
@@ -19,6 +21,8 @@ impl ProviderId {
             Self::Xai => "xai",
             Self::Google => "google",
             Self::Local => "local",
+            Self::Fal => "fal",
+            Self::MinimaxOmni => "minimax_omni",
         }
     }
 }
@@ -62,6 +66,14 @@ pub enum ModelId {
     GrokTts,
     #[serde(rename = "local-tts")]
     LocalTts,
+    #[serde(rename = "minimax-h3-max")]
+    MinimaxH3Max,
+    #[serde(rename = "minimax-h3-lipsync")]
+    MinimaxH3Lipsync,
+    #[serde(rename = "minimax-h3-turbo")]
+    MinimaxH3Turbo,
+    #[serde(rename = "minimax-h3-omni")]
+    MinimaxH3Omni,
 }
 
 impl ModelId {
@@ -82,6 +94,10 @@ impl ModelId {
             Self::Gemini38FlashLiteTts => "gemini-3.8-flash-lite-tts",
             Self::GrokTts => "grok-tts",
             Self::LocalTts => "local-tts",
+            Self::MinimaxH3Max => "minimax-h3-max",
+            Self::MinimaxH3Lipsync => "minimax-h3-lipsync",
+            Self::MinimaxH3Turbo => "minimax-h3-turbo",
+            Self::MinimaxH3Omni => "minimax-h3-omni",
         }
     }
 
@@ -102,6 +118,8 @@ impl ModelId {
             | Self::Gemini38FlashTts
             | Self::Gemini38FlashLiteTts => ProviderId::Google,
             Self::LocalTts => ProviderId::Local,
+            Self::MinimaxH3Max | Self::MinimaxH3Lipsync | Self::MinimaxH3Turbo => ProviderId::Fal,
+            Self::MinimaxH3Omni => ProviderId::MinimaxOmni,
         }
     }
 
@@ -153,8 +171,27 @@ impl ModelId {
             }
             "grok-tts" | "grok-voice" | "grok-voice-tts" | "xai-tts" => Ok(Self::GrokTts),
             "local-tts" | "local" | "kokoro" | "pocket-tts" | "apex-tts" => Ok(Self::LocalTts),
+            "minimax-h3-max" | "minimax-h3" | "h3-max" | "h3-fal" | "minimax-video" => {
+                Ok(Self::MinimaxH3Max)
+            }
+            "minimax-h3-lipsync" | "h3-lipsync" | "h3-lip-sync" | "lipsync" | "lip-sync" => {
+                Ok(Self::MinimaxH3Lipsync)
+            }
+            "minimax-h3-turbo" | "h3-turbo" | "h3-max-turbo" => Ok(Self::MinimaxH3Turbo),
+            "minimax-h3-omni" | "h3" | "h3-omni" | "h3-local" | "h3-ref2va" | "h3-fl2va"
+            | "minimax-h3-ref2va" | "minimax-h3-fl2va" => Ok(Self::MinimaxH3Omni),
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
+    }
+
+    pub fn is_minimax_h3(self) -> bool {
+        matches!(
+            self,
+            Self::MinimaxH3Max
+                | Self::MinimaxH3Lipsync
+                | Self::MinimaxH3Turbo
+                | Self::MinimaxH3Omni
+        )
     }
 
     pub fn is_speech(self) -> bool {
@@ -198,8 +235,16 @@ pub struct ModelCapabilities {
     pub max_duration_s: Option<u32>,
     pub max_source_images: Option<u32>,
     pub max_reference_images: Option<u32>,
-    /// Preset `voice_id`s on `reference_audios` (Video 1.5 R2V).
+    /// Reference video clips (`reference_videos`, e.g. MiniMax H3 `Ref2VA` max 3).
+    pub max_reference_videos: Option<u32>,
+    /// Preset `voice_id`s (xAI Video 1.5) or audio media clips (MiniMax H3) on `reference_audios`.
     pub max_reference_audios: Option<u32>,
+    /// True when `reference_audios` expects real audio media clips (MiniMax H3) instead of preset voice IDs (xAI 1.5).
+    pub reference_audio_media: bool,
+    /// Native audio-conditioned lip-sync & 32 kHz stereo output (MiniMax H3).
+    pub native_audio_lipsync: bool,
+    /// Explicit reproducible `seed` support.
+    pub supports_seed: bool,
     /// Pinned endpoint/interior frames (`last_frame` + `keyframes`, Video 1.5 only).
     pub pinned_frames: bool,
     /// Maximum mid-video `keyframes` anchors (Video 1.5: 4).
@@ -249,7 +294,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 15] = [
+static CATALOG: [ModelInfo; 19] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
@@ -272,6 +317,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(3),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -307,6 +356,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(3),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -342,6 +395,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(5),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: true,
@@ -377,6 +434,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: Some(7),
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -412,6 +473,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: Some(14),
             max_reference_audios: Some(3),
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: true,
             max_keyframes: Some(4),
             quality_param: false,
@@ -447,6 +512,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -482,6 +551,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(14),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -517,6 +590,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(14),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -552,6 +629,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(3),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -587,6 +668,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: Some(14),
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -622,6 +707,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: Some(6),
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: true,
             max_keyframes: None,
             quality_param: false,
@@ -657,6 +746,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -692,6 +785,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -727,6 +824,10 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
@@ -762,7 +863,167 @@ static CATALOG: [ModelInfo; 15] = [
             max_source_images: None,
             max_reference_images: None,
             max_reference_audios: None,
+            max_reference_videos: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: false,
             pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "minimax-h3-max",
+        provider: ProviderId::Fal,
+        display: "MiniMax H3 Max (fal.ai)",
+        kind: "video",
+        notes: "Serverless MiniMax H3 Max on fal.ai: T2VA, I2VA, and Ref2VA (up to 9 images, 3 reference videos, 3 reference audio clips), native 32 kHz stereo audio & lip-sync, 5–15s, 480p/768p/1080p/2k. ~$0.05/$0.08/$0.16 per s. Requires FAL_KEY.",
+        approx_usd_unit: 0.08,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: true,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("2k"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: Some(9),
+            max_reference_videos: Some(3),
+            max_reference_audios: Some(3),
+            reference_audio_media: true,
+            native_audio_lipsync: true,
+            supports_seed: true,
+            pinned_frames: true,
+            max_keyframes: Some(1),
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "minimax-h3-lipsync",
+        provider: ProviderId::Fal,
+        display: "MiniMax H3 Max Lip-Sync (fal.ai)",
+        kind: "video",
+        notes: "Dedicated portrait + audio lip-sync on fal.ai (minimax/h3-max/lip-sync/image-to-video): animates 1 portrait image to match exact speech or singing vocal stem (5s up to 15 minutes!), 480p/768p/1080p/2k, optional transcription guidance. Requires FAL_KEY.",
+        approx_usd_unit: 0.08,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: true,
+            reference_to_video: true,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("2k"),
+            max_duration_s: Some(900),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: true,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "minimax-h3-turbo",
+        provider: ProviderId::Fal,
+        display: "MiniMax H3 Max Turbo (fal.ai)",
+        kind: "video",
+        notes: "Fast budget MiniMax H3 Max Turbo on fal.ai: T2VA & I2VA with native 32 kHz stereo audio, 5–15s, 480p ($0.025/s) & 768p ($0.04/s). Requires FAL_KEY.",
+        approx_usd_unit: 0.04,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("768p"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: true,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "minimax-h3-omni",
+        provider: ProviderId::MinimaxOmni,
+        display: "MiniMax H3 Self-Hosted (vLLM-Omni / Vast.ai)",
+        kind: "video",
+        notes: "Zero-ComfyUI open-weight MiniMaxAI/MiniMax-H3 over vLLM-Omni multipart /v1/videos (default http://127.0.0.1:8813 via ApexRouter studio-h3 tunnel, or any local/LAN GPU). Auto-selects t2va / fl2va / ref2va (up to 9 images, 3 videos, 3 audio clips), 4–15s, 480p/768p/1080p/2k, native 32 kHz stereo audio & lip-sync. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: true,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("2k"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: Some(9),
+            max_reference_videos: Some(3),
+            max_reference_audios: Some(3),
+            reference_audio_media: true,
+            native_audio_lipsync: true,
+            supports_seed: true,
+            pinned_frames: true,
             max_keyframes: None,
             quality_param: false,
             transparent_background: false,
@@ -791,7 +1052,7 @@ pub const IMAGE_RESOLUTIONS: &[&str] = &["1k", "1.5k", "2k", "4k", "8k"];
 pub const IMAGE_BACKGROUNDS: &[&str] = &["auto", "transparent"];
 pub const IMAGE_OUTPUT_FORMATS: &[&str] = &["png", "svg"];
 pub const THINKING_LEVELS: &[&str] = &["minimal", "medium", "high"];
-pub const VIDEO_RESOLUTIONS: &[&str] = &["360p", "480p", "720p", "1080p", "4k"];
+pub const VIDEO_RESOLUTIONS: &[&str] = &["360p", "480p", "720p", "768p", "1080p", "2k", "4k"];
 /// Common built-in TTS / Imagine voice ids (case-insensitive). Unknown ids are
 /// forwarded upstream; xAI 400s with the live roster.
 pub const PRESET_VOICE_IDS: &[&str] = &["ara", "eve", "leo", "rex"];
@@ -1163,7 +1424,7 @@ pub enum VideoMode {
     ReferenceToVideo,
 }
 
-/// Full video generation validation input (Dec 2026 xAI Imagine spec).
+/// Full video generation validation input (xAI Imagine, Google Omni, MiniMax H3).
 #[derive(Debug, Clone, Copy)]
 pub struct VideoValidation<'a> {
     pub model: ModelId,
@@ -1171,7 +1432,10 @@ pub struct VideoValidation<'a> {
     pub has_last_frame: bool,
     pub keyframe_timestamps: &'a [f64],
     pub reference_count: usize,
+    pub reference_video_count: usize,
     pub audio_count: usize,
+    pub has_voice_id_audio: bool,
+    pub has_media_audio: bool,
     pub aspect_ratio: Option<&'a str>,
     pub resolution: Option<&'a str>,
     pub duration: Option<u32>,
@@ -1179,25 +1443,34 @@ pub struct VideoValidation<'a> {
 
 /// Validate a video generation request against the capability matrix (including
 /// Video 1.5 `last_frame`, `keyframes`, combined I2V+R2V, cinema aspect ratios,
-/// 1.5-lite limits, and legacy R2V 10s cap).
+/// 1.5-lite limits, legacy R2V 10s cap, and MiniMax H3 `Ref2VA` / `Lip-Sync`).
 pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
     let info = get(v.model);
     let caps = &info.capabilities;
 
-    if v.model.is_image() {
+    if v.model.is_image() || v.model.is_speech() {
         return Err(Error::invalid_mode(format!(
             "{} is not a video model",
             v.model.as_str()
         )));
     }
 
-    let has_refs = v.reference_count > 0 || v.audio_count > 0;
+    let has_refs = v.reference_count > 0 || v.reference_video_count > 0 || v.audio_count > 0;
     let has_pinned_extras = v.has_last_frame || !v.keyframe_timestamps.is_empty();
 
-    if v.has_image && has_refs && !matches!(v.model, ModelId::Video15 | ModelId::GeminiOmni12Flash)
+    if v.has_image
+        && has_refs
+        && !matches!(
+            v.model,
+            ModelId::Video15
+                | ModelId::GeminiOmni12Flash
+                | ModelId::MinimaxH3Max
+                | ModelId::MinimaxH3Lipsync
+                | ModelId::MinimaxH3Omni
+        )
     {
         return Err(Error::invalid_mode(format!(
-            "cannot combine image with reference_images / reference_audios on {} (supported on grok-imagine-video-1.5 and gemini-omni-1.2-flash)",
+            "cannot combine image with reference_images / reference_videos / reference_audios on {}",
             v.model.as_str()
         )));
     }
@@ -1221,18 +1494,45 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
         )));
     }
 
+    if v.model == ModelId::MinimaxH3Lipsync {
+        if !v.has_image {
+            return Err(Error::invalid_mode(
+                "minimax-h3-lipsync requires a portrait image (image=)",
+            ));
+        }
+        if v.audio_count != 1 || !v.has_media_audio {
+            return Err(Error::invalid_mode(
+                "minimax-h3-lipsync requires exactly 1 audio clip in reference_audios (library:{job_id}, URL, or file path)",
+            ));
+        }
+    }
+
+    // MiniMax H3 Ref2VA rejects pure audio-only references without visual grounding.
+    if matches!(v.model, ModelId::MinimaxH3Max | ModelId::MinimaxH3Omni)
+        && v.audio_count > 0
+        && !v.has_image
+        && v.reference_count == 0
+        && v.reference_video_count == 0
+    {
+        return Err(Error::invalid_mode(format!(
+            "{} Ref2VA cannot run with reference_audios alone — supply at least one image, reference_image, or reference_video",
+            v.model.as_str()
+        )));
+    }
+
     if v.has_last_frame && !caps.pinned_frames {
         return Err(Error::invalid_mode(format!(
-            "{} does not support last_frame (grok-imagine-video-1.5 only)",
+            "{} does not support last_frame",
             v.model.as_str()
         )));
     }
 
     if let Some(d) = v.duration {
-        let min_d = if v.model == ModelId::GeminiOmni12Flash {
-            3
-        } else {
-            1
+        let min_d = match v.model {
+            ModelId::GeminiOmni12Flash => 3,
+            ModelId::MinimaxH3Omni => 4,
+            ModelId::MinimaxH3Max | ModelId::MinimaxH3Lipsync | ModelId::MinimaxH3Turbo => 5,
+            _ => 1,
         };
         if d < min_d {
             return Err(Error::invalid_mode(format!(
@@ -1260,7 +1560,7 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
     if !v.keyframe_timestamps.is_empty() {
         let Some(max_kf) = caps.max_keyframes else {
             return Err(Error::invalid_mode(format!(
-                "{} does not support keyframes (grok-imagine-video-1.5 only)",
+                "{} does not support keyframes",
                 v.model.as_str()
             )));
         };
@@ -1313,20 +1613,51 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
         }
     }
 
+    if v.reference_video_count > 0 {
+        match caps.max_reference_videos {
+            None => {
+                return Err(Error::invalid_mode(format!(
+                    "{} does not accept reference_videos (supported on MiniMax H3 models)",
+                    v.model.as_str()
+                )));
+            }
+            Some(max_vids) if v.reference_video_count as u32 > max_vids => {
+                return Err(Error::invalid_mode(format!(
+                    "at most {max_vids} reference videos allowed on {}",
+                    v.model.as_str()
+                )));
+            }
+            Some(_) => {}
+        }
+    }
+
     if v.audio_count > 0 {
         match caps.max_reference_audios {
             None => {
                 return Err(Error::invalid_mode(format!(
-                    "{} does not accept reference_audios (preset voices are Video 1.5 only)",
+                    "{} does not accept reference_audios",
                     v.model.as_str()
                 )));
             }
             Some(max) if v.audio_count as u32 > max => {
                 return Err(Error::invalid_mode(format!(
-                    "at most {max} reference voices allowed"
+                    "at most {max} reference_audios allowed on {}",
+                    v.model.as_str()
                 )));
             }
             Some(_) => {}
+        }
+        if caps.reference_audio_media && v.has_voice_id_audio {
+            return Err(Error::invalid_mode(format!(
+                "{} expects audio clip media refs (library:{{job_id}}, URL, or file path) in reference_audios, not xAI preset voice names",
+                v.model.as_str()
+            )));
+        }
+        if !caps.reference_audio_media && v.has_media_audio {
+            return Err(Error::invalid_mode(format!(
+                "{} only accepts preset voice names (eve, ara, leo, …) in reference_audios — use minimax-h3-max, minimax-h3-lipsync, or minimax-h3-omni for audio clip conditioning",
+                v.model.as_str()
+            )));
         }
     }
 
@@ -1348,23 +1679,33 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
                 "invalid video resolution: {res}"
             )));
         }
-        if v.model.provider() == ProviderId::Xai && res_l == "360p" {
-            return Err(Error::invalid_mode(
-                "360p is only supported on gemini-omni-1.2-flash (use 480p, 720p, or 1080p on xAI)",
-            ));
+        if v.model.provider() == ProviderId::Xai && matches!(res_l.as_str(), "360p" | "768p" | "2k")
+        {
+            return Err(Error::invalid_mode(format!(
+                "{res_l} is not supported on xAI (use 480p, 720p, or 1080p)"
+            )));
         }
-        if v.model == ModelId::GeminiOmni12Flash && res_l == "480p" {
-            return Err(Error::invalid_mode(
-                "gemini-omni-1.2-flash supports 360p, 720p, 1080p, or 4k (not 480p)",
-            ));
+        if v.model == ModelId::GeminiOmni12Flash && matches!(res_l.as_str(), "480p" | "768p" | "2k")
+        {
+            return Err(Error::invalid_mode(format!(
+                "gemini-omni-1.2-flash supports 360p, 720p, 1080p, or 4k (not {res_l})"
+            )));
+        }
+        if v.model.is_minimax_h3() && matches!(res_l.as_str(), "360p" | "4k") {
+            return Err(Error::invalid_mode(format!(
+                "{} supports 480p, 768p (or 720p alias), 1080p, or 2k (not {res_l})",
+                v.model.as_str()
+            )));
         }
         if let Some(max) = caps.max_video_resolution {
             let rank = |r: &str| match r {
                 "360p" => 1,
                 "480p" => 2,
                 "720p" => 3,
-                "1080p" => 4,
-                "4k" => 5,
+                "768p" => 4,
+                "1080p" => 5,
+                "2k" => 6,
+                "4k" => 7,
                 _ => 0,
             };
             if rank(&res_l) > rank(max) {
@@ -1387,6 +1728,187 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
     Ok(())
 }
 
+/// Normalize shorthand multimodal reference tags into official MiniMax H3 syntax:
+/// - `<IMAGE_N>` / `@ImageN` → `<Picture N>`
+/// - `<VIDEO_N>` / `@VideoN` → `<Video N>`
+/// - `<AUDIO_N>` / `@AudioN` → `<Audio N>`
+///
+/// Official `<Picture N>`, `<Video N>`, `<Audio N>`, `<Subject N>`, and `<d>...</d>`
+/// tags are preserved verbatim.
+pub fn normalize_h3_prompt_tags(prompt: &str) -> String {
+    let mut out = String::with_capacity(prompt.len() + 16);
+    let bytes = prompt.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        // Angle-bracket forms: <IMAGE_1>, <VIDEO_2>, <AUDIO_1> (case-insensitive)
+        if bytes[i] == b'<' {
+            if let Some((canonical, next_idx)) = parse_angle_shorthand(&prompt[i..]) {
+                out.push_str(&canonical);
+                i += next_idx;
+                continue;
+            }
+        }
+        // @-shorthand forms: @Image1, @Picture1, @Video2, @Audio1 (case-insensitive)
+        if bytes[i] == b'@' {
+            if let Some((canonical, next_idx)) = parse_at_shorthand(&prompt[i..]) {
+                out.push_str(&canonical);
+                i += next_idx;
+                continue;
+            }
+        }
+        let ch = prompt[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn parse_angle_shorthand(s: &str) -> Option<(String, usize)> {
+    let rest = s.strip_prefix('<')?;
+    let close = rest.find('>')?;
+    let inner = &rest[..close];
+    let (prefix, digits) = inner.split_once('_')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let idx: usize = digits.parse().ok()?;
+    let label = match prefix.to_ascii_uppercase().as_str() {
+        "IMAGE" | "IMG" | "PICTURE" | "PIC" => "Picture",
+        "VIDEO" | "VID" => "Video",
+        "AUDIO" | "AUD" => "Audio",
+        _ => return None,
+    };
+    Some((format!("<{label} {idx}>"), close + 2))
+}
+
+fn parse_at_shorthand(s: &str) -> Option<(String, usize)> {
+    let rest = s.strip_prefix('@')?;
+    let prefixes: &[(&str, &str)] = &[
+        ("picture", "Picture"),
+        ("image", "Picture"),
+        ("video", "Video"),
+        ("audio", "Audio"),
+    ];
+    let lower = rest.to_ascii_lowercase();
+    for (p, label) in prefixes {
+        if let Some(after) = lower.strip_prefix(p) {
+            let after_orig = &rest[p.len()..];
+            let (sep_len, digits_start) = if let Some(stripped) = after_orig.strip_prefix('_') {
+                (1, stripped)
+            } else {
+                (0, after_orig)
+            };
+            let digit_len = digits_start
+                .bytes()
+                .take_while(|b| b.is_ascii_digit())
+                .count();
+            if digit_len == 0 {
+                continue;
+            }
+            let next_after = &digits_start[digit_len..];
+            if next_after
+                .chars()
+                .next()
+                .map(|c| c.is_ascii_alphanumeric() || c == '_')
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let idx: usize = digits_start[..digit_len].parse().ok()?;
+            let _ = after;
+            return Some((
+                format!("<{label} {idx}>"),
+                1 + p.len() + sep_len + digit_len,
+            ));
+        }
+    }
+    None
+}
+
+/// Validate that every 1-based `<Picture N>`, `<Video N>`, `<Audio N>` tag in a
+/// normalized MiniMax H3 prompt points to an actually attached reference asset.
+pub fn validate_h3_prompt_tags(
+    prompt: &str,
+    image_count: usize,
+    video_count: usize,
+    audio_count: usize,
+) -> Result<()> {
+    let mut rest = prompt;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('>') else {
+            break;
+        };
+        let inner = &rest[..close];
+        rest = &rest[close + 1..];
+        if let Some((kind, num_str)) = inner.split_once(' ') {
+            if !num_str.is_empty() && num_str.bytes().all(|b| b.is_ascii_digit()) {
+                let idx: usize = num_str.parse().unwrap_or(0);
+                match kind {
+                    "Picture" if idx == 0 || idx > image_count => {
+                        return Err(Error::invalid_mode(format!(
+                            "prompt references <Picture {idx}>, but only {image_count} image(s) are attached (1-based indexing)"
+                        )));
+                    }
+                    "Video" if idx == 0 || idx > video_count => {
+                        return Err(Error::invalid_mode(format!(
+                            "prompt references <Video {idx}>, but only {video_count} reference_video(s) are attached (1-based indexing)"
+                        )));
+                    }
+                    "Audio" if idx == 0 || idx > audio_count => {
+                        return Err(Error::invalid_mode(format!(
+                            "prompt references <Audio {idx}>, but only {audio_count} reference_audio(s) are attached (1-based indexing)"
+                        )));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve `(width, height)` pixel dimensions for self-hosted `vLLM-Omni` MiniMax H3
+/// (all outputs multiples of 16, matching H3's native 480p / 768p / 1080p / 2K buckets).
+pub fn h3_dimensions_for(resolution: Option<&str>, aspect_ratio: Option<&str>) -> (u32, u32) {
+    let res = resolution
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "768p".into());
+    let short_side: f64 = match res.as_str() {
+        "480p" => 480.0,
+        "1080p" => 1088.0,
+        "2k" => 1440.0,
+        _ => 768.0, // 768p default (and 720p alias)
+    };
+    let (rw, rh): (f64, f64) = match aspect_ratio
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("9:16") => (9.0, 16.0),
+        Some("1:1") => (1.0, 1.0),
+        Some("4:3") => (4.0, 3.0),
+        Some("3:4") => (3.0, 4.0),
+        Some("3:2") => (3.0, 2.0),
+        Some("2:3") => (2.0, 3.0),
+        Some("21:9") => (21.0, 9.0),
+        Some("5:2") => (5.0, 2.0),
+        _ => (16.0, 9.0),
+    };
+    let (raw_w, raw_h) = if rw >= rh {
+        let h = if res == "768p" && (rw / rh - 21.0 / 9.0).abs() < 0.05 {
+            // 21:9 cinema at 768p tier: 1344×576 keeps pixel area aligned with 1344×768
+            576.0
+        } else {
+            short_side
+        };
+        (h * (rw / rh), h)
+    } else {
+        (short_side, short_side * (rh / rw))
+    };
+    let round16 = |v: f64| (((v / 16.0).round() as u32).max(16)) * 16;
+    (round16(raw_w), round16(raw_h))
+}
+
 /// Validate a video generation request against the capability matrix (legacy
 /// positional signature; prefer [`validate_video`] for pinned-frame checks).
 pub fn validate_video_generate(
@@ -1404,13 +1926,17 @@ pub fn validate_video_generate(
         } else {
             reference_count
         };
+    let is_media_audio = get(model).capabilities.reference_audio_media;
     validate_video(&VideoValidation {
         model,
         has_image,
         has_last_frame: false,
         keyframe_timestamps: &[],
         reference_count: effective_refs,
+        reference_video_count: 0,
         audio_count,
+        has_voice_id_audio: audio_count > 0 && !is_media_audio,
+        has_media_audio: audio_count > 0 && is_media_audio,
         aspect_ratio: None,
         resolution,
         duration,
@@ -1595,11 +2121,15 @@ mod tests {
             ModelId::Gemini38FlashLiteTts,
             ModelId::GrokTts,
             ModelId::LocalTts,
+            ModelId::MinimaxH3Max,
+            ModelId::MinimaxH3Lipsync,
+            ModelId::MinimaxH3Turbo,
+            ModelId::MinimaxH3Omni,
         ] {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 15);
+        assert_eq!(catalog().len(), 19);
         assert!(ModelId::Gemini38FlashTts.is_speech());
         assert!(ModelId::GrokTts.is_speech());
         assert!(ModelId::LocalTts.is_speech());
@@ -1683,7 +2213,10 @@ mod tests {
             has_last_frame: true,
             keyframe_timestamps: &[],
             reference_count: 2,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: Some("16:9"),
             resolution: Some("1080p"),
             duration: Some(8),
@@ -1695,7 +2228,10 @@ mod tests {
             has_last_frame: true,
             keyframe_timestamps: &[],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: Some("16:9"),
             resolution: Some("720p"),
             duration: Some(12), // first+last max 10s
@@ -1797,7 +2333,10 @@ mod tests {
             has_last_frame: true,
             keyframe_timestamps: &[1.0, 3.0, 5.0, 7.0],
             reference_count: 14,
+            reference_video_count: 0,
             audio_count: 3,
+            has_voice_id_audio: true,
+            has_media_audio: false,
             aspect_ratio: Some("21:9"),
             resolution: Some("720p"),
             duration: Some(8),
@@ -1811,7 +2350,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: Some("5:2"),
             resolution: Some("1080p"),
             duration: Some(15),
@@ -1825,7 +2367,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 15,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1839,7 +2384,10 @@ mod tests {
             has_last_frame: true,
             keyframe_timestamps: &[],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("1080p"),
             duration: Some(8),
@@ -1853,7 +2401,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[2.0, 2.1],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1865,7 +2416,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[0.0],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1877,7 +2431,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[0.1], // snaps to slot 0
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1889,7 +2446,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[1.0, 2.0, 3.0, 4.0, 5.0], // > 4
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1903,7 +2463,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: Some("21:9"),
             resolution: Some("1080p"),
             duration: Some(15),
@@ -1915,7 +2478,10 @@ mod tests {
             has_last_frame: true,
             keyframe_timestamps: &[],
             reference_count: 0,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1927,7 +2493,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 1,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1941,7 +2510,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 7,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(10),
@@ -1953,7 +2525,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 1,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(11),
@@ -1965,7 +2540,10 @@ mod tests {
             has_last_frame: false,
             keyframe_timestamps: &[],
             reference_count: 1,
+            reference_video_count: 0,
             audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
             aspect_ratio: None,
             resolution: Some("720p"),
             duration: Some(8),
@@ -1994,5 +2572,154 @@ mod tests {
             Some(ModelId::ImageQuality)
         );
         assert!(parse_model_selector(Some("nope")).is_err());
+    }
+
+    #[test]
+    fn minimax_h3_aliases_capabilities_and_guardrails() {
+        assert_eq!(ModelId::parse("h3").unwrap(), ModelId::MinimaxH3Omni);
+        assert_eq!(ModelId::parse("h3-omni").unwrap(), ModelId::MinimaxH3Omni);
+        assert_eq!(ModelId::parse("h3-ref2va").unwrap(), ModelId::MinimaxH3Omni);
+        assert_eq!(ModelId::parse("h3-max").unwrap(), ModelId::MinimaxH3Max);
+        assert_eq!(
+            ModelId::parse("h3-lipsync").unwrap(),
+            ModelId::MinimaxH3Lipsync
+        );
+        assert_eq!(ModelId::parse("h3-turbo").unwrap(), ModelId::MinimaxH3Turbo);
+        assert_eq!(ModelId::MinimaxH3Max.provider(), ProviderId::Fal);
+        assert_eq!(ModelId::MinimaxH3Omni.provider(), ProviderId::MinimaxOmni);
+
+        // Full Ref2VA: 9 images + 3 videos + 3 audio clips @ 2K passes
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Omni,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 9,
+            reference_video_count: 3,
+            audio_count: 3,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: Some("21:9"),
+            resolution: Some("2k"),
+            duration: Some(15),
+        })
+        .is_ok());
+
+        // Audio-only Ref2VA rejected
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Omni,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 0,
+            audio_count: 1,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: None,
+            resolution: Some("768p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // Preset xAI voice_id rejected on H3; media audio rejected on xAI 1.5
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Max,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 0,
+            audio_count: 1,
+            has_voice_id_audio: true,
+            has_media_audio: false,
+            aspect_ratio: None,
+            resolution: Some("768p"),
+            duration: Some(8),
+        })
+        .is_err());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 0,
+            audio_count: 1,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // Reference video rejected on xAI 1.5
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::Video15,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 1,
+            audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
+            aspect_ratio: None,
+            resolution: Some("720p"),
+            duration: Some(8),
+        })
+        .is_err());
+
+        // Lip-sync requires portrait image + 1 media audio, allows up to 900s
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Lipsync,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 0,
+            audio_count: 1,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: None,
+            resolution: Some("1080p"),
+            duration: Some(45),
+        })
+        .is_ok());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Lipsync,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 0,
+            audio_count: 1,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: None,
+            resolution: Some("768p"),
+            duration: Some(10),
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn h3_prompt_tags_normalize_and_validate() {
+        let norm = normalize_h3_prompt_tags(
+            "<IMAGE_1> sings @Audio1 following <VIDEO_1> and @Picture2 with <Picture 3>",
+        );
+        assert_eq!(
+            norm,
+            "<Picture 1> sings <Audio 1> following <Video 1> and <Picture 2> with <Picture 3>"
+        );
+        assert!(validate_h3_prompt_tags(&norm, 3, 1, 1).is_ok());
+        assert!(validate_h3_prompt_tags(&norm, 2, 1, 1).is_err());
+        assert!(validate_h3_prompt_tags(&norm, 3, 0, 1).is_err());
+        assert!(validate_h3_prompt_tags(&norm, 3, 1, 0).is_err());
+
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("16:9")), (1360, 768));
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("21:9")), (1344, 576));
+        assert_eq!(h3_dimensions_for(Some("480p"), Some("16:9")), (848, 480));
     }
 }

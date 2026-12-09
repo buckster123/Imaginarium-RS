@@ -144,11 +144,17 @@ pub struct VideoGenerateRequest {
     /// Mid-video keyframe anchors for Video 1.5 (`keyframes`, max 4).
     pub keyframes: Vec<VideoKeyframe>,
     pub reference_images: Vec<MediaRef>,
-    /// Preset `voice_id`s for Video 1.5 (`reference_audios`). Max 3.
-    pub reference_audios: Vec<String>,
+    /// Reference video clips (`Ref2VA` motion/style/character transfer on MiniMax H3, max 3).
+    pub reference_videos: Vec<MediaRef>,
+    /// Preset `voice_id`s (xAI Video 1.5) or audio clip refs (MiniMax H3 / Lip-Sync). Max 3.
+    pub reference_audios: Vec<AudioReference>,
     pub duration: Option<u32>,
     pub aspect_ratio: Option<String>,
     pub resolution: Option<String>,
+    /// Optional reproducible random seed (MiniMax H3 / `fal.ai` / `vLLM-Omni`).
+    pub seed: Option<u64>,
+    /// Optional transcription-guided alignment (`minimax-h3-lipsync`, default `true`).
+    pub enable_transcription: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -629,11 +635,17 @@ impl ImagineClient {
                 .insert("reference_images".into(), Value::Array(refs));
         }
         if !req.reference_audios.is_empty() {
-            let audios: Vec<Value> = req
-                .reference_audios
-                .iter()
-                .map(|id| json!({ "voice_id": id }))
-                .collect();
+            let mut audios = Vec::with_capacity(req.reference_audios.len());
+            for a in &req.reference_audios {
+                match a {
+                    AudioReference::VoiceId(id) => audios.push(json!({ "voice_id": id })),
+                    AudioReference::Media(_) => {
+                        return Err(Error::invalid_mode(
+                            "xAI Video 1.5 only accepts preset voice names in reference_audios",
+                        ));
+                    }
+                }
+            }
             payload
                 .as_object_mut()
                 .unwrap()
@@ -655,7 +667,10 @@ impl ImagineClient {
         store: Option<&JobStore>,
         wait: bool,
     ) -> Result<JobResult> {
-        let mode = if !req.reference_images.is_empty() || !req.reference_audios.is_empty() {
+        let mode = if !req.reference_images.is_empty()
+            || !req.reference_videos.is_empty()
+            || !req.reference_audios.is_empty()
+        {
             VideoMode::ReferenceToVideo
         } else if req.image.is_some() {
             VideoMode::ImageToVideo
@@ -664,13 +679,24 @@ impl ImagineClient {
         };
 
         let keyframe_timestamps: Vec<f64> = req.keyframes.iter().map(|k| k.timestamp_s).collect();
+        let has_voice_id_audio = req
+            .reference_audios
+            .iter()
+            .any(|a| matches!(a, AudioReference::VoiceId(_)));
+        let has_media_audio = req
+            .reference_audios
+            .iter()
+            .any(|a| matches!(a, AudioReference::Media(_)));
         let make_validation = |m: ModelId| VideoValidation {
             model: m,
             has_image: req.image.is_some(),
             has_last_frame: req.last_frame.is_some(),
             keyframe_timestamps: &keyframe_timestamps,
             reference_count: req.reference_images.len(),
+            reference_video_count: req.reference_videos.len(),
             audio_count: req.reference_audios.len(),
+            has_voice_id_audio,
+            has_media_audio,
             aspect_ratio: req.aspect_ratio.as_deref(),
             resolution: req.resolution.as_deref(),
             duration: req.duration,
@@ -1593,10 +1619,13 @@ mod tests {
             reference_images: vec![MediaRef::Url {
                 url: "https://example.test/cast.png".into(),
             }],
-            reference_audios: vec!["eve".into()],
+            reference_videos: vec![],
+            reference_audios: vec![AudioReference::VoiceId("eve".into())],
             duration: Some(8),
             aspect_ratio: Some("21:9".into()),
             resolution: Some("720p".into()),
+            seed: None,
+            enable_transcription: None,
         };
 
         let payload = client

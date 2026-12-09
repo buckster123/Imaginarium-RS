@@ -11,6 +11,10 @@ pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 pub const DEFAULT_GOOGLE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_GOOGLE_API_REVISION: &str = "2026-05-20";
 pub const DEFAULT_LOCAL_TTS_URL: &str = "http://127.0.0.1:8770/synth";
+pub const DEFAULT_FAL_BASE_URL: &str = "https://queue.fal.run";
+pub const DEFAULT_FAL_STORAGE_URL: &str = "https://rest.alpha.fal.ai/storage/upload/initiate";
+/// Default local tunnel port for ApexRouter-RS `studio-h3-*` (`STUDIO_H3_PORT = 8813`).
+pub const DEFAULT_MINIMAX_OMNI_URL: &str = "http://127.0.0.1:8813";
 pub const DEFAULT_BIND: &str = crate::DEFAULT_BIND;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -19,6 +23,10 @@ pub struct Config {
     pub upstream: UpstreamConfig,
     #[serde(default)]
     pub google: GoogleConfig,
+    #[serde(default)]
+    pub fal: FalConfig,
+    #[serde(default)]
+    pub minimax_omni: MinimaxOmniConfig,
     #[serde(default)]
     pub local_tts: LocalTtsConfig,
     #[serde(default)]
@@ -79,6 +87,85 @@ impl Default for GoogleConfig {
             api_key: None,
             base_url: default_google_base_url(),
             api_revision: default_google_api_revision(),
+        }
+    }
+}
+
+/// Optional `fal.ai` queue provider config (MiniMax H3 Max, Lip-Sync, Turbo).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FalConfig {
+    /// Env var name to read for API key (default `FAL_KEY`).
+    #[serde(default = "default_fal_api_key_env")]
+    pub api_key_env: String,
+    /// Optional plaintext key in config (discouraged).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Queue API base URL (default `https://queue.fal.run`).
+    #[serde(default = "default_fal_base_url")]
+    pub base_url: String,
+    /// Presigned storage upload initiate endpoint for large audio/video media refs.
+    #[serde(default = "default_fal_storage_url")]
+    pub storage_url: String,
+}
+
+impl Default for FalConfig {
+    fn default() -> Self {
+        Self {
+            api_key_env: default_fal_api_key_env(),
+            api_key: None,
+            base_url: default_fal_base_url(),
+            storage_url: default_fal_storage_url(),
+        }
+    }
+}
+
+/// Self-hosted MiniMax H3 (`vLLM-Omni` `/v1/videos` multipart server).
+///
+/// Works identically against an ApexRouter-RS Vast.ai SSH tunnel (`http://127.0.0.1:8813`),
+/// a LAN GPU node, or a local workstation running `vllm serve MiniMaxAI/MiniMax-H3 --omni`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MinimaxOmniConfig {
+    /// Base URL of the `vLLM-Omni` server (overridable via `IMAGINARIUM_MINIMAX_OMNI_URL`).
+    #[serde(default = "default_minimax_omni_url")]
+    pub base_url: String,
+    /// Optional env var holding a bearer token for authenticated LAN/remote endpoints.
+    #[serde(default = "default_minimax_omni_token_env")]
+    pub api_key_env: String,
+    /// Optional plaintext token (discouraged; tunnel-only loopback needs no token).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Model name sent in `model` form field (default `MiniMaxAI/MiniMax-H3`).
+    #[serde(default = "default_minimax_omni_model")]
+    pub model: String,
+    /// HTTP request / poll timeout in seconds (default 900s for 15s 1080p diffusion).
+    #[serde(default = "default_minimax_omni_timeout_s")]
+    pub timeout_s: u64,
+    /// Default denoising steps (`num_inference_steps`, default 40).
+    #[serde(default = "default_minimax_omni_steps")]
+    pub default_steps: u32,
+    /// Default video flow shift (`flow_shift`, default 12.0).
+    #[serde(default = "default_minimax_omni_flow_shift")]
+    pub default_flow_shift: f32,
+    /// Default audio flow shift (`extra_params.audio_flow_shift`, default 3.0).
+    #[serde(default = "default_minimax_omni_audio_flow_shift")]
+    pub default_audio_flow_shift: f32,
+    /// Optional informational hourly GPU rate (e.g. `0.836`) shown in estimates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hourly_usd_hint: Option<f64>,
+}
+
+impl Default for MinimaxOmniConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_minimax_omni_url(),
+            api_key_env: default_minimax_omni_token_env(),
+            api_key: None,
+            model: default_minimax_omni_model(),
+            timeout_s: default_minimax_omni_timeout_s(),
+            default_steps: default_minimax_omni_steps(),
+            default_flow_shift: default_minimax_omni_flow_shift(),
+            default_audio_flow_shift: default_minimax_omni_audio_flow_shift(),
+            hourly_usd_hint: None,
         }
     }
 }
@@ -301,6 +388,8 @@ impl Default for Config {
         Self {
             upstream: UpstreamConfig::default(),
             google: GoogleConfig::default(),
+            fal: FalConfig::default(),
+            minimax_omni: MinimaxOmniConfig::default(),
             local_tts: LocalTtsConfig::default(),
             blender: BlenderConfig::default(),
             storage: StorageConfig::default(),
@@ -326,6 +415,36 @@ fn default_google_base_url() -> String {
 }
 fn default_google_api_revision() -> String {
     DEFAULT_GOOGLE_API_REVISION.into()
+}
+fn default_fal_api_key_env() -> String {
+    "FAL_KEY".into()
+}
+fn default_fal_base_url() -> String {
+    DEFAULT_FAL_BASE_URL.into()
+}
+fn default_fal_storage_url() -> String {
+    DEFAULT_FAL_STORAGE_URL.into()
+}
+fn default_minimax_omni_url() -> String {
+    DEFAULT_MINIMAX_OMNI_URL.into()
+}
+fn default_minimax_omni_token_env() -> String {
+    "MINIMAX_OMNI_TOKEN".into()
+}
+fn default_minimax_omni_model() -> String {
+    "MiniMaxAI/MiniMax-H3".into()
+}
+fn default_minimax_omni_timeout_s() -> u64 {
+    900
+}
+fn default_minimax_omni_steps() -> u32 {
+    40
+}
+fn default_minimax_omni_flow_shift() -> f32 {
+    12.0
+}
+fn default_minimax_omni_audio_flow_shift() -> f32 {
+    3.0
 }
 fn default_local_tts_url() -> String {
     DEFAULT_LOCAL_TTS_URL.into()
@@ -444,6 +563,8 @@ impl Config {
         ConfigFile {
             upstream: self.upstream.clone(),
             google: self.google.clone(),
+            fal: self.fal.clone(),
+            minimax_omni: self.minimax_omni.clone(),
             local_tts: self.local_tts.clone(),
             blender: self.blender.clone(),
             storage: self.storage.clone(),
@@ -521,6 +642,62 @@ impl Config {
         self.google.base_url.trim_end_matches('/')
     }
 
+    /// Resolve `fal.ai` API key: config plaintext → `fal.api_key_env` (default `FAL_KEY`).
+    pub fn resolve_fal_api_key(&self) -> Result<String> {
+        if let Some(k) = self
+            .fal
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Ok(k);
+        }
+        let env_name = &self.fal.api_key_env;
+        if let Ok(v) = std::env::var(env_name) {
+            if !v.trim().is_empty() {
+                return Ok(v.trim().to_string());
+            }
+        }
+        Err(Error::MissingCredential(format!(
+            "set {env_name} (or fal.api_key in config)"
+        )))
+    }
+
+    pub fn fal_base_url(&self) -> &str {
+        self.fal.base_url.trim_end_matches('/')
+    }
+
+    pub fn fal_storage_url(&self) -> &str {
+        self.fal.storage_url.trim_end_matches('/')
+    }
+
+    /// Resolve self-hosted MiniMax H3 `vLLM-Omni` base URL (`IMAGINARIUM_MINIMAX_OMNI_URL` overrides config).
+    pub fn resolve_minimax_omni_url(&self) -> String {
+        std::env::var("IMAGINARIUM_MINIMAX_OMNI_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.minimax_omni.base_url.trim_end_matches('/').to_string())
+    }
+
+    /// Optional bearer token for a remote/LAN `vLLM-Omni` endpoint (loopback SSH tunnels need none).
+    pub fn resolve_minimax_omni_token(&self) -> Option<String> {
+        if let Some(k) = self
+            .minimax_omni
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(k);
+        }
+        std::env::var(&self.minimax_omni.api_key_env)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
     pub fn resolve_local_tts_url(&self) -> String {
         std::env::var("IMAGINARIUM_LOCAL_TTS_URL")
             .ok()
@@ -596,6 +773,10 @@ pub struct ConfigFile {
     pub upstream: UpstreamConfig,
     #[serde(default)]
     pub google: GoogleConfig,
+    #[serde(default)]
+    pub fal: FalConfig,
+    #[serde(default)]
+    pub minimax_omni: MinimaxOmniConfig,
     #[serde(default)]
     pub local_tts: LocalTtsConfig,
     #[serde(default)]
