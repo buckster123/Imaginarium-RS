@@ -65,6 +65,7 @@ export const api = {
   jobWait: (id) => request(`/v1/jobs/${encodeURIComponent(id)}/wait`, { method: 'POST', body: '{}' }),
   libraryContentUrl: (id, index = 0) =>
     `/v1/library/${encodeURIComponent(id)}/content${index > 0 ? `?i=${index}` : ''}`,
+  libraryThumbUrl: (id) => `/v1/library/${encodeURIComponent(id)}/thumb`,
   libraryImport: (body) =>
     request('/v1/library/import', { method: 'POST', body: JSON.stringify(body) }),
   craftVideoRender: (body) =>
@@ -80,6 +81,14 @@ export function authedContentUrl(id, index = 0) {
   const t = getToken()
   if (!t) return base
   return base + (base.includes('?') ? '&' : '?') + `token=${encodeURIComponent(t)}`
+}
+
+/** Build an authenticated 480px thumbnail URL for a library job. */
+export function authedThumbUrl(id) {
+  const base = api.libraryThumbUrl(id)
+  const t = getToken()
+  if (!t) return base
+  return base + `?token=${encodeURIComponent(t)}`
 }
 
 /** Read a File as data URL for local API upload. */

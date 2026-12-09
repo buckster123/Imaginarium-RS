@@ -1,66 +1,190 @@
 <template>
-  <section class="card">
-    <div class="head">
-      <h2>Library</h2>
-      <button class="btn" @click="load">Refresh jobs</button>
-    </div>
-    <p class="muted">
-      Assets live on the fat node disk. Preview uses
-      <span class="mono">/v1/library/{job_id}/content</span>.
-    </p>
-    <p v-if="error" class="err">{{ error }}</p>
-    <div class="grid">
-      <button
-        v-for="j in items"
-        :key="j.job_id"
-        class="tile"
-        @click="select(j)"
-      >
-        <div class="mono">{{ short(j.job_id) }}</div>
-        <div class="muted">{{ j.mode }} · {{ j.status }}</div>
-      </button>
-    </div>
-    <div v-if="selected" class="preview">
-      <h3 class="mono">{{ selected.job_id }}</h3>
-      <p class="muted mono" v-if="selected.model">{{ selected.model }} · {{ selected.mode }}</p>
-      <video v-if="looksVideo(selected)" class="thumb" controls :src="src(selected)" />
-      <div v-else-if="selectedAssets.length > 1" class="asset-grid">
-        <div v-for="(a, i) in selectedAssets" :key="i" class="asset-item">
-          <div class="asset-cap mono muted">
-            #{{ i }} · {{ assetExt(a).toUpperCase() }}
+  <div class="lib-shell">
+    <!-- Left Visual Gallery -->
+    <div class="lib-main">
+      <div class="lib-bar">
+        <div class="seg">
+          <button class="seg-btn" :class="{ active: filter === 'all' }" @click="filter = 'all'">
+            All ({{ items.length }})
+          </button>
+          <button class="seg-btn" :class="{ active: filter === 'image' }" @click="filter = 'image'">
+            Images
+          </button>
+          <button class="seg-btn" :class="{ active: filter === 'video' }" @click="filter = 'video'">
+            Videos
+          </button>
+        </div>
+
+        <input
+          v-model="query"
+          class="search"
+          type="search"
+          placeholder="Filter by ID, model, or mode…"
+        />
+
+        <button class="btn btn-sm" @click="load">↻ Refresh</button>
+      </div>
+
+      <p v-if="error" class="err" style="padding: 0 1rem">{{ error }}</p>
+
+      <div class="gallery" v-if="filtered.length">
+        <button
+          v-for="j in filtered"
+          :key="j.job_id"
+          class="gal-card"
+          :class="{ active: selected?.job_id === j.job_id }"
+          type="button"
+          @click="select(j)"
+        >
+          <div class="gal-media alpha-bg">
+            <img
+              :src="thumbSrc(j.job_id)"
+              loading="lazy"
+              alt=""
+              @error="onThumbErr($event)"
+            />
+            <span class="gal-kind badge">{{ looksVideo(j) ? 'VIDEO' : 'IMG' }}</span>
           </div>
-          <img class="thumb alpha-bg" :src="src(selected, i)" :alt="'asset ' + i" />
-          <div class="asset-links">
-            <a class="btn" :href="src(selected, i)" target="_blank" rel="noopener">Open</a>
-            <button class="btn" type="button" @click="chainAsset('image-edit', i)">→ Edit</button>
-            <button class="btn" type="button" @click="chainAsset('i2v', i)">→ I2V</button>
+          <div class="gal-foot">
+            <div class="gal-top">
+              <span class="mono">{{ short(j.job_id) }}</span>
+              <span class="badge" :class="badgeClass(j.status)">{{ j.status }}</span>
+            </div>
+            <div class="muted gal-sub">{{ j.model || j.mode }}</div>
+          </div>
+        </button>
+      </div>
+
+      <div v-else class="empty-gal muted">
+        No matching library assets.
+      </div>
+    </div>
+
+    <!-- Right Sticky Inspector -->
+    <aside class="inspector" v-if="selected">
+      <div class="stage-bar">
+        <div class="insp-head">
+          <span class="badge" :class="badgeClass(selected.status)">{{ selected.status }}</span>
+          <span class="mono muted">{{ short(selected.job_id) }}</span>
+        </div>
+        <button class="btn btn-sm btn-ghost" @click="selected = null">×</button>
+      </div>
+
+      <div class="insp-body">
+        <div class="insp-preview">
+          <video v-if="looksVideo(selected)" class="insp-media" controls :src="src(selected)" />
+          <img
+            v-else
+            class="insp-media alpha-bg"
+            :src="src(selected, activeIdx)"
+            alt=""
+            @click="lightboxOpen = true"
+            @error="imgErr = true"
+          />
+        </div>
+
+        <p v-if="imgErr" class="muted">No previewable asset for this job (or still pending).</p>
+
+        <!-- Multi-asset layer strip -->
+        <div v-if="selectedAssets.length > 1" class="layer-grid">
+          <button
+            v-for="(a, i) in selectedAssets"
+            :key="i"
+            class="layer-btn"
+            :class="{ active: activeIdx === i }"
+            type="button"
+            @click="activeIdx = i"
+          >
+            <img :src="src(selected, i)" class="alpha-bg" alt="" />
+            <span class="mono">#{{ i }} · {{ assetExt(a).toUpperCase() }}</span>
+          </button>
+        </div>
+
+        <div class="meta-list">
+          <div class="meta-row">
+            <span class="muted">Job ID</span>
+            <span class="mono">{{ selected.job_id }}</span>
+          </div>
+          <div class="meta-row" v-if="selected.model">
+            <span class="muted">Model</span>
+            <span class="mono">{{ selected.model }}</span>
+          </div>
+          <div class="meta-row" v-if="selected.mode">
+            <span class="muted">Mode</span>
+            <span>{{ selected.mode }}</span>
+          </div>
+          <div class="meta-row" v-if="selected.prompt">
+            <span class="muted">Prompt</span>
+            <span class="prompt-val">{{ selected.prompt }}</span>
           </div>
         </div>
       </div>
-      <img v-else class="thumb alpha-bg" :src="src(selected)" alt="" @error="imgErr = true" />
-      <p v-if="imgErr" class="muted">No previewable asset for this job (or still pending).</p>
-      <ChainBar :result="selected" @chain="emitChain" @to-jobs="emitJobs" />
+
+      <ChainBar
+        :result="selected"
+        :asset-index="activeIdx"
+        @chain="emitChain"
+        @to-jobs="emitJobs"
+      />
+    </aside>
+
+    <div
+      v-if="lightboxOpen && selected && !looksVideo(selected)"
+      class="lightbox"
+      @click.self="lightboxOpen = false"
+    >
+      <img :src="src(selected, activeIdx)" class="alpha-bg" alt="" />
+      <div class="lightbox-bar">
+        <span class="badge mono">{{ selected.job_id }}</span>
+        <button class="btn btn-sm" @click="lightboxOpen = false">Close</button>
+      </div>
     </div>
-  </section>
+  </div>
 </template>
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { api, authedContentUrl } from '../api'
+import { api, authedContentUrl, authedThumbUrl } from '../api'
 import ChainBar from './ChainBar.vue'
 
 const items = ref([])
 const selected = ref(null)
+const activeIdx = ref(0)
+const filter = ref('all')
+const query = ref('')
 const error = ref('')
 const imgErr = ref(false)
+const lightboxOpen = ref(false)
 
 const selectedAssets = computed(() => selected.value?.assets || [])
+
+const filtered = computed(() => {
+  const q = query.value.trim().toLowerCase()
+  return items.value.filter((j) => {
+    const vid = looksVideo(j)
+    if (filter.value === 'image' && vid) return false
+    if (filter.value === 'video' && !vid) return false
+    if (!q) return true
+    return (
+      String(j.job_id || '').toLowerCase().includes(q) ||
+      String(j.model || '').toLowerCase().includes(q) ||
+      String(j.mode || '').toLowerCase().includes(q) ||
+      String(j.prompt || '').toLowerCase().includes(q)
+    )
+  })
+})
 
 function short(id) {
   return id?.length > 14 ? id.slice(0, 12) + '…' : id
 }
 function src(j, index = 0) {
   return authedContentUrl(j.job_id, index)
+}
+function thumbSrc(id) {
+  return authedThumbUrl(id)
+}
+function onThumbErr(e) {
+  e.target.style.opacity = '0.15'
 }
 function assetExt(a) {
   const p = String(a?.local_path || a?.url || '')
@@ -69,10 +193,23 @@ function assetExt(a) {
 }
 function looksVideo(j) {
   const m = String(j.mode || '').toLowerCase()
-  return m.includes('video') || m.includes('t2v') || m.includes('i2v') || m.includes('extend') || m === 'craft'
+  return (
+    m.includes('video') ||
+    m.includes('t2v') ||
+    m.includes('i2v') ||
+    m.includes('extend') ||
+    m === 'craft'
+  )
 }
+function badgeClass(s) {
+  if (s === 'completed' || s === 'done') return 'done'
+  if (s === 'failed' || s === 'error') return 'fail'
+  return 'run'
+}
+
 async function select(j) {
   imgErr.value = false
+  activeIdx.value = 0
   selected.value = j
   try {
     const full = await api.job(j.job_id)
@@ -81,14 +218,7 @@ async function select(j) {
     /* keep summary row */
   }
 }
-function chainAsset(action, assetIndex) {
-  if (!selected.value) return
-  window.dispatchEvent(
-    new CustomEvent('imaginarium-chain', {
-      detail: { action, result: selected.value, assetIndex },
-    })
-  )
-}
+
 function emitChain(payload) {
   window.dispatchEvent(new CustomEvent('imaginarium-chain', { detail: payload }))
 }
@@ -99,7 +229,7 @@ function emitJobs(job) {
 async function load() {
   error.value = ''
   try {
-    const data = await api.jobs(50)
+    const data = await api.jobs(80)
     items.value = Array.isArray(data) ? data : data.jobs || []
   } catch (e) {
     error.value = e.message
@@ -110,38 +240,206 @@ onMounted(load)
 </script>
 
 <style scoped>
-.head { display: flex; justify-content: space-between; align-items: center; }
-h2 { margin: 0; }
-.grid {
+.lib-shell {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
-  gap: 0.6rem;
-  margin: 1rem 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  height: calc(100vh - var(--topbar-h));
+  overflow: hidden;
 }
-.tile {
+@media (max-width: 1024px) {
+  .lib-shell {
+    grid-template-columns: 1fr;
+    height: auto;
+    overflow: visible;
+  }
+}
+
+.lib-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+.lib-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  padding: 0.65rem 1rem;
+  border-bottom: 1px solid var(--border);
+  background: rgba(16, 21, 31, 0.72);
+}
+.search {
+  flex: 1;
+  min-width: 180px;
+  max-width: 380px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 0.42rem 0.68rem;
+  font-size: 0.84rem;
+  outline: none;
+}
+.search:focus {
+  border-color: var(--gold-dim);
+}
+
+.gallery {
+  flex: 1;
+  overflow-y: auto;
+  padding: 1rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  align-content: start;
+  gap: 0.8rem;
+}
+.gal-card {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
   text-align: left;
-  background: var(--bg);
+  background: var(--bg-panel);
   border: 1px solid var(--border);
   border-radius: 10px;
-  padding: 0.75rem;
-  cursor: pointer;
   color: inherit;
+  cursor: pointer;
+  transition: border-color 0.14s, transform 0.12s, box-shadow 0.14s;
 }
-.tile:hover { border-color: var(--gold-dim); }
-.preview { margin-top: 1rem; }
-.asset-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
-  gap: 0.75rem;
-  margin: 0.75rem 0;
+.gal-card:hover {
+  border-color: var(--gold-dim);
+  transform: translateY(-2px);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
 }
-.asset-item {
-  border: 1px solid var(--border);
+.gal-card.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 0 2px rgba(224, 178, 81, 0.25);
+}
+.gal-media {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  overflow: hidden;
+}
+.gal-media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.gal-kind {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  background: rgba(10, 13, 19, 0.82);
+  font-size: 0.66rem;
+}
+.gal-foot {
+  padding: 0.55rem 0.65rem;
+}
+.gal-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+}
+.gal-sub {
+  font-size: 0.76rem;
+  margin-top: 0.2rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.empty-gal {
+  padding: 3rem;
+  text-align: center;
+}
+
+/* Right inspector */
+.inspector {
+  width: 440px;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+  height: 100%;
+  min-height: 0;
+}
+@media (max-width: 1024px) {
+  .inspector {
+    width: 100%;
+    height: auto;
+    border-left: none;
+    border-top: 1px solid var(--border);
+  }
+}
+.insp-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+.insp-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0.9rem;
+}
+.insp-preview {
+  display: flex;
+  justify-content: center;
+  margin-bottom: 0.85rem;
+}
+.insp-media {
+  width: 100%;
+  max-height: 360px;
+  object-fit: contain;
   border-radius: 10px;
-  padding: 0.5rem;
-  background: var(--bg);
+  border: 1px solid var(--border);
+  cursor: zoom-in;
 }
-.asset-cap { font-size: 0.78rem; margin-bottom: 0.35rem; }
-.asset-links { display: flex; flex-wrap: wrap; gap: 0.35rem; margin-top: 0.45rem; }
-.asset-links .btn { padding: 0.3rem 0.55rem; font-size: 0.8rem; }
+.layer-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 0.45rem;
+  margin-bottom: 0.85rem;
+}
+.layer-btn {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding: 0.3rem;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-panel);
+  color: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.layer-btn.active {
+  border-color: var(--gold);
+  background: var(--gold-soft);
+}
+.layer-btn img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: contain;
+  border-radius: 5px;
+}
+.meta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+}
+.meta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-bottom: 0.35rem;
+  border-bottom: 1px solid var(--border);
+}
+.prompt-val {
+  text-align: right;
+  word-break: break-word;
+}
 </style>

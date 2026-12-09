@@ -1,140 +1,177 @@
 <template>
   <div class="craft">
-    <aside class="tools card">
-      <h2>Image craft</h2>
-      <p class="muted tip">PaintShop-light · non-destructive export to library</p>
-
-      <div class="tool-row">
-        <button
-          v-for="t in toolList"
-          :key="t.id"
-          class="tab"
-          :class="{ active: tool === t.id }"
-          @click="tool = t.id"
-        >
-          {{ t.label }}
-        </button>
-      </div>
-
-      <div class="field">
-        <label>Open</label>
-        <div class="row">
-          <button class="btn" @click="$refs.file.click()">File…</button>
-          <button class="btn" :disabled="!lastJobId" @click="loadJob(lastJobId)">Reload job</button>
+    <aside class="rail">
+      <div class="rail-scroll">
+        <div class="tool-grid">
+          <button
+            v-for="t in toolList"
+            :key="t.id"
+            class="seg-btn"
+            :class="{ active: tool === t.id }"
+            @click="tool = t.id"
+          >
+            {{ t.label }}
+          </button>
         </div>
-        <input ref="file" type="file" accept="image/*" hidden @change="onFile" />
-      </div>
 
-      <template v-if="tool === 'adjust'">
-        <div class="field"><label>Exposure {{ exposure.toFixed(2) }}</label>
-          <input type="range" min="-1" max="1" step="0.01" v-model.number="exposure" @input="render" /></div>
-        <div class="field"><label>Contrast {{ contrast.toFixed(2) }}</label>
-          <input type="range" min="-1" max="1" step="0.01" v-model.number="contrast" @input="render" /></div>
-        <div class="field"><label>Saturation {{ saturation.toFixed(2) }}</label>
-          <input type="range" min="-1" max="1" step="0.01" v-model.number="saturation" @input="render" /></div>
-        <button class="btn" @click="resetAdjust">Reset adjust</button>
-      </template>
-
-      <template v-if="tool === 'paint' || tool === 'eraser' || tool === 'mask'">
-        <div class="field"><label>Brush size {{ brushSize }}</label>
-          <input type="range" min="2" max="80" v-model.number="brushSize" /></div>
-        <div class="field" v-if="tool === 'paint'">
-          <label>Color</label>
-          <input type="color" v-model="brushColor" />
+        <div class="field">
+          <label>Source</label>
+          <div class="row">
+            <button class="btn btn-sm" @click="$refs.file.click()">Open File…</button>
+            <button class="btn btn-sm" :disabled="!lastJobId" @click="loadJob(lastJobId)">
+              Reload job
+            </button>
+          </div>
+          <input ref="file" type="file" accept="image/*" hidden @change="onFile" />
         </div>
-        <div class="field" v-if="tool !== 'mask'"><label>Hardness {{ hardness.toFixed(2) }}</label>
-          <input type="range" min="0.1" max="1" step="0.05" v-model.number="hardness" /></div>
-        <template v-if="tool === 'mask'">
-          <p class="muted tip">
-            Paint red over pixels to <strong>EDIT</strong> (Shift = erase mask). Exports a strict
-            lossless binary PNG mask for Nano Banana 3 pixel-locked fill.
-          </p>
-          <button class="btn" type="button" :disabled="!hasImage" @click="clearMask">Clear mask</button>
+
+        <template v-if="tool === 'adjust'">
+          <div class="field"><label>Exposure {{ exposure.toFixed(2) }}</label>
+            <input type="range" min="-1" max="1" step="0.01" v-model.number="exposure" @input="render" /></div>
+          <div class="field"><label>Contrast {{ contrast.toFixed(2) }}</label>
+            <input type="range" min="-1" max="1" step="0.01" v-model.number="contrast" @input="render" /></div>
+          <div class="field"><label>Saturation {{ saturation.toFixed(2) }}</label>
+            <input type="range" min="-1" max="1" step="0.01" v-model.number="saturation" @input="render" /></div>
+          <button class="btn btn-sm" @click="resetAdjust">Reset adjust</button>
         </template>
-      </template>
 
-      <template v-if="tool === 'text'">
-        <div class="field"><label>Text</label><input v-model="textValue" /></div>
-        <div class="field"><label>Size {{ textSize }}</label>
-          <input type="range" min="12" max="120" v-model.number="textSize" /></div>
-        <div class="field"><label>Color</label><input type="color" v-model="textColor" /></div>
-        <p class="muted">Click canvas to place text</p>
-      </template>
+        <template v-if="tool === 'paint' || tool === 'eraser' || tool === 'mask'">
+          <div class="field"><label>Brush size {{ brushSize }}px</label>
+            <input type="range" min="2" max="120" v-model.number="brushSize" /></div>
+          <div class="field" v-if="tool === 'paint'">
+            <label>Color</label>
+            <input type="color" v-model="brushColor" />
+          </div>
+          <div class="field" v-if="tool !== 'mask'"><label>Hardness {{ hardness.toFixed(2) }}</label>
+            <input type="range" min="0.1" max="1" step="0.05" v-model.number="hardness" /></div>
+          <div v-if="tool === 'mask'" class="mask-callout">
+            <p class="muted tip">
+              Paint red over pixels to <strong>EDIT</strong> (<span class="kbd">Shift</span> = unpaint).
+              Exports a strict lossless binary PNG mask for Nano Banana 3 pixel-locked fill.
+            </p>
+            <button class="btn btn-sm" type="button" :disabled="!hasImage" @click="clearMask">
+              Clear mask
+            </button>
+          </div>
+        </template>
 
-      <template v-if="tool === 'crop'">
-        <p class="muted">Drag on canvas to set crop rect, then Apply crop</p>
+        <template v-if="tool === 'text'">
+          <div class="field"><label>Text</label><input v-model="textValue" /></div>
+          <div class="field"><label>Size {{ textSize }}px</label>
+            <input type="range" min="12" max="120" v-model.number="textSize" /></div>
+          <div class="field"><label>Color</label><input type="color" v-model="textColor" /></div>
+          <p class="muted tip">Click canvas to place text</p>
+        </template>
+
+        <template v-if="tool === 'crop'">
+          <p class="muted tip">Drag on canvas to set crop rect, then Apply crop</p>
+          <div class="row">
+            <button class="btn btn-sm btn-primary" :disabled="!cropRect" @click="applyCrop">Apply crop</button>
+            <button class="btn btn-sm" @click="cropRect = null; render()">Clear</button>
+          </div>
+          <div class="row" style="margin-top: 0.4rem">
+            <button class="btn btn-sm" @click="setAspectCrop(1)">1:1</button>
+            <button class="btn btn-sm" @click="setAspectCrop(16/9)">16:9</button>
+            <button class="btn btn-sm" @click="setAspectCrop(9/16)">9:16</button>
+            <button class="btn btn-sm" @click="setAspectCrop(21/9)">21:9</button>
+          </div>
+        </template>
+
+        <div class="row transforms">
+          <button class="btn btn-sm" :disabled="!canUndo" @click="undo" title="Ctrl+Z">↶ Undo</button>
+          <button class="btn btn-sm" :disabled="!canRedo" @click="redo" title="Ctrl+Shift+Z">↷ Redo</button>
+          <button class="btn btn-sm" @click="rotate90">↻ 90°</button>
+          <button class="btn btn-sm" @click="flipH">⇄ H</button>
+          <button class="btn btn-sm" @click="flipV">⇅ V</button>
+        </div>
+
+        <div class="grid-2">
+          <div class="field">
+            <label>Format</label>
+            <select v-model="exportFmt">
+              <option value="image/png">PNG</option>
+              <option value="image/jpeg">JPEG</option>
+              <option value="image/webp">WebP</option>
+            </select>
+          </div>
+          <div class="field" v-if="exportFmt !== 'image/png'">
+            <label>Quality {{ Math.round(exportQ * 100) }}%</label>
+            <input type="range" min="0.5" max="1" step="0.05" v-model.number="exportQ" />
+          </div>
+        </div>
+      </div>
+
+      <div class="rail-footer">
+        <p v-if="error" class="err" style="margin: 0">{{ error }}</p>
+        <p v-if="lastExportId" class="ok mono" style="margin: 0; font-size: 0.76rem">
+          Saved {{ lastExportId }}
+        </p>
+        <button
+          class="btn btn-primary"
+          style="width: 100%"
+          :disabled="!hasImage || busy"
+          @click="exportThen('image-edit-mask')"
+        >
+          ✦ Export + Mask → NB3 Fill
+        </button>
         <div class="row">
-          <button class="btn btn-primary" :disabled="!cropRect" @click="applyCrop">Apply crop</button>
-          <button class="btn" @click="cropRect = null; render()">Clear</button>
+          <button class="btn btn-sm grow" :disabled="!hasImage || busy" @click="exportLibrary()">
+            {{ busy ? 'Saving…' : 'Save → Library' }}
+          </button>
+          <button class="btn btn-sm" :disabled="!hasImage || busy" @click="exportMask">Mask PNG</button>
         </div>
         <div class="row">
-          <button class="btn" @click="setAspectCrop(1)">1:1</button>
-          <button class="btn" @click="setAspectCrop(16/9)">16:9</button>
-          <button class="btn" @click="setAspectCrop(9/16)">9:16</button>
+          <button class="btn btn-sm grow" :disabled="!hasImage || busy" @click="exportThen('image-edit')">
+            → AI Edit
+          </button>
+          <button class="btn btn-sm grow" :disabled="!hasImage || busy" @click="exportThen('i2v')">
+            ▶ Animate I2V
+          </button>
         </div>
-      </template>
-
-      <div class="row transforms">
-        <button class="btn" :disabled="!canUndo" @click="undo" title="Ctrl+Z">Undo</button>
-        <button class="btn" :disabled="!canRedo" @click="redo" title="Ctrl+Shift+Z">Redo</button>
-        <button class="btn" @click="rotate90">Rotate 90°</button>
-        <button class="btn" @click="flipH">Flip H</button>
-        <button class="btn" @click="flipV">Flip V</button>
       </div>
+    </aside>
 
-      <div class="field">
-        <label>Export format</label>
-        <select v-model="exportFmt">
-          <option value="image/png">PNG</option>
-          <option value="image/jpeg">JPEG</option>
-          <option value="image/webp">WebP</option>
-        </select>
-      </div>
-      <div class="field" v-if="exportFmt !== 'image/png'">
-        <label>Quality {{ exportQ }}</label>
-        <input type="range" min="0.5" max="1" step="0.05" v-model.number="exportQ" />
+    <section class="stage-pane">
+      <div class="stage-bar">
+        <div class="stage-meta">
+          <span class="badge gold">{{ tool.toUpperCase() }}</span>
+          <span v-if="hasImage" class="mono muted">{{ imgDims }}</span>
+          <span v-else class="muted">No image loaded</span>
+        </div>
+        <div class="seg" v-if="hasImage">
+          <button class="seg-btn" :class="{ active: zoomMode === 'fit' }" @click="setZoom('fit')">Fit</button>
+          <button class="seg-btn" :class="{ active: zoomMode === 0.5 }" @click="setZoom(0.5)">50%</button>
+          <button class="seg-btn" :class="{ active: zoomMode === 1 }" @click="setZoom(1)">100%</button>
+          <button class="seg-btn" :class="{ active: zoomMode === 1.5 }" @click="setZoom(1.5)">150%</button>
+        </div>
       </div>
 
-      <div class="row">
-        <button class="btn btn-primary" :disabled="!hasImage || busy" @click="exportLibrary()">
-          {{ busy ? 'Saving…' : 'Export → library' }}
-        </button>
-        <button class="btn" :disabled="!hasImage || busy" @click="exportMask">Export mask</button>
+      <div ref="stageEl" class="stage-canvas">
+        <div v-if="!hasImage" class="empty muted">
+          <div class="empty-icon">✎</div>
+          <h3>Image Craft &amp; Hard-Mask Canvas</h3>
+          <p>
+            Open a local file on the left, or click <strong>✎ Craft / Mask</strong> from any Image
+            Studio or Library render.
+          </p>
+        </div>
+        <canvas
+          v-show="hasImage"
+          ref="canvas"
+          class="board alpha-bg"
+          :class="{ drawing: isDrawingTool }"
+          @pointerdown="onDown"
+          @pointermove="onMove"
+          @pointerup="onUp"
+          @pointerleave="onUp"
+        />
       </div>
-      <div class="row loop-row">
-        <button class="btn btn-primary" :disabled="!hasImage || busy" @click="exportThen('i2v')">
-          Export → I2V
-        </button>
-        <button class="btn" :disabled="!hasImage || busy" @click="exportThen('image-edit')">
-          Export → AI edit
-        </button>
-        <button class="btn" :disabled="!hasImage || busy" @click="exportThen('image-edit-mask')">
-          Export+mask → NB3 fill
-        </button>
-      </div>
-      <p v-if="error" class="err">{{ error }}</p>
-      <p v-if="lastExportId" class="ok mono">Saved job {{ lastExportId }}</p>
+
       <ChainBar
         v-if="lastResult"
         :result="lastResult"
         @chain="emitChain"
         @to-jobs="emitJobs"
-      />
-    </aside>
-
-    <section class="stage card">
-      <div v-if="!hasImage" class="empty muted">
-        Open a file, or chain <strong>→ Craft</strong> from an image result.
-        <br />Then: Export → I2V · Export → AI edit · paint Mask → NB3 pixel-locked fill.
-      </div>
-      <canvas
-        ref="canvas"
-        class="board"
-        :class="{ drawing: isDrawingTool }"
-        @pointerdown="onDown"
-        @pointermove="onMove"
-        @pointerup="onUp"
-        @pointerleave="onUp"
       />
     </section>
   </div>
@@ -161,8 +198,11 @@ const toolList = [
   { id: 'text', label: 'Text' },
 ]
 
-const tool = ref('paint')
+const tool = ref('mask')
 const canvas = ref(null)
+const stageEl = ref(null)
+const zoomMode = ref('fit')
+const imgDims = ref('')
 const exposure = ref(0)
 const contrast = ref(0)
 const saturation = ref(0)
@@ -391,16 +431,27 @@ async function loadJob(jobId, assetIndex = 0) {
   }
 }
 
+function setZoom(z) {
+  zoomMode.value = z
+  fitCanvas()
+}
+
 function fitCanvas() {
   const c = canvas.value
   if (!c || !imgNatural.w) return
-  // display size capped
-  const maxW = Math.min(900, c.parentElement?.clientWidth - 24 || 800)
-  const scale = Math.min(1, maxW / imgNatural.w)
+  imgDims.value = `${imgNatural.w} × ${imgNatural.h} px`
+  let scale = 1
+  if (zoomMode.value === 'fit') {
+    const availW = Math.max(320, (stageEl.value?.clientWidth || window.innerWidth - 380) - 40)
+    const availH = Math.max(320, (stageEl.value?.clientHeight || window.innerHeight - 180) - 40)
+    scale = Math.min(1, availW / imgNatural.w, availH / imgNatural.h)
+  } else {
+    scale = Number(zoomMode.value) || 1
+  }
   c.width = imgNatural.w
   c.height = imgNatural.h
-  c.style.width = `${Math.round(imgNatural.w * scale)}px`
-  c.style.height = `${Math.round(imgNatural.h * scale)}px`
+  c.style.width = `${Math.max(1, Math.round(imgNatural.w * scale))}px`
+  c.style.height = `${Math.max(1, Math.round(imgNatural.h * scale))}px`
 }
 
 function applyAdjustToImageData(id) {
@@ -873,66 +924,85 @@ defineExpose({ loadJob })
 <style scoped>
 .craft {
   display: grid;
-  grid-template-columns: 300px 1fr;
-  gap: 1rem;
-  align-items: start;
+  grid-template-columns: 340px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
-@media (max-width: 900px) {
+@media (max-width: 1024px) {
   .craft {
     grid-template-columns: 1fr;
+    overflow: visible;
   }
 }
-.tools h2 {
-  margin: 0 0 0.25rem;
-}
-.tip {
-  margin: 0 0 0.75rem;
-  font-size: 0.82rem;
-}
-.tool-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.3rem;
+.tool-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
   margin-bottom: 0.85rem;
 }
-.tab {
-  background: transparent;
-  border: 1px solid var(--border);
-  color: var(--muted);
-  border-radius: 999px;
-  padding: 0.3rem 0.65rem;
-  cursor: pointer;
-  font-size: 0.85rem;
+.tool-grid .seg-btn {
+  padding: 0.35rem 0.25rem;
+  font-size: 0.78rem;
+  text-align: center;
 }
-.tab.active {
-  color: var(--gold);
-  border-color: var(--gold-dim);
+.mask-callout {
+  border: 1px solid rgba(224, 178, 81, 0.28);
+  background: rgba(224, 178, 81, 0.05);
+  border-radius: 8px;
+  padding: 0.6rem 0.7rem;
+  margin-bottom: 0.75rem;
+}
+.tip {
+  margin: 0 0 0.5rem;
+  font-size: 0.78rem;
 }
 .transforms {
-  margin: 0.75rem 0;
+  margin: 0.65rem 0 0.85rem;
 }
-.stage {
-  min-height: 360px;
-  overflow: auto;
+.grow {
+  flex: 1;
+}
+.stage-meta {
   display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 0.5rem;
 }
 .board {
-  max-width: 100%;
-  background: #0a0c10;
   border-radius: 8px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+  border: 1px solid var(--border-strong);
   touch-action: none;
+  display: block;
 }
 .board.drawing {
   cursor: crosshair;
 }
 .empty {
-  padding: 2rem;
+  max-width: 420px;
   text-align: center;
+  padding: 2rem;
 }
-.loop-row {
-  margin-top: 0.45rem;
+.empty-icon {
+  width: 52px;
+  height: 52px;
+  margin: 0 auto 0.85rem;
+  border-radius: 14px;
+  background: var(--gold-soft);
+  border: 1px solid rgba(224, 178, 81, 0.28);
+  color: var(--gold);
+  font-size: 1.35rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.empty h3 {
+  margin: 0 0 0.4rem;
+  color: var(--text);
 }
 input[type='range'] {
   width: 100%;
@@ -940,7 +1010,8 @@ input[type='range'] {
 input[type='color'] {
   width: 100%;
   height: 2rem;
-  border: none;
-  background: transparent;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-input);
 }
 </style>
