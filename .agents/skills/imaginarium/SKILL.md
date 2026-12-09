@@ -11,7 +11,7 @@ description: >-
 
 Imaginarium-RS is a multi-provider Rust media studio (xAI Grok Imagine + Google Gemini Interactions) with a local SQLite/disk media library (`library:{job_id}`), free pure-Rust audio beat analysis, lossless frame extraction, and an ffmpeg timeline craft engine.
 
-> For full end-to-end **music video production** (including Sonus track creation, beat-locked storyboarding, visual consistency, hybrid budgeting, and QC), also load the companion **`imaginarium-music-video`** skill.
+> For full end-to-end **music video production**, also load **`imaginarium-music-video`**. For **narrated short films, 2.5D parallax animation, and surreal latent-space ("good slop") shorts**, load **`imaginarium-short-film`**.
 
 ---
 
@@ -35,6 +35,9 @@ Imaginarium-RS is a multi-provider Rust media studio (xAI Grok Imagine + Google 
 | **Budget video (B-roll, establishing, atmospheric shots)** | `grok-imagine-video-1.5-lite` (`1.5-lite` / `lite`) | xAI | ~40–60% cheaper (`$0.02` 480p / `$0.03` 720p per s); ideal paired with `1.5` hero shots |
 | **Google native audio-visual / 4K video / interpolation** | `gemini-omni-1.2-flash` (`omni`) | Google | 3–15s, `360p`/`720p`/`1080p`/`4k`, up to 6 `reference_images`, `image` + `last_frame` interpolation (3–10s) |
 | **Edit or extend an existing clip** | `grok-imagine-video` (`video`) | xAI | `imaginarium_video_edit` / `imaginarium_video_extend` (2–10s extension segment) |
+| **Acting-directed narration / voiceover (Google)** | `gemini-3.8-flash-tts` (`gemini-tts` / `tts`) | Google | 30 voices (`Aoede`, `Kore`, `Leda`, `Charon`, …) + natural-language `style` acting direction (~$0.018/1k chars) |
+| **Expressive voice / custom clones (xAI)** | `grok-tts` (`xai-tts`) | xAI | Voices `eve`, `ara`, `rex`, `sal`, `leo` + custom voice IDs + `[pause]`/`[whisper]`/`[sigh]` ($0.015/1k chars) |
+| **Offline free local TTS / CPU voice cloning** | `local-tts` (`kokoro` / `pocket-tts`) | Local | `$0.00` via `IMAGINARIUM_LOCAL_TTS_URL` (ApexOS Kokoro `:8770/synth` or OpenAI `/v1/audio/speech` Pocket-TTS) |
 
 Full capability matrix, aliases, resolution ceilings, and pricing: [references/models-and-params.md](./references/models-and-params.md).
 
