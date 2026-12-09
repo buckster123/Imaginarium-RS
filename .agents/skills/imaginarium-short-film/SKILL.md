@@ -49,8 +49,8 @@ Stage 0: Concept, Format & Aspect Ratio (9:16 X/Shorts · 1:1 square · 16:9 YT 
 Unlike music videos (where shots lock to a song's BPM), narrated short films lock to **spoken cadence**:
 1. **Break the script into discrete spoken lines (1–2 sentences each)** so each line lands cleanly inside a shot with `0.4–1.0s` of visual breathing room before and after.
 2. **Synthesize every VO cue first** with `imaginarium_speech_generate`:
-   - **Best expressive acting (`gemini-3.8-flash-tts` / `gemini-tts`, ~$0.018/1k chars):**
-     Pass `voice` (e.g. `Aoede`, `Kore`, `Leda`, `Vindemiatrix`, `Charon`) AND **`style`** (natural-language acting direction, e.g. `"Speak softly, breathy late-night radio host, unhurried pauses"`).
+   - **Best expressive acting (`gemini-3.8-flash-tts` / `gemini-tts`, ~$0.015/min):**
+     Pass `voice` (e.g. `Aoede`, `Kore`, `Leda`, `Vindemiatrix`, `Charon`) AND **`style`** (sent in structured `speechMetadata.style` — keep concise, e.g. `"whispered, intimate midnight radio"`, never read aloud!). For point-in-time vocal events inside `text`, use **angle-bracket tags**: `<short pause>`, `<long pause>`, `<breath>`, `<sigh>`, `<chuckles>`, `<gasp>`.
    - **Expressive inline tags / custom voice clones (`grok-tts`, $0.015/1k chars):**
      Pass `voice` (`eve`, `ara`, `rex`, `sal`, `leo`, or a custom voice ID) and embed `[pause]`, `[whisper]`, `[sigh]`, `[laugh]` directly in `text`.
    - **Free offline / CPU voice cloning (`local-tts`, $0.00):**

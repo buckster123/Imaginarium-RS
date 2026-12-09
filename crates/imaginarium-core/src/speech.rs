@@ -49,7 +49,13 @@ pub struct SpeechGenerateRequest {
     pub output_format: Option<String>,
 }
 
-/// Build the Google Gemini `generateContent` JSON payload for TTS.
+/// Build the Google Gemini 3.8 `generateContent` JSON payload for TTS.
+///
+/// Gemini 3.8 TTS treats `parts[0].text` strictly as a verbatim transcript
+/// (supporting inline angle-bracket tags like `<short pause>`, `<breath>`,
+/// `<sigh>`). Turn-level delivery direction MUST go in `speechMetadata.style`
+/// rather than being prefixed onto `text` (otherwise the model reads the
+/// direction out loud).
 pub fn build_google_tts_payload(req: &SpeechGenerateRequest) -> Value {
     let voice = req
         .voice
@@ -57,17 +63,17 @@ pub fn build_google_tts_payload(req: &SpeechGenerateRequest) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Kore");
-    let prompt_text = match req
+    let mut part = json!({ "text": req.text.trim() });
+    if let Some(style) = req
         .style
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        Some(style) => format!("{style}: {}", req.text.trim()),
-        None => req.text.trim().to_string(),
-    };
+        part["speechMetadata"] = json!({ "style": style });
+    }
     json!({
-        "contents": [{ "parts": [{ "text": prompt_text }] }],
+        "contents": [{ "role": "user", "parts": [part] }],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
             "speechConfig": {
@@ -474,17 +480,21 @@ mod tests {
     #[test]
     fn google_tts_payload_includes_style_and_voice() {
         let req = SpeechGenerateRequest {
-            text: "The copper line is humming.".into(),
+            text: "The copper line is humming. <short pause> Can you hear me?".into(),
             model: ModelId::Gemini38FlashTts,
             voice: Some("Aoede".into()),
-            style: Some("Whisper softly".into()),
+            style: Some("whispered, intimate midnight radio".into()),
             language: None,
             output_format: None,
         };
         let p = build_google_tts_payload(&req);
         assert_eq!(
             p["contents"][0]["parts"][0]["text"],
-            "Whisper softly: The copper line is humming."
+            "The copper line is humming. <short pause> Can you hear me?"
+        );
+        assert_eq!(
+            p["contents"][0]["parts"][0]["speechMetadata"]["style"],
+            "whispered, intimate midnight radio"
         );
         assert_eq!(p["generationConfig"]["responseModalities"][0], "AUDIO");
         assert_eq!(

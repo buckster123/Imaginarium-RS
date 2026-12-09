@@ -171,7 +171,7 @@ const emit = defineEmits(['done', 'busy'])
 const model = ref('gemini-tts')
 const voice = ref('Aoede')
 const customVoice = ref('')
-const style = ref('Speak softly, breathy, intimate midnight radio voice, slight melancholy')
+const style = ref('whispered, intimate midnight radio, slight melancholy')
 const language = ref('en')
 const outputFormat = ref('wav')
 const text = ref('')
@@ -214,19 +214,19 @@ const localVoices = [
 const stylePresets = [
   {
     label: 'CASTOR Midnight Radio',
-    prompt: 'Speak softly, breathy, intimate late-night indie radio host, slight nostalgic melancholy',
+    prompt: 'whispered, intimate midnight radio, slight melancholy',
   },
   {
     label: 'Haunted Whisper',
-    prompt: 'Speak in a hushed, cinematic close-mic whisper with delicate pauses between phrases',
+    prompt: 'hushed, close-mic cinematic whisper, delicate pacing',
   },
   {
     label: 'Sci-Fi Transmission',
-    prompt: 'Calm, poetic, slightly detached signal transmission from deep space',
+    prompt: 'calm, poetic, slightly detached deep-space transmission',
   },
   {
     label: 'Warm Documentary',
-    prompt: 'Warm, grounded documentary narrator with natural conversational cadence',
+    prompt: 'warm, grounded documentary narrator, natural cadence',
   },
 ]
 
@@ -238,7 +238,7 @@ const voiceOptions = computed(() =>
 const textPlaceholder = computed(() =>
   isXai.value
     ? 'The copper line is humming again. [pause] Do you hear the static between worlds?'
-    : 'I waited where the copper meets the rain — listening for a frequency only you could hear.'
+    : 'I waited where the copper meets the rain. <short pause> Listening for a frequency only you could hear. (Inline tags: <short pause>, <breath>, <sigh>, <chuckles>)'
 )
 const audioSrc = computed(() => (result.value?.job_id ? authedContentUrl(result.value.job_id) : ''))
 
