@@ -25,9 +25,9 @@ One Rust workspace — CLI · MCP · LAN-token HTTP API · pure-Rust music-video
 
 **Imaginarium-RS** wraps modern image and video APIs behind a single trait-backed Rust engine (`MediaProvider` + lazy `ProviderRouter`) and pairs them with a zero-Python `ffmpeg` production toolkit:
 
-- **agents** — 16 granular MCP tools (stdio or thin fat-node proxy) + HTTP API,
-- **humans** — CLI, zero-install Vue 3 Studio+ browser UI (with paint/hard-mask canvas, layer decomposition viewer, SVG export, 8K upscale), or optional native Slint desktop/kiosk app,
-- **music videos & long-form assembly** — pure-Rust beat/section/downbeat audio analyzer, lossless frame extraction for zero-drift shot chaining, and content-cached 96-segment `ffmpeg` timelines with beat-synced transitions, transparent RGBA `image_overlays` (2.5D parallax / watermarks), and two-pass EBU R128 loudness mastering,
+- **agents** — 17 granular MCP tools (stdio or thin fat-node proxy) + HTTP API,
+- **humans** — CLI, zero-install Vue 3 Studio+ Obsidian & Gold desktop workstation (Image, Video, **Voice**, Craft/Mask, Visual Library Gallery, Jobs, Settings), or optional native Slint desktop/kiosk app,
+- **music videos & short-film storytelling** — pure-Rust beat/section/downbeat audio analyzer, multi-provider TTS narration (**Google Gemini 3.8 Flash TTS**, **xAI Grok TTS**, **Local Kokoro / Pocket-TTS**), lossless frame extraction, and content-cached 96-segment `ffmpeg` timelines with beat-synced transitions, transparent RGBA `image_overlays` (2.5D parallax / watermarks), multi-track `audio_tracks` (VO + score + SFX), auto-centered `bg_box` cinema subtitles, and two-pass EBU R128 loudness mastering,
 - **a home lab** — one node holds the keys + disk cache; the rest of the mesh calls it with a bearer token.
 
 Local-first by design, honest about failure, and small enough to run on a spare board.
@@ -66,7 +66,12 @@ imaginarium video i2v    --image library:<job_id> --ref library:<cast_id> --last
 imaginarium video i2v    --image ./start.png --last-frame ./end.png --model omni --duration 8 --res 1080p
 imaginarium video extend --video library:<clip_id> --duration 6 -p "continue the dolly push"
 
-# Music-video toolkit (local, free — ffmpeg + pure Rust)
+# Speech / Narration TTS (Google Gemini 3.8 TTS, xAI Grok TTS, or Local Kokoro/Pocket-TTS)
+imaginarium audio speak -t "The copper line is humming again." --model gemini-tts --voice Aoede --style "intimate midnight radio"
+imaginarium audio speak -t "Signal locked. [pause] Ready to transmit." --model grok-tts --voice eve --lang en
+imaginarium audio speak -t "Offline narration test." --model local-tts --voice af_sky
+
+# Music-video & short-film toolkit (local, free — ffmpeg + pure Rust)
 imaginarium library import ./track.mp3 --note "master audio"
 imaginarium audio analyze ./track.mp3 --min-shot-s 4 --max-shot-s 10
 imaginarium video extract-frame library:<clip_id> --position last
@@ -144,7 +149,7 @@ crates/
   imaginarium-core/    # MediaProvider trait, ProviderRouter, xAI + Google clients,
                        # models, audio_analysis, craft_video, library, jobs  (MIT/Apache)
   imaginarium-cli/     # the `imaginarium` binary                            (MIT/Apache)
-  imaginarium-mcp/     # 16-tool MCP stdio server (+ fat-node proxy)         (MIT/Apache)
+  imaginarium-mcp/     # 17-tool MCP stdio server (+ fat-node proxy)         (MIT/Apache)
   imaginarium-server/  # axum LAN API + embedded Vue studio                  (MIT/Apache)
   imaginarium-slint/   # native winit/kms app                                (GPL-3.0)
 ui-web/                # Vue 3 studio (source + committed dist/)
@@ -155,17 +160,19 @@ docs/                  # architecture, agents, multi-node, licensing, ApexOS emb
 
 ## Agent Skills
 
-Two ready-to-use skills ship in [`.agents/skills/`](.agents/skills/) (standard `SKILL.md` format — auto-discovered by Antigravity CLI, Claude Code, Codex, Hermes, and ApexOS):
+Three ready-to-use skills ship in [`.agents/skills/`](.agents/skills/) (standard `SKILL.md` format — auto-discovered by Antigravity CLI, Claude Code, Codex, Hermes, and ApexOS):
 
-- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — general media studio runbook (multi-provider model selection, `library:{job_id}` chaining, Video 1.5 keyframes/`last_frame`/voices, local `craft_video` assembly, and hard-won guardrails).
-- **[`imaginarium-music-video`](.agents/skills/imaginarium-music-video/SKILL.md)** — full end-to-end autonomous music-video pipeline: optional track creation with [Sonus-RS](https://github.com/buckster123/Sonus-RS) (or BYO audio), beat/section analysis, visual bible & consistency locking, hybrid `1.5` + `1.5-lite` budgeting, contact-sheet QC, beat-locked `craft_video` mastering, and `ffprobe` stream verification.
+- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — general media studio runbook (multi-provider model selection, Nano Banana 3 power tools, `library:{job_id}` chaining, Video 1.5 keyframes/`last_frame`/voices, local `craft_video` assembly).
+- **[`imaginarium-music-video`](.agents/skills/imaginarium-music-video/SKILL.md)** — full end-to-end autonomous music-video pipeline: optional track creation with [Sonus-RS](https://github.com/buckster123/Sonus-RS), beat/section analysis, visual bible & consistency locking, hybrid `1.5` + `1.5-lite` budgeting, contact-sheet QC, beat-locked `craft_video` mastering, and `ffprobe` stream verification.
+- **[`imaginarium-short-film`](.agents/skills/imaginarium-short-film/SKILL.md)** — autonomous narrated short-film & storytelling pipeline: acting-directed VO synthesis (`gemini-tts` / `grok-tts` / `local-tts`), 2.5D parallax animation (NB3 `decompose` → `image_overlays`), surreal latent-space ("good slop") morph chains, multi-track `audio_tracks` mixing, and auto-centered `bg_box` cinema subtitles.
 
-To make both skills available across **all** your workspaces globally:
+To make all three skills available across **all** your workspaces globally:
 
 ```bash
 mkdir -p ~/.agents/skills
 ln -s "$(pwd)/.agents/skills/imaginarium" ~/.agents/skills/imaginarium
 ln -s "$(pwd)/.agents/skills/imaginarium-music-video" ~/.agents/skills/imaginarium-music-video
+ln -s "$(pwd)/.agents/skills/imaginarium-short-film" ~/.agents/skills/imaginarium-short-film
 ```
 
 <details>
@@ -174,7 +181,7 @@ ln -s "$(pwd)/.agents/skills/imaginarium-music-video" ~/.agents/skills/imaginari
 `GET /health` · `GET /v1/models` (includes live provider credential status) · `POST /v1/estimate` ·
 `POST /v1/images/{generations,edits,decompose,upscale}` ·
 `POST /v1/videos/{generations,edits,extensions,extract-frame}` ·
-`POST /v1/audio/analyze` ·
+`POST /v1/audio/{analyze,speech}` ·
 `GET /v1/jobs` · `GET /v1/jobs/{id}` (polls pending video) · `POST /v1/jobs/{id}/wait` ·
 `GET /v1/library/{id}/content` · `GET /v1/library/{id}/thumb` · `POST /v1/library/import` ·
 `POST /v1/craft/video/render` · `GET|POST /v1/tokens` · `DELETE /v1/tokens/{id}`

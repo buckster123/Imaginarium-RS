@@ -10,6 +10,7 @@ use crate::error::{Error, Result};
 pub enum ProviderId {
     Xai,
     Google,
+    Local,
 }
 
 impl ProviderId {
@@ -17,6 +18,7 @@ impl ProviderId {
         match self {
             Self::Xai => "xai",
             Self::Google => "google",
+            Self::Local => "local",
         }
     }
 }
@@ -52,6 +54,14 @@ pub enum ModelId {
     Gemini3ProImage,
     #[serde(rename = "gemini-omni-1.2-flash")]
     GeminiOmni12Flash,
+    #[serde(rename = "gemini-3.8-flash-tts")]
+    Gemini38FlashTts,
+    #[serde(rename = "gemini-3.8-flash-lite-tts")]
+    Gemini38FlashLiteTts,
+    #[serde(rename = "grok-tts")]
+    GrokTts,
+    #[serde(rename = "local-tts")]
+    LocalTts,
 }
 
 impl ModelId {
@@ -68,6 +78,10 @@ impl ModelId {
             Self::Gemini31FlashLiteImage => "gemini-3.1-flash-lite-image",
             Self::Gemini3ProImage => "gemini-3-pro-image",
             Self::GeminiOmni12Flash => "gemini-omni-1.2-flash",
+            Self::Gemini38FlashTts => "gemini-3.8-flash-tts",
+            Self::Gemini38FlashLiteTts => "gemini-3.8-flash-lite-tts",
+            Self::GrokTts => "grok-tts",
+            Self::LocalTts => "local-tts",
         }
     }
 
@@ -78,12 +92,16 @@ impl ModelId {
             | Self::Image20
             | Self::Video
             | Self::Video15
-            | Self::Video15Lite => ProviderId::Xai,
+            | Self::Video15Lite
+            | Self::GrokTts => ProviderId::Xai,
             Self::GeminiNanoBanana3
             | Self::GeminiNanoBanana21
             | Self::Gemini31FlashLiteImage
             | Self::Gemini3ProImage
-            | Self::GeminiOmni12Flash => ProviderId::Google,
+            | Self::GeminiOmni12Flash
+            | Self::Gemini38FlashTts
+            | Self::Gemini38FlashLiteTts => ProviderId::Google,
+            Self::LocalTts => ProviderId::Local,
         }
     }
 
@@ -127,8 +145,23 @@ impl ModelId {
             | "omni"
             | "gemini-video"
             | "google-video" => Ok(Self::GeminiOmni12Flash),
+            "gemini-3.8-flash-tts" | "gemini-tts" | "google-tts" | "3.8-tts" | "tts" => {
+                Ok(Self::Gemini38FlashTts)
+            }
+            "gemini-3.8-flash-lite-tts" | "gemini-tts-lite" | "tts-lite" => {
+                Ok(Self::Gemini38FlashLiteTts)
+            }
+            "grok-tts" | "grok-voice" | "grok-voice-tts" | "xai-tts" => Ok(Self::GrokTts),
+            "local-tts" | "local" | "kokoro" | "pocket-tts" | "apex-tts" => Ok(Self::LocalTts),
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
+    }
+
+    pub fn is_speech(self) -> bool {
+        matches!(
+            self,
+            Self::Gemini38FlashTts | Self::Gemini38FlashLiteTts | Self::GrokTts | Self::LocalTts
+        )
     }
 
     pub fn is_image(self) -> bool {
@@ -216,7 +249,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 11] = [
+static CATALOG: [ModelInfo; 15] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
@@ -590,6 +623,146 @@ static CATALOG: [ModelInfo; 11] = [
             max_reference_images: Some(6),
             max_reference_audios: None,
             pinned_frames: true,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "gemini-3.8-flash-tts",
+        provider: ProviderId::Google,
+        display: "Google Gemini 3.8 Flash TTS",
+        kind: "audio",
+        notes: "Expressive acting-directed speech synthesis (30 voices: Kore, Aoede, Zephyr, Leda, Despina, Charon, … + natural-language style direction). Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.018,
+        unit: "1k chars",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "gemini-3.8-flash-lite-tts",
+        provider: ProviderId::Google,
+        display: "Google Gemini 3.8 Flash-Lite TTS",
+        kind: "audio",
+        notes: "Fast, low-cost Google expressive speech synthesis. Requires GEMINI_API_KEY.",
+        approx_usd_unit: 0.010,
+        unit: "1k chars",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "grok-tts",
+        provider: ProviderId::Xai,
+        display: "xAI Grok Voice TTS",
+        kind: "audio",
+        notes: "xAI POST /v1/tts ($0.015/1k chars). Voices: eve, ara, rex, sal, leo + custom cloned voices; inline tags like [pause], [whisper], [sigh]. Requires XAI_API_KEY.",
+        approx_usd_unit: 0.015,
+        unit: "1k chars",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "local-tts",
+        provider: ProviderId::Local,
+        display: "Local TTS Sidecar (Kokoro / Pocket-TTS)",
+        kind: "audio",
+        notes: "Zero-cost local HTTP TTS (default http://127.0.0.1:8770/synth for ApexOS Kokoro-82M, or set IMAGINARIUM_LOCAL_TTS_URL to an OpenAI-compatible /v1/audio/speech server such as Kyutai Pocket-TTS).",
+        approx_usd_unit: 0.0,
+        unit: "1k chars",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: None,
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_audios: None,
+            pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
             transparent_background: false,
@@ -1418,11 +1591,21 @@ mod tests {
             ModelId::Gemini31FlashLiteImage,
             ModelId::Gemini3ProImage,
             ModelId::GeminiOmni12Flash,
+            ModelId::Gemini38FlashTts,
+            ModelId::Gemini38FlashLiteTts,
+            ModelId::GrokTts,
+            ModelId::LocalTts,
         ] {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 11);
+        assert_eq!(catalog().len(), 15);
+        assert!(ModelId::Gemini38FlashTts.is_speech());
+        assert!(ModelId::GrokTts.is_speech());
+        assert!(ModelId::LocalTts.is_speech());
+        assert_eq!(ModelId::parse("tts").unwrap(), ModelId::Gemini38FlashTts);
+        assert_eq!(ModelId::parse("grok-tts").unwrap(), ModelId::GrokTts);
+        assert_eq!(ModelId::parse("local-tts").unwrap(), ModelId::LocalTts);
         assert_eq!(ModelId::GeminiOmni12Flash.provider(), ProviderId::Google);
         assert_eq!(ModelId::GeminiNanoBanana3.provider(), ProviderId::Google);
         assert_eq!(ModelId::Video15.provider(), ProviderId::Xai);

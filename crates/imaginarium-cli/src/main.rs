@@ -402,6 +402,29 @@ enum AudioCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Synthesize speech/narration (Google Gemini 3.8 TTS, xAI Grok TTS, or Local Kokoro/Pocket-TTS) into library:{job_id}
+    Speak {
+        /// Text to speak
+        #[arg(short, long)]
+        text: String,
+        /// Model: gemini-tts (default), gemini-tts-lite, grok-tts, or local-tts
+        #[arg(long, default_value = "gemini-tts")]
+        model: String,
+        /// Voice persona (Google: Kore/Aoede/Zephyr/Leda/...; xAI: eve/ara/rex/sal/leo; Local: af_sky/...)
+        #[arg(long)]
+        voice: Option<String>,
+        /// Optional acting/delivery direction (Google Gemini TTS)
+        #[arg(long)]
+        style: Option<String>,
+        /// Language code (xAI default: en)
+        #[arg(long)]
+        lang: Option<String>,
+        /// Output format: wav (default) or mp3
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1193,6 +1216,48 @@ async fn main() -> Result<()> {
                                 sh.energy_tier,
                                 sh.recommended_keyframe_timestamps_s
                             );
+                        }
+                    }
+                }
+                AudioCmd::Speak {
+                    text,
+                    model,
+                    voice,
+                    style,
+                    lang,
+                    format,
+                    json,
+                } => {
+                    let model = ModelId::parse(model)?;
+                    let client = ProviderRouter::from_config(cfg.clone());
+                    let library = Library::new(cfg.library_dir());
+                    let store = JobStore::open(&cfg.db_path())?;
+                    let result = client
+                        .speech_generate(
+                            imaginarium_core::SpeechGenerateRequest {
+                                text: text.clone(),
+                                model,
+                                voice: voice.clone(),
+                                style: style.clone(),
+                                language: lang.clone(),
+                                output_format: format.clone(),
+                            },
+                            &library,
+                            Some(&store),
+                        )
+                        .await
+                        .context("speech synthesis failed")?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&result)?);
+                    } else {
+                        println!(
+                            "job_id={} status={} model={}",
+                            result.job_id,
+                            result.status.as_str(),
+                            result.model
+                        );
+                        for (i, a) in result.assets.iter().enumerate() {
+                            println!("  [{i}] local={}", a.local_path.as_deref().unwrap_or("-"));
                         }
                     }
                 }

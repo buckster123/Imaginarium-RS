@@ -43,7 +43,7 @@
               alt=""
               @error="onThumbErr($event)"
             />
-            <span class="gal-kind badge">{{ looksVideo(j) ? 'VIDEO' : 'IMG' }}</span>
+            <span class="gal-kind badge">{{ looksAudio(j) ? 'AUDIO' : looksVideo(j) ? 'VIDEO' : 'IMG' }}</span>
           </div>
           <div class="gal-foot">
             <div class="gal-top">
@@ -72,7 +72,8 @@
 
       <div class="insp-body">
         <div class="insp-preview">
-          <video v-if="looksVideo(selected)" class="insp-media" controls :src="src(selected)" />
+          <audio v-if="looksAudio(selected)" style="width: 100%" controls :src="src(selected)" />
+          <video v-else-if="looksVideo(selected)" class="insp-media" controls :src="src(selected)" />
           <img
             v-else
             class="insp-media alpha-bg"
@@ -190,6 +191,11 @@ function assetExt(a) {
   const p = String(a?.local_path || a?.url || '')
   const m = p.match(/\.([a-z0-9]+)$/i)
   return m ? m[1] : 'png'
+}
+function looksAudio(j) {
+  const m = String(j.mode || '').toLowerCase()
+  const a = j.assets?.[0]
+  return m.includes('speech') || a?.kind === 'audio' || /\.(wav|mp3|ogg|flac)$/i.test(a?.local_path || '')
 }
 function looksVideo(j) {
   const m = String(j.mode || '').toLowerCase()

@@ -78,11 +78,11 @@ args = ["mcp", "--proxy", "http://fat:8791"]
 # IMAGINARIUM_TOKEN in env
 ```
 
-## Tools (16)
+## Tools (17)
 
 | Tool | Purpose |
 |---|---|
-| `imaginarium_models` | 11-model capability matrix (xAI + Google, incl. Nano Banana 3) + live provider credential status |
+| `imaginarium_models` | 15-model capability matrix (xAI + Google + Local TTS) + live provider credential status |
 | `imaginarium_estimate` | rough USD before spend (`kind=image\|video`, resolution-aware up to `8k`) |
 | `imaginarium_image_generate` | T2I (`image` / `2.0` / `nb3` (default `nano-banana`) / `nb-2.1` / `nb-lite` / `nb-pro`; `1k`–`8k`; NB3 `background: "transparent"`, `output_format: "svg"`, `thinking_level`, `google_search`, stateful `continue_job`) |
 | `imaginarium_image_edit` | multi-reference image edit (up to 14 on Google Nano Banana, 5 on xAI 2.0, 3 on xAI 1.x; NB3 pixel-locked hard binary `mask`, `transparent`, `svg`, `continue_job`; prefer `library:{job_id}`) |
@@ -92,9 +92,10 @@ args = ["mcp", "--proxy", "http://fat:8791"]
 | `imaginarium_video_edit` | video edit (`video` or Google `omni`) |
 | `imaginarium_video_extend` | extend clip (`video` 2–10s or Google `omni` 3–10s) |
 | `imaginarium_import_media` | import local MP3/WAV/PNG/JPEG/WebP/MP4 (or base64/data-URL, max 40 MB) into `library:{job_id}` |
+| `imaginarium_speech_generate` | synthesize narration/voiceover into `library:{job_id}` (`gemini-tts` acting-directed, `grok-tts` with `[pause]`/`[whisper]`, or free `local-tts` Kokoro/Pocket-TTS) |
 | `imaginarium_analyze_audio` | pure-Rust + `ffmpeg` BPM, 4/4 downbeats, RMS energy curve, sections, and beat-locked 1–15s `suggested_shots` with Video 1.5-valid `recommended_keyframe_timestamps_s` (free) |
 | `imaginarium_extract_frame` | extract lossless PNG (`last` / `first` / `timestamp_s`) into `library:{job_id}` for zero-drift shot chaining (free) |
-| `imaginarium_craft_video` | local `ffmpeg` assembly up to 96 clips, master-clock transparent RGBA `image_overlays` (2.5D parallax / watermarks), `music` bed, `transition: {kind, dur_s}` (`cut`, `dip_black`, `flash_white`, allowlisted `xfade`), and two-pass EBU R128 `loudnorm` (free) |
+| `imaginarium_craft_video` | local `ffmpeg` assembly up to 96 clips, master-clock transparent RGBA `image_overlays` (2.5D parallax / watermarks), `music` + multi-track `audio_tracks` (up to 32 VO/SFX cues), auto-centered `bg_box` subtitles, `transition: {kind, dur_s}`, and two-pass EBU R128 `loudnorm` (free) |
 | `imaginarium_job_status` | one-shot poll (HTTP GET also polls pending video) |
 | `imaginarium_job_wait` | block until done (`ping` / `tools/list` stay live) |
 | `imaginarium_jobs_list` | recent local jobs (capped at 100) |

@@ -151,6 +151,29 @@ pub fn video_usd_per_sec(model: ModelId, resolution: &str) -> f64 {
     }
 }
 
+/// Speech / TTS cost estimate based on character count.
+pub fn estimate_speech(model: ModelId, char_count: usize) -> CostEstimate {
+    let info = models::get(model);
+    let units = (char_count.max(1) as f64) / 1000.0;
+    let estimated_usd = info.approx_usd_unit * units;
+    let note = if info.approx_usd_unit <= 0.0 {
+        "local TTS — $0 upstream spend".into()
+    } else {
+        format!(
+            "approx ${:.3} per 1k chars ({char_count} chars)",
+            info.approx_usd_unit
+        )
+    };
+    CostEstimate {
+        model: model.as_str().into(),
+        unit: info.unit.into(),
+        units,
+        estimated_usd,
+        note,
+        resolution: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

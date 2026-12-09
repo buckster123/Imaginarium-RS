@@ -90,6 +90,7 @@ components:
         y: { type: integer, default: 40 }
         fontsize: { type: integer, default: 0, description: 0 = inherit style caption_fontsize, then 28 }
         color: { type: string, default: "", description: Named color or '#RRGGBB'; empty = inherit style caption_color, then white }
+        bg_box: { type: boolean, default: false, description: "Add translucent dark cinema subtitle pill; pair with x=-1 (center) and y<0 (bottom margin)" }
     TransitionSpec:
       type: object
       required: [kind]
@@ -145,6 +146,7 @@ components:
       properties:
         job_id: { type: string, description: Library job holding audio (an imported track, or any video whose audio to borrow) }
         in_s: { type: number, default: 0, description: Seconds into the source track }
+        dur_s: { type: number, default: 0, description: Optional max duration to read from the source track (0 = full remaining) }
         start_s: { type: number, default: 0, description: Placement on the master clock }
         gain_db: { type: number, default: 0 }
         fade_in_s: { type: number, default: 0 }
@@ -188,6 +190,11 @@ components:
           description: MASTER-CLOCK transparent RGBA image overlays (e.g. Nano Banana 3 transparent PNGs, decompose parallax layers, watermarks)
           items: { $ref: '#/components/schemas/ImageOverlay' }
         music: { $ref: '#/components/schemas/AudioTrack' }
+        audio_tracks:
+          type: array
+          maxItems: 32
+          description: Additional master-clock audio tracks (narrator VO cues, SFX stingers, ambient beds — mixed alongside music & clip audio)
+          items: { $ref: '#/components/schemas/AudioTrack' }
         style: { $ref: '#/components/schemas/CraftStyle' }
         width: { type: integer, default: 0, description: Canvas width; 0 = first clip's (even-floored) }
         height: { type: integer, default: 0, description: Canvas height; 0 = first clip's (even-floored) }
@@ -475,6 +482,29 @@ paths:
       responses:
         "200": { description: AudioAnalysis JSON (duration_s, bpm, sections, suggested_cuts, optional beats) }
         "400": { description: Invalid source ref or ffmpeg decode error }
+
+  /v1/audio/speech:
+    post:
+      summary: Synthesize narration or speech (Google Gemini 3.8 TTS, xAI Grok TTS, or Local Kokoro/Pocket-TTS)
+      description: Generates WAV/MP3 speech audio and stores it in the local library as `library:{job_id}` (ready for `craft_video` `audio_tracks`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, description: "Text to speak (max 8000 chars; xAI grok-tts supports inline tags like [pause], [whisper], [sigh])" }
+                model: { type: string, default: gemini-3.8-flash-tts, description: "gemini-tts (default), gemini-tts-lite, grok-tts, or local-tts" }
+                voice: { type: string, description: "Voice persona (Google: Kore/Aoede/Zephyr/Leda/...; xAI: eve/ara/rex/sal/leo/custom; Local: af_sky/...)" }
+                style: { type: string, description: "Optional natural-language acting/delivery direction (Google Gemini TTS)" }
+                language: { type: string, default: en, description: "BCP-47 language code (xAI)" }
+                output_format: { type: string, enum: [wav, mp3], default: wav }
+      responses:
+        "200": { description: JobResult with Audio asset, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+        "400": { description: Invalid model or empty text }
+        "429": { description: Paid-request rate limit }
 
   /v1/jobs:
     get:

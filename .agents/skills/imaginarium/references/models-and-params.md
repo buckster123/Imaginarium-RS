@@ -1,6 +1,6 @@
 # Imaginarium-RS Reference: Models, Parameters & Timeline v1
 
-## 1. Full Model Catalog (11 Models)
+## 1. Full Model Catalog (15 Models)
 
 ### Image Models
 
@@ -25,13 +25,22 @@
 
 *\*On xAI `1.5` and `1.5-lite`, `1080p` is solo T2V/I2V only. Any call using `reference_images`, `reference_audios`/`voice_id`, `last_frame`, or `keyframes` must use `720p` or `480p`.*
 
+### Speech / TTS Models
+
+| Canonical ID | Aliases | Provider | Cost | Notes |
+|---|---|---|---|---|
+| `gemini-3.8-flash-tts` | `gemini-tts`, `google-tts`, `tts` | Google | ~$0.018 / 1k chars | 30 prebuilt voices (`Aoede`, `Kore`, `Leda`, `Despina`, `Charon`, …) + natural-language `style` acting direction |
+| `gemini-3.8-flash-lite-tts` | `gemini-tts-lite`, `tts-lite` | Google | ~$0.010 / 1k chars | Fast/budget acting-directed TTS |
+| `grok-tts` | `xai-tts`, `grok-voice` | xAI | $0.015 / 1k chars | Voices `eve`, `ara`, `rex`, `sal`, `leo` + custom voice IDs + inline `[pause]`/`[whisper]`/`[sigh]` tags |
+| `local-tts` | `local`, `kokoro`, `pocket-tts` | Local | **$0.00** | Calls `IMAGINARIUM_LOCAL_TTS_URL` (ApexOS Kokoro `/synth` or OpenAI `/v1/audio/speech` Pocket-TTS) |
+
 ---
 
-## 2. All 16 MCP Tools at a Glance
+## 2. All 17 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
-| `imaginarium_models` | Free | Sync | List 11 models, capabilities, active provider keys |
+| `imaginarium_models` | Free | Sync | List 15 models, capabilities, active provider keys |
 | `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating (resolution-aware up to `8k`) |
 | `imaginarium_image_generate` | Paid | Sync | Text-to-image (NB3 `transparent`, `svg`, `thinking_level`, `google_search`, `continue_job`) |
 | `imaginarium_image_edit` | Paid | Sync | 1–14 ref edit / NB3 pixel-locked hard binary `mask` fill |
@@ -41,6 +50,7 @@
 | `imaginarium_video_edit` | Paid | **Blocks** (`no_wait: false`) | Prompt-guided edit of an existing video |
 | `imaginarium_video_extend` | Paid | **Blocks** (`no_wait: false`) | Extend from last frame by `2..=10`s |
 | `imaginarium_import_media` | Free | Sync | Import local file (≤40 MB) or base64 into library |
+| `imaginarium_speech_generate` | Paid / Free | Sync | Synthesize narration/voiceover into `library:{job_id}` (Google 3.8 TTS, xAI Grok TTS, Local TTS) |
 | `imaginarium_analyze_audio` | Free | Sync | BPM, downbeats, energy sections, beat-locked `suggested_shots` |
 | `imaginarium_extract_frame` | Free | Sync | Extract `first`/`last`/`timestamp_s` PNG into library |
 | `imaginarium_craft_video` | Free | **Async** (`wait: false`) | Assemble `VideoTimeline` v1 + RGBA `image_overlays` via local ffmpeg |

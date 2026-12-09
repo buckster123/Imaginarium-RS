@@ -162,15 +162,14 @@ pub fn all_tool_schemas() -> Vec<Value> {
         tool(
             "imaginarium_craft_video",
             "Cut finished library jobs into ONE edited video on the node (free, ffmpeg — no upstream spend). \
-             timeline = VideoTimeline v1: {version:1, clips:[segments], overlays?, image_overlays?, music?, style?, fades?}. Up to 96 segments. Segment kinds: \
+             timeline = VideoTimeline v1: {version:1, clips:[segments], overlays?, image_overlays?, music?, audio_tracks?, style?, fades?}. Up to 96 segments. Segment kinds: \
              {job_id, in_s?, out_s?, speed? 0.5-2, gain_db?, transition?} = video clip · {kind:'still', job_id, dur_s, zoom_to? 1-3, transition?} \
              = Ken-Burns image · {kind:'card', dur_s, card_color?, transition?} = title card. Optional transition (on segment index > 0): \
              {kind: 'cut'|'dip_black'|'flash_white'|'fade'|'dissolve'|'wipeleft'|'wiperight'|'smoothleft'|'smoothright'|'circleopen'|'zoomin'|..., dur_s?: 0.35}. \
-             Every segment takes captions: [{text, start_s, end_s}] in SEGMENT-LOCAL seconds. \
+             Every segment takes captions: [{text, start_s, end_s, x?, y?, bg_box?}] in SEGMENT-LOCAL seconds (x<0 auto-centers horizontally; y<0 anchors from bottom; bg_box:true adds translucent cinema subtitle pill). \
              image_overlays (up to 16, master clock): [{job_id, asset_index?, start_s?, end_s?, x?, y?, x_end?, y_end?, width?, height?, opacity?, fade_in_s?, fade_out_s?}] \
              composites transparent RGBA PNGs (e.g. Nano Banana 3 transparent logos or `decompose` parallax layers via job_id 'library:<id>#<n>' or asset_index) cleanly before the yuv420p clamp. \
-             music: {job_id, gain_db?, fade_in_s?, fade_out_s?} \
-             = an audio library job mixed under everything (import via imaginarium_import_media first). \
+             music: {job_id, in_s?, dur_s?, start_s?, gain_db?, fade_in_s?, fade_out_s?} and audio_tracks (up to 32 cues with identical shape) mix score beds, narrator VO cues (from imaginarium_speech_generate), and SFX on the master clock. \
              style: {letterbox_frac? 0-0.45, letterbox_reveal_s?, loudnorm?, card_bg?, caption_color?}. \
              Timeline-level video/audio_fade_in/out_s fade the whole piece. Default (wait=false) returns a \
              pending job immediately — poll imaginarium_job_status until done, then the result is a normal \
@@ -195,6 +194,22 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "filename": { "type": "string", "description": "Optional filename hint (e.g. song.mp3)" },
                     "note": { "type": "string", "description": "Optional human note stored on the library job" }
                 }
+            }),
+        ),
+        tool(
+            "imaginarium_speech_generate",
+            "Synthesize narration, dialogue, or voiceover audio into library:{job_id} (ready for craft_video audio_tracks). Models: gemini-3.8-flash-tts (alias gemini-tts/tts, default — 30 voices like Kore/Aoede/Zephyr/Leda + natural-language acting direction via style, ~$0.018/1k chars), gemini-3.8-flash-lite-tts (tts-lite), grok-tts (xAI /v1/tts — voices eve/ara/rex/sal/leo + custom clones + inline [pause]/[whisper]/[sigh] tags, $0.015/1k chars), or local-tts (free offline Kokoro/Pocket-TTS via IMAGINARIUM_LOCAL_TTS_URL).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "text": { "type": "string", "description": "Spoken text (max 8000 chars). On grok-tts supports inline stage tags like [pause], [whisper], [sigh]." },
+                    "model": { "type": "string", "description": "gemini-tts (default), gemini-tts-lite, grok-tts, or local-tts" },
+                    "voice": { "type": "string", "description": "Voice persona (Google: Kore/Aoede/Zephyr/Leda/Despina/Charon/...; xAI: eve/ara/rex/sal/leo/custom; Local: af_sky/...)" },
+                    "style": { "type": "string", "description": "Google Gemini TTS acting/delivery direction, e.g. 'Speak softly and mysteriously like a late-night indie radio host'" },
+                    "language": { "type": "string", "description": "BCP-47 language code (xAI default: 'en')" },
+                    "output_format": { "type": "string", "enum": ["wav", "mp3"], "description": "Output format (default wav)" }
+                },
+                "required": ["text"]
             }),
         ),
         tool(

@@ -87,6 +87,8 @@ pub enum JobMode {
     VideoGenerate,
     VideoEdit,
     VideoExtend,
+    /// Speech / Text-to-Speech synthesis.
+    SpeechGenerate,
     /// Local craft export / library import (no upstream).
     CraftExport,
 }
@@ -99,6 +101,7 @@ impl JobMode {
             Self::VideoGenerate => "video_generate",
             Self::VideoEdit => "video_edit",
             Self::VideoExtend => "video_extend",
+            Self::SpeechGenerate => "speech_generate",
             Self::CraftExport => "craft_export",
         }
     }

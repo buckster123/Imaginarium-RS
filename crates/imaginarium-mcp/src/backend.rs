@@ -45,6 +45,8 @@ pub trait Backend: Send + Sync {
     async fn craft_video(&self, args: &Value) -> Result<Value>;
     /// Import a local file or base64/data-URL into the media library.
     async fn import_media(&self, args: &Value) -> Result<Value>;
+    /// Synthesize speech/narration audio into the media library.
+    async fn speech_generate(&self, args: &Value) -> Result<Value>;
     /// Analyze audio BPM, downbeats, energy curve, sections, and beat-locked shots.
     async fn analyze_audio(&self, args: &Value) -> Result<Value>;
     /// Extract a lossless PNG frame (first/last/timestamp) into the media library.
@@ -581,6 +583,43 @@ impl Backend for LocalBackend {
         Ok(job_json(r))
     }
 
+    async fn speech_generate(&self, args: &Value) -> Result<Value> {
+        let text = args["text"]
+            .as_str()
+            .or_else(|| args["input"].as_str())
+            .ok_or_else(|| anyhow!("text required"))?
+            .to_string();
+        let model = parse_model(args["model"].as_str(), "gemini-3.8-flash-tts")?;
+        let voice = args["voice"]
+            .as_str()
+            .or_else(|| args["voice_id"].as_str())
+            .map(str::to_string);
+        let style = args["style"].as_str().map(str::to_string);
+        let language = args["language"].as_str().map(str::to_string);
+        let output_format = args["output_format"]
+            .as_str()
+            .or_else(|| args["format"].as_str())
+            .map(str::to_string);
+        let jobs = self.jobs()?;
+        let res = self
+            .router
+            .speech_generate(
+                imaginarium_core::SpeechGenerateRequest {
+                    text,
+                    model,
+                    voice,
+                    style,
+                    language,
+                    output_format,
+                },
+                &self.library,
+                Some(&jobs),
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
+        Ok(serde_json::to_value(res)?)
+    }
+
     async fn analyze_audio(&self, args: &Value) -> Result<Value> {
         let source = args["source"]
             .as_str()
@@ -802,6 +841,10 @@ impl Backend for ProxyBackend {
             }),
         )
         .await
+    }
+
+    async fn speech_generate(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio/speech", args.clone()).await
     }
 
     async fn analyze_audio(&self, args: &Value) -> Result<Value> {
