@@ -197,6 +197,14 @@ impl ProviderRouter {
                 configured: self.cfg.resolve_google_api_key().is_ok(),
                 env_hint: self.cfg.google.api_key_env.clone(),
             },
+            ProviderStatus {
+                id: ProviderId::Local,
+                configured: true,
+                env_hint: format!(
+                    "IMAGINARIUM_LOCAL_TTS_URL ({})",
+                    self.cfg.resolve_local_tts_url()
+                ),
+            },
         ]
     }
 
@@ -234,7 +242,19 @@ impl ProviderRouter {
         match id {
             ProviderId::Xai => Ok(self.xai()?),
             ProviderId::Google => Ok(self.google()?),
+            ProviderId::Local => Err(Error::invalid_mode(
+                "local provider supports speech/TTS models only",
+            )),
         }
+    }
+
+    pub async fn speech_generate(
+        &self,
+        req: crate::speech::SpeechGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        crate::speech::speech_generate(&self.cfg, req, library, store).await
     }
 
     pub async fn image_generate(

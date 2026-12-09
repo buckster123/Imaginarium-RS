@@ -59,6 +59,11 @@
           @busy="onBusy"
           @chain-consumed="videoChain = null"
         />
+        <VoiceStudio
+          v-show="tab === 'voice'"
+          @done="onJob"
+          @busy="onBusy"
+        />
         <CraftShell
           v-show="tab === 'craft'"
           :chain-payload="craftChain"
@@ -83,6 +88,7 @@ import { toastOk, toastErr } from './toast'
 import TokenGate from './components/TokenGate.vue'
 import ImageStudio from './components/ImageStudio.vue'
 import VideoStudio from './components/VideoStudio.vue'
+import VoiceStudio from './components/VoiceStudio.vue'
 import CraftShell from './components/CraftShell.vue'
 import JobBoard from './components/JobBoard.vue'
 import LibraryView from './components/LibraryView.vue'
@@ -92,6 +98,7 @@ import ToastHost from './components/ToastHost.vue'
 const tabs = [
   { id: 'image', label: 'Image', icon: '✦' },
   { id: 'video', label: 'Video', icon: '▶' },
+  { id: 'voice', label: 'Voice', icon: '🎙' },
   { id: 'craft', label: 'Craft', icon: '✎' },
   { id: 'library', label: 'Library', icon: '⊞' },
   { id: 'jobs', label: 'Jobs', icon: '≡' },

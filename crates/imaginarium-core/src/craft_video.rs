@@ -161,6 +161,9 @@ pub struct TextOverlay {
     /// Empty = inherit (style `caption_color`, then white).
     #[serde(default)]
     pub color: String,
+    /// Optional translucent dark backdrop pill behind text (ideal for cinema/X subtitles).
+    #[serde(default)]
+    pub bg_box: bool,
 }
 
 fn default_end() -> f64 {
@@ -232,6 +235,9 @@ pub struct AudioTrack {
     /// Seconds into the source track to start reading from.
     #[serde(default)]
     pub in_s: f64,
+    /// Optional max duration to read from the source track (0 / omitted = full remaining).
+    #[serde(default)]
+    pub dur_s: f64,
     /// Placement on the master clock (seconds from the start of the video).
     #[serde(default)]
     pub start_s: f64,
@@ -297,6 +303,10 @@ pub struct VideoTimeline {
     /// Optional music bed (see [`AudioTrack`]).
     #[serde(default)]
     pub music: Option<AudioTrack>,
+    /// Additional master-clock audio tracks (narrator VO cues, SFX stingers,
+    /// ambient beds — mixed alongside `music` and clip audio via `amix=normalize=0`).
+    #[serde(default)]
+    pub audio_tracks: Vec<AudioTrack>,
     /// Global styling (see [`CraftStyle`]).
     #[serde(default)]
     pub style: Option<CraftStyle>,
@@ -319,6 +329,8 @@ pub struct VideoTimeline {
 const MAX_CAPTIONS_PER_SEGMENT: usize = 32;
 /// Hard cap on master-clock RGBA image overlays per timeline.
 const MAX_IMAGE_OVERLAYS: usize = 16;
+/// Hard cap on additional master-clock audio tracks (VO cues, SFX, score beds).
+const MAX_AUDIO_TRACKS: usize = 32;
 /// Each canvas edge is clamped to this (4K). Stops a Write token asking for 32k².
 const MAX_CANVAS_EDGE: u32 = 4096;
 /// A timeline with hundreds of clips is an ffmpeg spawn/CPU bomb; 96 covers a
@@ -1163,9 +1175,24 @@ fn segment_vf(plan: &SegmentPlan, canvas: Canvas) -> String {
     }
     for cap in &plan.captions {
         let escaped = escape_drawtext(&cap.text);
+        let x_expr = if cap.x < 0 {
+            "(w-text_w)/2".to_string()
+        } else {
+            cap.x.to_string()
+        };
+        let y_expr = if cap.y < 0 {
+            format!("h-text_h-{}", cap.y.saturating_neg())
+        } else {
+            cap.y.to_string()
+        };
+        let box_part = if cap.bg_box {
+            ":box=1:boxcolor=black@0.55:boxborderw=10"
+        } else {
+            ""
+        };
         vf.push(format!(
-            "drawtext=text='{escaped}':expansion=none:x={}:y={}:fontsize={}:fontcolor={}:borderw=2:bordercolor=black:enable='between(t\\,{:.3}\\,{:.3})'",
-            cap.x, cap.y, cap.fontsize, cap.color, cap.start_s, cap.end_s
+            "drawtext=text='{escaped}':expansion=none:x={x_expr}:y={y_expr}:fontsize={}:fontcolor={}:borderw=2:bordercolor=black{box_part}:enable='between(t\\,{:.3}\\,{:.3})'",
+            cap.fontsize, cap.color, cap.start_s, cap.end_s
         ));
     }
     if plan.fade_in_s > 0.0 {
@@ -1877,6 +1904,9 @@ fn segment_cache_key(plan: &SegmentPlan, canvas: Canvas) -> String {
             c.fontsize,
             c.color
         ));
+        if c.bg_box {
+            s.push_str("|box1");
+        }
     }
     let mut hasher = Sha256::new();
     hasher.update(s.as_bytes());
@@ -2034,28 +2064,37 @@ pub fn render_timeline(
         probes.push(Some(probe));
     }
 
-    let music = match &timeline.music {
-        Some(m) => {
-            if !crate::library::is_safe_asset_id(&m.job_id) {
-                return Err(Error::forbidden(format!(
-                    "invalid music job_id: {}",
-                    m.job_id
-                )));
-            }
-            let path = resolve_job_media(library_root, &m.job_id).ok_or_else(|| {
-                Error::other(format!("no local media for music job_id {}", m.job_id))
-            })?;
-            let probe = probe_media(&path)?;
-            if !probe.has_audio {
-                return Err(Error::other(format!(
-                    "music job {} has no audio stream",
-                    m.job_id
-                )));
-            }
-            Some((path, probe, m))
+    if timeline.audio_tracks.len() > MAX_AUDIO_TRACKS {
+        return Err(Error::other(format!(
+            "timeline has {} audio_tracks; max is {MAX_AUDIO_TRACKS}",
+            timeline.audio_tracks.len()
+        )));
+    }
+    let mut external_audio: Vec<(PathBuf, MediaProbe, &AudioTrack)> = Vec::new();
+    for track in timeline.music.iter().chain(timeline.audio_tracks.iter()) {
+        let clean_id = track
+            .job_id
+            .trim()
+            .strip_prefix("library:")
+            .unwrap_or(track.job_id.trim());
+        if !crate::library::is_safe_asset_id(clean_id) {
+            return Err(Error::forbidden(format!(
+                "invalid audio job_id: {}",
+                track.job_id
+            )));
         }
-        None => None,
-    };
+        let path = resolve_job_media(library_root, clean_id).ok_or_else(|| {
+            Error::other(format!("no local media for audio job_id {}", track.job_id))
+        })?;
+        let probe = probe_media(&path)?;
+        if !probe.has_audio {
+            return Err(Error::other(format!(
+                "audio job {} has no audio stream",
+                track.job_id
+            )));
+        }
+        external_audio.push((path, probe, track));
+    }
 
     let first_clip_probe = probes.iter().flatten().next();
     let canvas = resolve_canvas(timeline, first_clip_probe);
@@ -2075,7 +2114,7 @@ pub fn render_timeline(
         master_dur,
         timeline,
         &image_overlays,
-        music,
+        &external_audio,
         &work,
         &cache,
     );
@@ -2130,7 +2169,7 @@ fn render_plans(
     master_dur: f64,
     tl: &VideoTimeline,
     image_overlays: &[ResolvedImageOverlay],
-    music: Option<(PathBuf, MediaProbe, &AudioTrack)>,
+    external_audio: &[(PathBuf, MediaProbe, &AudioTrack)],
     work: &Path,
     cache: &Path,
 ) -> Result<PathBuf> {
@@ -2245,20 +2284,25 @@ fn render_plans(
             local_len_s: plan.dur,
         });
     }
-    if let Some((path, probe, m)) = &music {
+    for (path, probe, m) in external_audio {
         let start = m.start_s.max(0.0);
         if start >= master_dur {
             return Err(Error::other(format!(
-                "music start_s {:.3} is past the end of the video ({master_dur:.3}s)",
-                m.start_s
+                "audio track {} start_s {:.3} is past the end of the video ({master_dur:.3}s)",
+                m.job_id, m.start_s
             )));
         }
         let in_s = m.in_s.max(0.0);
-        let local_len = (probe.duration_s - in_s).min(master_dur - start);
+        let avail = (probe.duration_s - in_s).min(master_dur - start);
+        let local_len = if m.dur_s > 0.0 {
+            avail.min(m.dur_s)
+        } else {
+            avail
+        };
         if local_len <= 0.05 {
             return Err(Error::other(format!(
-                "music in_s {:.3} is past the end of the track ({:.3}s)",
-                m.in_s, probe.duration_s
+                "audio track {} in_s {:.3} is past the end of the track ({:.3}s)",
+                m.job_id, m.in_s, probe.duration_s
             )));
         }
         let input = audio_inputs.len() + 1;
@@ -2400,6 +2444,7 @@ mod tests {
             y: 40,
             fontsize: 0,
             color: String::new(),
+            bg_box: false,
         }
     }
 
@@ -2414,6 +2459,7 @@ mod tests {
             overlays: vec![],
             image_overlays: vec![],
             music: None,
+            audio_tracks: vec![],
             style: None,
             width: 0,
             height: 0,
@@ -3222,6 +3268,7 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             y: 40,
             fontsize: 40,
             color: String::new(),
+            bg_box: false,
         }];
         let mut first = clip(&ja.job_id.to_string(), 0.0, 0.0); // probed → 2s
         first.gain_db = -2.0;
@@ -3241,11 +3288,13 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             music: Some(AudioTrack {
                 job_id: jm.job_id.to_string(),
                 in_s: 0.0,
+                dur_s: 0.0,
                 start_s: 0.0,
                 gain_db: -6.0,
                 fade_in_s: 0.3,
                 fade_out_s: 0.5,
             }),
+            audio_tracks: vec![],
             style: Some(CraftStyle {
                 caption_color: "#FFCC00".into(),
                 letterbox_frac: 0.1,
@@ -3575,5 +3624,114 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             "expected ~2.0s, got {:.3}s",
             p.duration_s
         );
+    }
+
+    #[test]
+    fn e2e_multitrack_audio_and_centered_subtitles() {
+        if !ffmpeg_available() || !ffprobe_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let library = Library::new(&root);
+        let jobs = JobStore::open(&dir.path().join("jobs.sqlite")).unwrap();
+
+        let v1 = dir.path().join("scene.mp4");
+        let bed = dir.path().join("bed.wav");
+        let vo = dir.path().join("vo.wav");
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=#111622:duration=3:size=320x180:rate=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            v1.to_str().unwrap(),
+        ]);
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=220:duration=3",
+            bed.to_str().unwrap(),
+        ]);
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:duration=1.2",
+            vo.to_str().unwrap(),
+        ]);
+        let jv = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&v1).unwrap(),
+                "scene.mp4",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let jbed = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&bed).unwrap(),
+                "bed.wav",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let jvo = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&vo).unwrap(),
+                "vo.wav",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+
+        let mut tl = bare_timeline(vec![clip(&jv.job_id.to_string(), 0.0, 3.0)]);
+        tl.overlays.push(TextOverlay {
+            text: "SIGNAL LOCKED".into(),
+            start_s: 0.4,
+            end_s: 2.6,
+            x: -1,
+            y: -24,
+            fontsize: 20,
+            color: "#ECE8DE".into(),
+            bg_box: true,
+        });
+        tl.music = Some(AudioTrack {
+            job_id: jbed.job_id.to_string(),
+            in_s: 0.0,
+            dur_s: 0.0,
+            start_s: 0.0,
+            gain_db: -14.0,
+            fade_in_s: 0.2,
+            fade_out_s: 0.4,
+        });
+        tl.audio_tracks.push(AudioTrack {
+            job_id: format!("library:{}", jvo.job_id),
+            in_s: 0.0,
+            dur_s: 1.0,
+            start_s: 0.6,
+            gain_db: 0.0,
+            fade_in_s: 0.05,
+            fade_out_s: 0.05,
+        });
+
+        let out = render_timeline(&library, &jobs, &root, &tl, None).unwrap();
+        assert!(out.ok);
+        let out_path = PathBuf::from(out.assets[0].local_path.as_ref().unwrap());
+        let p = probe_media(&out_path).unwrap();
+        assert!(p.has_audio);
+        assert_eq!((p.width, p.height), (320, 180));
+        assert!((p.duration_s - 3.0).abs() < 0.3, "got {:.3}s", p.duration_s);
     }
 }

@@ -44,6 +44,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/videos/extensions", post(video_extend))
         .route("/v1/videos/extract-frame", post(video_extract_frame))
         .route("/v1/audio/analyze", post(audio_analyze))
+        .route("/v1/audio/speech", post(audio_speech))
         .route("/v1/jobs", get(jobs_list))
         .route("/v1/jobs/{id}", get(jobs_get))
         .route("/v1/jobs/{id}/wait", post(jobs_wait))
@@ -96,6 +97,7 @@ struct EstimateBody {
     model: Option<String>,
     n: Option<u32>,
     duration: Option<u32>,
+    chars: Option<usize>,
     /// Video only: 480p | 720p | 1080p. Omitted → 720p (studio/config default).
     resolution: Option<String>,
 }
@@ -104,6 +106,7 @@ async fn estimate_handler(Json(body): Json<EstimateBody>) -> Response {
     let mid = match parse_model_selector(body.model.as_deref()) {
         Ok(Some(m)) => m,
         Ok(None) if body.kind == "video" => ModelId::Video15,
+        Ok(None) if body.kind == "audio" || body.kind == "speech" => ModelId::Gemini38FlashTts,
         Ok(None) => ModelId::Image,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
@@ -111,6 +114,10 @@ async fn estimate_handler(Json(body): Json<EstimateBody>) -> Response {
         "video" => {
             estimate::estimate_video(mid, body.duration.unwrap_or(8), body.resolution.as_deref())
         }
+        "audio" | "speech" => estimate::estimate_speech(
+            mid,
+            body.chars.or(body.n.map(|v| v as usize)).unwrap_or(500),
+        ),
         _ => estimate::estimate_image_with_resolution(
             mid,
             body.n.unwrap_or(1),
@@ -728,6 +735,46 @@ async fn audio_analyze(
         Ok(Ok(analysis)) => Json(analysis).into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SpeechGenBody {
+    #[serde(alias = "input")]
+    text: String,
+    model: Option<String>,
+    #[serde(alias = "voice_id")]
+    voice: Option<String>,
+    style: Option<String>,
+    language: Option<String>,
+    #[serde(alias = "format")]
+    output_format: Option<String>,
+}
+
+async fn audio_speech(State(state): State<AppState>, Json(body): Json<SpeechGenBody>) -> Response {
+    let model = match parse_model_selector(body.model.as_deref()) {
+        Ok(m) => m.unwrap_or(ModelId::Gemini38FlashTts),
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let req = imaginarium_core::SpeechGenerateRequest {
+        text: body.text,
+        model,
+        voice: body.voice,
+        style: body.style,
+        language: body.language,
+        output_format: body.output_format,
+    };
+    match state
+        .client
+        .speech_generate(req, &state.library, Some(&jobs))
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => client_err(e),
     }
 }
 

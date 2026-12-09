@@ -10,6 +10,7 @@ use crate::paths::{self, ensure_layout};
 pub const DEFAULT_BASE_URL: &str = "https://api.x.ai/v1";
 pub const DEFAULT_GOOGLE_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 pub const DEFAULT_GOOGLE_API_REVISION: &str = "2026-05-20";
+pub const DEFAULT_LOCAL_TTS_URL: &str = "http://127.0.0.1:8770/synth";
 pub const DEFAULT_BIND: &str = crate::DEFAULT_BIND;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -18,6 +19,8 @@ pub struct Config {
     pub upstream: UpstreamConfig,
     #[serde(default)]
     pub google: GoogleConfig,
+    #[serde(default)]
+    pub local_tts: LocalTtsConfig,
     #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
@@ -74,6 +77,25 @@ impl Default for GoogleConfig {
             api_key: None,
             base_url: default_google_base_url(),
             api_revision: default_google_api_revision(),
+        }
+    }
+}
+
+/// Optional local HTTP TTS sidecar config (ApexOS `apex-tts` Kokoro-82M or
+/// OpenAI-compatible `/v1/audio/speech` servers such as Kyutai Pocket-TTS).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalTtsConfig {
+    #[serde(default = "default_local_tts_url")]
+    pub url: String,
+    #[serde(default = "default_local_tts_voice")]
+    pub default_voice: String,
+}
+
+impl Default for LocalTtsConfig {
+    fn default() -> Self {
+        Self {
+            url: default_local_tts_url(),
+            default_voice: default_local_tts_voice(),
         }
     }
 }
@@ -239,6 +261,7 @@ impl Default for Config {
         Self {
             upstream: UpstreamConfig::default(),
             google: GoogleConfig::default(),
+            local_tts: LocalTtsConfig::default(),
             storage: StorageConfig::default(),
             library: LibraryConfig::default(),
             poll: PollConfig::default(),
@@ -262,6 +285,12 @@ fn default_google_base_url() -> String {
 }
 fn default_google_api_revision() -> String {
     DEFAULT_GOOGLE_API_REVISION.into()
+}
+fn default_local_tts_url() -> String {
+    DEFAULT_LOCAL_TTS_URL.into()
+}
+fn default_local_tts_voice() -> String {
+    "af_sky".into()
 }
 fn default_base_url() -> String {
     DEFAULT_BASE_URL.into()
@@ -362,6 +391,7 @@ impl Config {
         ConfigFile {
             upstream: self.upstream.clone(),
             google: self.google.clone(),
+            local_tts: self.local_tts.clone(),
             storage: self.storage.clone(),
             library: self.library.clone(),
             poll: self.poll.clone(),
@@ -437,6 +467,14 @@ impl Config {
         self.google.base_url.trim_end_matches('/')
     }
 
+    pub fn resolve_local_tts_url(&self) -> String {
+        std::env::var("IMAGINARIUM_LOCAL_TTS_URL")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.local_tts.url.clone())
+    }
+
     pub fn library_dir(&self) -> PathBuf {
         self.library
             .dir
@@ -468,6 +506,8 @@ pub struct ConfigFile {
     pub upstream: UpstreamConfig,
     #[serde(default)]
     pub google: GoogleConfig,
+    #[serde(default)]
+    pub local_tts: LocalTtsConfig,
     pub storage: StorageConfig,
     pub library: LibraryConfig,
     pub poll: PollConfig,

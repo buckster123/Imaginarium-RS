@@ -83,7 +83,8 @@
 
       <div class="insp-body">
         <div v-if="mediaUrl" class="media">
-          <video v-if="isVideo" class="insp-media" controls :src="mediaUrl" />
+          <audio v-if="isAudio" style="width: 100%; margin-bottom: 0.75rem" controls :src="mediaUrl" />
+          <video v-else-if="isVideo" class="insp-media" controls :src="mediaUrl" />
           <img v-else class="insp-media alpha-bg" :src="mediaUrl" alt="asset" />
         </div>
 
@@ -126,6 +127,15 @@ let timer = null
 const mediaUrl = computed(() => {
   if (!detail.value?.job_id) return ''
   return authedContentUrl(detail.value.job_id)
+})
+const isAudio = computed(() => {
+  const a = detail.value?.assets?.[0]
+  const p = a?.local_path || a?.url || ''
+  return (
+    /\.(wav|mp3|ogg|flac)$/i.test(p) ||
+    a?.kind === 'audio' ||
+    String(detail.value?.mode || '').includes('speech')
+  )
 })
 const isVideo = computed(() => {
   const a = detail.value?.assets?.[0]
