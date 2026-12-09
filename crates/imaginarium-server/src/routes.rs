@@ -52,6 +52,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/library/{id}/thumb", get(library_thumb))
         .route("/v1/library/import", post(library_import))
         .route("/v1/craft/video/render", post(craft_video_render))
+        .route("/v1/craft/blender/presets", get(craft_blender_presets))
+        .route("/v1/craft/blender/render", post(craft_blender_render))
         .route("/v1/tokens", get(tokens_list).post(tokens_create))
         .route("/v1/tokens/{id}", delete(tokens_revoke))
         .route_layer(axum::middleware::from_fn_with_state(
@@ -87,6 +89,10 @@ async fn models(State(state): State<AppState>) -> impl IntoResponse {
     let mut doc = imaginarium_core::client::models_table_json();
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("providers".into(), json!(state.client.provider_statuses()));
+        obj.insert(
+            "blender".into(),
+            json!(imaginarium_core::blender::probe_status(&state.cfg)),
+        );
     }
     Json(doc)
 }
@@ -1151,6 +1157,81 @@ async fn craft_video_render(
     // Synchronous path — ffmpeg is blocking, run off the async worker.
     let result = tokio::task::spawn_blocking(move || {
         imaginarium_core::craft_video::render_timeline(&library, &jobs, &lib_root, &body, None)
+    })
+    .await;
+    match result {
+        Ok(Ok(job)) => Json(job).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn craft_blender_presets(State(state): State<AppState>) -> impl IntoResponse {
+    Json(imaginarium_core::blender::probe_status(&state.cfg))
+}
+
+async fn craft_blender_render(
+    State(state): State<AppState>,
+    Query(q): Query<CraftQuery>,
+    Json(body): Json<imaginarium_core::blender::BlenderRenderRequest>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let library = state.library.clone();
+    let cfg = (*state.cfg).clone();
+
+    if q.no_wait.unwrap_or(false) {
+        let job_id = JobId::new();
+        let pending = JobResult::pending(
+            job_id.clone(),
+            JobMode::CraftExport,
+            "local-blender",
+            body.note
+                .clone()
+                .or_else(|| Some(format!("blender {}", body.preset.as_str()))),
+        );
+        if let Err(e) = jobs.upsert_result(&pending) {
+            return err_response(StatusCode::INTERNAL_SERVER_ERROR, e);
+        }
+        let db_path = state.cfg.db_path();
+        tokio::spawn(async move {
+            let jid = job_id.clone();
+            let rendered = tokio::task::spawn_blocking(move || {
+                imaginarium_core::blender::render_to_library(
+                    &cfg,
+                    &library,
+                    &jobs,
+                    &body,
+                    Some(jid),
+                )
+            })
+            .await;
+            let err_msg = match rendered {
+                Ok(Ok(_)) => None,
+                Ok(Err(e)) => Some(e.to_string()),
+                Err(e) => Some(format!("blender task panicked: {e}")),
+            };
+            if let Some(msg) = err_msg {
+                tracing::warn!(job = %job_id, err = %msg, "async blender render failed");
+                if let Ok(store) = JobStore::open(&db_path) {
+                    let failed = JobResult::failure(
+                        job_id,
+                        JobMode::CraftExport,
+                        "local-blender",
+                        "blender",
+                        msg,
+                    );
+                    let _ = store.upsert_result(&failed);
+                }
+            }
+        });
+        return Json(pending).into_response();
+    }
+
+    let result = tokio::task::spawn_blocking(move || {
+        imaginarium_core::blender::render_to_library(&cfg, &library, &jobs, &body, None)
     })
     .await;
     match result {

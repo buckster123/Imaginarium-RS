@@ -70,6 +70,9 @@ enum Commands {
     /// Audio analysis (BPM, beats, sections, beat-locked shot plan)
     #[command(subcommand)]
     Audio(AudioCmd),
+    /// Optional headless Blender 3D / procedural render engine
+    #[command(subcommand)]
+    Blender(BlenderCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -476,6 +479,85 @@ enum LibraryCmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+#[derive(Subcommand, Debug)]
+enum BlenderCmd {
+    /// Probe Blender availability, version, and built-in presets
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render a declarative 3D / procedural preset directly into the local library
+    Render(Box<BlenderRenderArgs>),
+}
+
+#[derive(clap::Args, Debug)]
+struct BlenderRenderArgs {
+    /// Preset: parallax_3d | motion_guide | audio_reactive | emblem_3d
+    #[arg(long)]
+    preset: String,
+    /// Source library job ref for parallax_3d or emblem_3d (library:{id})
+    #[arg(long)]
+    source: Option<String>,
+    /// Audio library job ref for audio_reactive (library:{id})
+    #[arg(long)]
+    audio: Option<String>,
+    /// Scene name for motion_guide or audio_reactive
+    #[arg(long)]
+    scene: Option<String>,
+    /// Camera move for parallax_3d or emblem_3d
+    #[arg(long)]
+    camera_move: Option<String>,
+    /// Visual style for motion_guide (shaded|clay|wireframe|silhouette)
+    #[arg(long)]
+    style: Option<String>,
+    /// Material for emblem_3d (brushed_copper|obsidian_glass|chrome|matte_gold)
+    #[arg(long)]
+    material: Option<String>,
+    /// Palette (obsidian_copper|nordic_slate|monochrome|emerald_abyss|solar_ember)
+    #[arg(long)]
+    palette: Option<String>,
+    /// Engine override (eevee|workbench|cycles)
+    #[arg(long)]
+    engine: Option<String>,
+    /// 3D particles for parallax_3d (none|embers|dust|snow)
+    #[arg(long)]
+    particles: Option<String>,
+    /// Aspect ratio (21:9, 16:9, 9:16, 1:1, 4:3, 5:2)
+    #[arg(long = "ar")]
+    aspect_ratio: Option<String>,
+    #[arg(long, default_value_t = 0)]
+    width: u32,
+    #[arg(long, default_value_t = 0)]
+    height: u32,
+    #[arg(long, default_value_t = 24)]
+    fps: u32,
+    #[arg(long = "dur", default_value_t = 6.0)]
+    dur_s: f64,
+    #[arg(long, default_value_t = 0.0)]
+    in_s: f64,
+    #[arg(long, default_value_t = 1.0)]
+    intensity: f64,
+    #[arg(long, default_value_t = 1.0)]
+    speed: f64,
+    #[arg(long, default_value_t = 7.5)]
+    depth_spread: f64,
+    #[arg(long, default_value_t = 0.0)]
+    dof_fstop: f64,
+    #[arg(long, default_value_t = 0.14)]
+    extrude_depth: f64,
+    #[arg(long, default_value_t = 42)]
+    seed: u32,
+    #[arg(long, default_value_t = 0)]
+    samples: u32,
+    /// Optional extra passes (repeatable: --pass depth --pass normal)
+    #[arg(long = "pass")]
+    export_passes: Vec<String>,
+    #[arg(long)]
+    note: Option<String>,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
@@ -1378,6 +1460,75 @@ async fn main() -> Result<()> {
             let _cfg = load_cfg(&cli)?;
             // Logs must stay on stderr; this takes over stdio for JSON-RPC.
             imaginarium_mcp::run(proxy.clone()).await?;
+        }
+        Commands::Blender(ref cmd) => {
+            let cfg = load_cfg(&cli)?;
+            match cmd {
+                BlenderCmd::Status { json } => {
+                    let st = imaginarium_core::blender::probe_status(&cfg);
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "blender: {} (enabled={}, binary={}, version={})",
+                            if st.ready { "READY" } else { "UNAVAILABLE" },
+                            st.enabled,
+                            st.binary,
+                            st.version.as_deref().unwrap_or("not found")
+                        );
+                        for p in &st.presets {
+                            println!("  - {:16} {}", p.id, p.description);
+                        }
+                    }
+                }
+                BlenderCmd::Render(args) => {
+                    let preset = imaginarium_core::blender::BlenderPreset::parse(&args.preset)?;
+                    let req = imaginarium_core::blender::BlenderRenderRequest {
+                        preset,
+                        source_job_id: args.source.clone(),
+                        audio_job_id: args.audio.clone(),
+                        scene: args.scene.clone(),
+                        camera_move: args.camera_move.clone(),
+                        style: args.style.clone(),
+                        material: args.material.clone(),
+                        palette: args.palette.clone(),
+                        bg_color: None,
+                        accent_color: None,
+                        engine: args.engine.clone(),
+                        particles: args.particles.clone(),
+                        aspect_ratio: args.aspect_ratio.clone(),
+                        width: args.width,
+                        height: args.height,
+                        fps: args.fps,
+                        dur_s: args.dur_s,
+                        in_s: args.in_s,
+                        intensity: args.intensity,
+                        speed: args.speed,
+                        depth_spread_m: args.depth_spread,
+                        dof_fstop: args.dof_fstop,
+                        extrude_depth: args.extrude_depth,
+                        seed: args.seed,
+                        samples: args.samples,
+                        export_passes: args.export_passes.clone(),
+                        note: args.note.clone(),
+                    };
+                    let lib = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let job = imaginarium_core::blender::render_to_library(
+                        &cfg, &lib, &jobs, &req, None,
+                    )?;
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&job)?);
+                    } else {
+                        println!("job_id={}  status={}", job.job_id, job.status.as_str());
+                        for (i, a) in job.assets.iter().enumerate() {
+                            if let Some(p) = &a.local_path {
+                                println!("  [{i}] {p}");
+                            }
+                        }
+                    }
+                }
+            }
         }
         Commands::Serve {
             ref bind,

@@ -22,6 +22,8 @@ pub struct Config {
     #[serde(default)]
     pub local_tts: LocalTtsConfig,
     #[serde(default)]
+    pub blender: BlenderConfig,
+    #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
     pub library: LibraryConfig,
@@ -96,6 +98,44 @@ impl Default for LocalTtsConfig {
         Self {
             url: default_local_tts_url(),
             default_voice: default_local_tts_voice(),
+        }
+    }
+}
+
+/// Optional headless Blender 3D / procedural render engine config.
+/// Auto-detected from `PATH` when `binary` is empty; completely invisible when
+/// Blender is not installed or `enabled = false`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlenderConfig {
+    /// Enable/disable the Blender render engine (default true; still requires binary present).
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional explicit path to the `blender` binary (empty = search `PATH`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binary: String,
+    /// Default render engine: `eevee` | `workbench` | `cycles`.
+    #[serde(default = "default_blender_engine")]
+    pub default_engine: String,
+    /// Hard wall-clock timeout per render in seconds (default 240).
+    #[serde(default = "default_blender_timeout_s")]
+    pub timeout_s: u64,
+    /// Maximum clip duration accepted via HTTP/MCP (default 30.0s).
+    #[serde(default = "default_blender_max_dur_s")]
+    pub max_duration_s: f64,
+    /// Maximum output canvas longest edge in pixels (default 1920).
+    #[serde(default = "default_blender_max_res")]
+    pub max_resolution: u32,
+}
+
+impl Default for BlenderConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary: String::new(),
+            default_engine: default_blender_engine(),
+            timeout_s: default_blender_timeout_s(),
+            max_duration_s: default_blender_max_dur_s(),
+            max_resolution: default_blender_max_res(),
         }
     }
 }
@@ -262,6 +302,7 @@ impl Default for Config {
             upstream: UpstreamConfig::default(),
             google: GoogleConfig::default(),
             local_tts: LocalTtsConfig::default(),
+            blender: BlenderConfig::default(),
             storage: StorageConfig::default(),
             library: LibraryConfig::default(),
             poll: PollConfig::default(),
@@ -291,6 +332,18 @@ fn default_local_tts_url() -> String {
 }
 fn default_local_tts_voice() -> String {
     "af_sky".into()
+}
+fn default_blender_engine() -> String {
+    "eevee".into()
+}
+fn default_blender_timeout_s() -> u64 {
+    240
+}
+fn default_blender_max_dur_s() -> f64 {
+    30.0
+}
+fn default_blender_max_res() -> u32 {
+    1920
 }
 fn default_base_url() -> String {
     DEFAULT_BASE_URL.into()
@@ -392,6 +445,7 @@ impl Config {
             upstream: self.upstream.clone(),
             google: self.google.clone(),
             local_tts: self.local_tts.clone(),
+            blender: self.blender.clone(),
             storage: self.storage.clone(),
             library: self.library.clone(),
             poll: self.poll.clone(),
@@ -475,6 +529,42 @@ impl Config {
             .unwrap_or_else(|| self.local_tts.url.clone())
     }
 
+    pub fn resolve_blender_enabled(&self) -> bool {
+        if let Ok(v) = std::env::var("IMAGINARIUM_BLENDER_ENABLED") {
+            let low = v.trim().to_ascii_lowercase();
+            if matches!(low.as_str(), "0" | "false" | "no" | "off") {
+                return false;
+            }
+            if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
+                return true;
+            }
+        }
+        self.blender.enabled
+    }
+
+    pub fn resolve_blender_binary(&self) -> String {
+        if let Ok(v) = std::env::var("IMAGINARIUM_BLENDER_BIN") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        if !self.blender.binary.trim().is_empty() {
+            return self.blender.binary.trim().to_string();
+        }
+        "blender".to_string()
+    }
+
+    pub fn resolve_blender_engine(&self) -> String {
+        if let Ok(v) = std::env::var("IMAGINARIUM_BLENDER_ENGINE") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return trimmed.to_ascii_lowercase();
+            }
+        }
+        self.blender.default_engine.trim().to_ascii_lowercase()
+    }
+
     pub fn library_dir(&self) -> PathBuf {
         self.library
             .dir
@@ -508,6 +598,8 @@ pub struct ConfigFile {
     pub google: GoogleConfig,
     #[serde(default)]
     pub local_tts: LocalTtsConfig,
+    #[serde(default)]
+    pub blender: BlenderConfig,
     pub storage: StorageConfig,
     pub library: LibraryConfig,
     pub poll: PollConfig,

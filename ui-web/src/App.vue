@@ -69,6 +69,7 @@
           :chain-payload="craftChain"
           @done="onJob"
           @busy="onBusy"
+          @chain="handleChain"
           @chain-consumed="craftChain = null"
         />
         <LibraryView v-if="tab === 'library'" />

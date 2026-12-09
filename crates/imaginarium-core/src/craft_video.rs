@@ -2392,15 +2392,27 @@ fn run_ffmpeg_capture(args: &[String]) -> Result<String> {
 
 /// Escape caption text for ffmpeg's `drawtext=text='…'` single-quoted argument.
 ///
-/// ffmpeg single-quoted strings treat every byte literally until the next `'`, and a
-/// backslash does NOT escape the quote inside them — so the previous `'`→`\'` mapping
-/// both rendered wrong (a literal backslash appeared) AND let crafted caption text
-/// close the quote and inject filtergraph filters/options. The only correct way to
-/// embed a literal `'` is to close the quote, emit an escaped quote, and reopen:
-/// `'` → `'\''`. Paired with `:expansion=none` on the filter (which disables
-/// drawtext's own `%`/`\` text expansion), all caption text stays inert.
+/// Escape arbitrary caption text for FFmpeg `drawtext=text='...':expansion=none`.
+///
+/// Inside FFmpeg's two-level filtergraph parser, POSIX `'\''` breaks out of the
+/// single-quoted `text='...'` argument and swallows downstream filter options.
+/// Mapping ASCII straight apostrophes (`'`) to the typographic right single
+/// quotation mark (`’`, U+2019) makes closing the `text='...'` delimiter
+/// impossible while rendering cleaner cinema typography; escaping `\` and `:`
+/// prevents filtergraph option injection even if a downstream parser inspects
+/// unquoted colons. Paired with `:expansion=none`, all caption text stays inert.
 fn escape_drawtext(s: &str) -> String {
-    s.replace('\'', "'\\''")
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\'' => out.push('\u{2019}'),
+            '\\' => out.push_str("\\\\"),
+            ':' => out.push_str("\\:"),
+            '\n' | '\r' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -2495,17 +2507,17 @@ mod tests {
 
     #[test]
     fn drawtext_escaping_is_ffmpeg_correct() {
-        // apostrophe: close-quote, escaped-quote, reopen
-        assert_eq!(escape_drawtext("it's"), "it'\\''s");
+        // ASCII apostrophe maps to typographic U+2019 so text='...' can never close early
+        assert_eq!(escape_drawtext("it's"), "it\u{2019}s");
+        assert_eq!(escape_drawtext("I don't: 100%"), "I don\u{2019}t\\: 100%");
     }
 
     #[test]
     fn drawtext_escaping_neutralizes_injection() {
-        // an attempt to break out of text='…' into the filtergraph stays quoted text
+        // an attempt to break out of text='…' into the filtergraph cannot emit a closing quote
         let e = escape_drawtext("x':drawtext=fontfile=/etc/passwd");
-        assert!(e.starts_with("x'\\''"));
-        // the injected metacharacters survive only as literal caption content
-        assert!(e.contains(":drawtext=fontfile=/etc/passwd"));
+        assert!(!e.contains('\''));
+        assert!(e.contains("\\:drawtext=fontfile=/etc/passwd"));
     }
 
     #[test]
