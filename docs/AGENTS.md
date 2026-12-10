@@ -2,7 +2,7 @@
 
 ## Antigravity CLI / Claude Code / Cursor MCP JSON
 
-Local node (holds `XAI_API_KEY` and/or `GEMINI_API_KEY`):
+Local node (holds whichever provider keys you use — `XAI_API_KEY`, `GEMINI_API_KEY`, `FAL_KEY`, and/or self-hosted `IMAGINARIUM_MINIMAX_OMNI_URL`):
 
 ```json
 {
@@ -12,7 +12,8 @@ Local node (holds `XAI_API_KEY` and/or `GEMINI_API_KEY`):
       "args": ["mcp"],
       "env": {
         "XAI_API_KEY": "...",
-        "GEMINI_API_KEY": "..."
+        "GEMINI_API_KEY": "...",
+        "FAL_KEY": "..."
       }
     }
   }
@@ -78,24 +79,26 @@ args = ["mcp", "--proxy", "http://fat:8791"]
 # IMAGINARIUM_TOKEN in env
 ```
 
-## Tools (17)
+## Tools (19)
 
 | Tool | Purpose |
 |---|---|
-| `imaginarium_models` | 15-model capability matrix (xAI + Google + Local TTS) + live provider credential status |
+| `imaginarium_models` | 19-model capability matrix (xAI + Google + `fal.ai` MiniMax H3 + self-hosted `vLLM-Omni` + Local TTS) + live provider credential status |
 | `imaginarium_estimate` | rough USD before spend (`kind=image\|video`, resolution-aware up to `8k`) |
 | `imaginarium_image_generate` | T2I (`image` / `2.0` / `nb3` (default `nano-banana`) / `nb-2.1` / `nb-lite` / `nb-pro`; `1k`–`8k`; NB3 `background: "transparent"`, `output_format: "svg"`, `thinking_level`, `google_search`, stateful `continue_job`) |
 | `imaginarium_image_edit` | multi-reference image edit (up to 14 on Google Nano Banana, 5 on xAI 2.0, 3 on xAI 1.x; NB3 pixel-locked hard binary `mask`, `transparent`, `svg`, `continue_job`; prefer `library:{job_id}`) |
 | `imaginarium_image_decompose` | Nano Banana 3 multi-layer scene decomposition → opaque background `#0` + transparent RGBA cutouts `#1..#N` (`library:{job_id}#n`) |
 | `imaginarium_image_upscale` | Nano Banana 3 direct super-resolution (`2k` / `4k` / `8k`), preserving RGBA transparency cleanly |
-| `imaginarium_video_generate` | T2V / I2V / R2V / pinned frames — `1.5` (default; `last_frame`, up to 4 `keyframes`, 14 `reference_images`, 3 preset voices, all combinable), `1.5-lite` (budget T2V/I2V), `omni` (Google Gemini Omni 1.2 Flash), or legacy `video` |
-| `imaginarium_video_edit` | video edit (`video` or Google `omni`) |
+| `imaginarium_video_generate` | T2V / I2V / R2V / Lip-Sync / `Ref2VA` — `1.5` (default), `1.5-lite`, `omni` (Google), `minimax-h3-lipsync` (5s–15m portrait + audio), `minimax-h3-max` / `h3-turbo` (`fal.ai`), `minimax-h3-omni` (self-hosted `vLLM-Omni` on `:8813` via `ApexRouter-RS`), or legacy `video` |
+| `imaginarium_video_edit` | V2V prompt-guided video/Blender-guide edit (legacy `model: "video"`, ≤8.4s input, or Google `omni`) |
 | `imaginarium_video_extend` | extend clip (`video` 2–10s or Google `omni` 3–10s) |
+| `imaginarium_craft_blender` | local `$0` headless Blender 4.2+/5.2 LTS 3D renderer (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) → `library:{job_id}` (run sequentially!) |
 | `imaginarium_import_media` | import local MP3/WAV/PNG/JPEG/WebP/MP4 (or base64/data-URL, max 40 MB) into `library:{job_id}` |
 | `imaginarium_speech_generate` | synthesize narration/voiceover into `library:{job_id}` (`gemini-tts` acting-directed, `grok-tts` with `[pause]`/`[whisper]`, or free `local-tts` Kokoro/Pocket-TTS) |
-| `imaginarium_analyze_audio` | pure-Rust + `ffmpeg` BPM, 4/4 downbeats, RMS energy curve, sections, and beat-locked 1–15s `suggested_shots` with Video 1.5-valid `recommended_keyframe_timestamps_s` (free) |
+| `imaginarium_analyze_audio` | 3-Stage Hybrid Musical Engine: Stage-1 offline pure-Rust DSP (BPM, downbeats, 50 ms stereo `vocal_pauses`, free) + optional `semantic: true` Stage-2/3 (`gemini-4-neon` default / `gemini-3.8-flash`) emitting unbroken stanza `lipsync_blocks`, emotional peaks, and facial/acting cues |
+| `imaginarium_slice_audio` | sample-accurate `ffmpeg` audio window trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 for MiniMax H3 Lip-Sync &amp; `Ref2VA` (free) |
 | `imaginarium_extract_frame` | extract lossless PNG (`last` / `first` / `timestamp_s`) into `library:{job_id}` for zero-drift shot chaining (free) |
-| `imaginarium_craft_video` | local `ffmpeg` assembly up to 96 clips, master-clock transparent RGBA `image_overlays` (2.5D parallax / watermarks), `music` + multi-track `audio_tracks` (up to 32 VO/SFX cues), auto-centered `bg_box` subtitles, `transition: {kind, dur_s}`, and two-pass EBU R128 `loudnorm` (free) |
+| `imaginarium_craft_video` | local `ffmpeg` assembly up to 96 clips, `style.default_transition` (`dip_black`/`flash_white` zero-overlap), master-clock RGBA `image_overlays`, `music` + ≤32 `audio_tracks`, auto-centered `bg_box` subtitles, and two-pass EBU R128 `loudnorm` (free) |
 | `imaginarium_job_status` | one-shot poll (HTTP GET also polls pending video) |
 | `imaginarium_job_wait` | block until done (`ping` / `tools/list` stay live) |
 | `imaginarium_jobs_list` | recent local jobs (capped at 100) |
@@ -107,12 +110,13 @@ args = ["mcp", "--proxy", "http://fat:8791"]
 - **Token hygiene:** always reference previous generations via `library:{job_id}` (or `library:{job_id}#n`) rather than inlining base64. Numeric/bool tool args must be real JSON numbers/bools, not strings.
 - **Spend &amp; rate limits:** optional `[limits]` spend caps return `error_type=spend_limit`. Paid generate/edit/extend is token-bucketed (`paid_rpm`, default 30/min): HTTP 429 + `error_type=rate_limit` + `Retry-After`. Polls, audio analysis, frame extraction, import, and craft are free.
 
-## Agent Skills (Plug-and-Play Runbooks)
+## Agent Skills (Plug-and-Play Multi-File Field Manuals)
 
-Rather than teaching your agent Imaginarium's workflows from scratch, two progressive-disclosure skills ship in the repository under `.agents/skills/`:
+Rather than teaching your agent Imaginarium's workflows from scratch, three progressive-disclosure multi-file skills (8 validated files, compact enough for local 27B models on offline ApexOS nodes) ship under `.agents/skills/`:
 
-- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ [`references/models-and-params.md`](../.agents/skills/imaginarium/references/models-and-params.md)) — general image/video generation, multi-provider selection (xAI + Google Gemini), `library:{job_id}` chaining, Video 1.5 keyframes/voices, and local `craft_video` assembly.
-- **[`imaginarium-music-video`](../.agents/skills/imaginarium-music-video/SKILL.md)** (+ [`references/timeline-cookbook.md`](../.agents/skills/imaginarium-music-video/references/timeline-cookbook.md)) — end-to-end autonomous music-video production: optional track creation via Sonus-RS MCP (or BYO audio), beat/section analysis, visual bible & shot plates, hybrid `1.5` + `1.5-lite` budgeting, contact-sheet visual QC, beat-locked mastering, and `ffprobe` stream checks.
+- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ [`models-and-params.md`](../.agents/skills/imaginarium/references/models-and-params.md), [`minimax-h3-and-self-hosted.md`](../.agents/skills/imaginarium/references/minimax-h3-and-self-hosted.md), [`blender-3d-and-v2v.md`](../.agents/skills/imaginarium/references/blender-3d-and-v2v.md)) — studio routing hub, 19-model/19-tool catalog, MiniMax H3 Lip-Sync &amp; `Ref2VA`, Vast.ai offline pre-flight batch protocol, and local `$0` Blender 5.2 V2V rules.
+- **[`imaginarium-music-video`](../.agents/skills/imaginarium-music-video/SKILL.md)** (+ [`timeline-cookbook.md`](../.agents/skills/imaginarium-music-video/references/timeline-cookbook.md)) — end-to-end music-video pipeline: Sonus-RS compose, 3-Stage Hybrid Musical Engine (`lipsync_blocks`), Emotional Expression Reference Kit, hybrid H3 + Blender V2V + Grok rendering, contact-sheet QC, zero-drift `style.default_transition`, and Cloud vs. Vast.ai budget math.
+- **[`imaginarium-short-film`](../.agents/skills/imaginarium-short-film/SKILL.md)** (+ [`short-film-cookbook.md`](../.agents/skills/imaginarium-short-film/references/short-film-cookbook.md)) — 5-mode storytelling pipeline including Talking / Lip-Synced Character Shorts, Narrated Transmissions, 2.5D/3D Blender Parallax, Surreal Latent-Space ("Good Slop"), and Ambient Foley Mini-Docs.
 
 Install globally for Antigravity / Claude Code / Codex / Hermes across all workspaces:
 
@@ -120,6 +124,7 @@ Install globally for Antigravity / Claude Code / Codex / Hermes across all works
 mkdir -p ~/.agents/skills
 ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium ~/.agents/skills/imaginarium
 ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium-music-video ~/.agents/skills/imaginarium-music-video
+ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium-short-film ~/.agents/skills/imaginarium-short-film
 ```
 
 ## Wire format
