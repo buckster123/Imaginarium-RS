@@ -78,7 +78,7 @@ Routed through the async `MediaProvider` trait + lazy `ProviderRouter` (`crates/
 **Images**
 - `prompt`, `model`, `n` (1–10), `aspect_ratio` (incl. `21:9`, `5:2`, `auto`, phone ratios), `resolution` (`1k`|`1.5k`|`2k`|`4k`, gated per model max)
 - `quality`: `low` | `medium` — **Image 2.0 only** (omit for upstream default `medium`)
-- edits: up to **14** source images on Google Nano Banana 2.1/Pro, **5** on xAI Image 2.0, **3** on xAI 1.x / Nano Banana Lite
+- edits: up to **14** source images on Google Nano Banana 3 / 2.1 / Pro / Lite, **5** on xAI Image 2.0, **3** on xAI 1.x
 
 **Video**
 - **Video 1.5 (`grok-imagine-video-1.5`):** freely combines `image` (`<IMAGE_0>`), `last_frame`, up to **4** `keyframes` (`0 < timestamp_s < duration`, distinct slots on the `1/3s` grid), up to **14** `reference_images`, and up to **3** preset `voice_id`s (`reference_audios`). `prompt` is optional whenever any frame is pinned. `1080p` is solo T2V/I2V only; refs/voices/pinned extras cap at `720p`.
@@ -282,16 +282,21 @@ Imaginarium-RS/
 │   ├── imaginarium-core/               # MIT/Apache — pure logic
 │   │   ├── provider.rs                 # MediaProvider trait + lazy ProviderRouter
 │   │   ├── client.rs                   # xAI Imagine HTTP client
-│   │   ├── google.rs                   # Google Gemini Interactions client
-│   │   ├── models.rs                   # 10-model catalog + capability matrix
-│   │   ├── audio_analysis.rs           # pure-Rust FFT BPM/beats/sections/shot planner
-│   │   ├── craft_video.rs              # local ffmpeg timeline (96 segs, transitions, extract_frame, loudnorm)
+│   │   ├── google.rs                   # Google Gemini Interactions client (NB3, Omni)
+│   │   ├── fal.rs                      # fal.ai MiniMax H3 client (lipsync, max, turbo)
+│   │   ├── minimax_omni.rs             # self-hosted zero-ComfyUI vLLM-Omni client (:8813)
+│   │   ├── models.rs                   # 19-model catalog + capability matrix
+│   │   ├── audio_analysis.rs           # Stage-1 pure-Rust FFT BPM/downbeats/stereo VAD + Stage-3 fusion
+│   │   ├── audio_semantic.rs           # Stage-2 Gemini Native-Audio Musical Director (gemini-4-neon)
+│   │   ├── blender.rs                  # optional local Blender 4.2+/5.2 LTS 3D engine ($0)
+│   │   ├── speech.rs                   # multi-provider TTS (Gemini 3.8, Grok, Local Kokoro/Pocket)
+│   │   ├── craft_video.rs              # local ffmpeg timeline (96 segs, default_transition, audio_tracks, loudnorm)
 │   │   ├── library.rs                  # local asset store + library:{job_id} resolver
 │   │   ├── jobs.rs                     # sqlite job records
 │   │   ├── estimate.rs                 # resolution-aware cost estimator
 │   │   ├── rate_limit.rs               # per-identity paid-request token bucket
 │   │   ├── tokens.rs                   # LAN bearer token auth
-│   │   └── config.rs                   # xAI + Google + limits + storage config
+│   │   └── config.rs                   # xAI + Google + fal + vLLM-Omni + Blender + limits config
 │   ├── imaginarium-server/             # axum — API + static browser UI + SSE
 │   ├── imaginarium-mcp/                # stdio MCP (+ optional HTTP MCP feature)
 │   ├── imaginarium-cli/                # clap binary `imaginarium`
@@ -433,17 +438,22 @@ Granular tools (better for LLMs than one mega-tool):
 
 | Tool | Notes |
 |---|---|
-| `imaginarium_models` | 10-model capability matrix (xAI + Google) + live provider statuses |
-| `imaginarium_estimate` | cost before spend |
-| `imaginarium_image_generate` | xAI (`image`/`quality`/`2.0`) + Google (`nano-banana`/`nb-lite`/`nb-pro`) |
-| `imaginarium_image_edit` | up to 14 images (Google), 5 (xAI 2.0), 3 (xAI 1.x); `library:{job_id}` preferred |
-| `imaginarium_video_generate` | `1.5` (default; `last_frame`, 4 `keyframes`, 14 refs, 3 voices), `1.5-lite`, `omni`, `video` |
-| `imaginarium_video_edit` | `video` or Google `omni` |
+| `imaginarium_models` | 19-model capability matrix (xAI + Google + `fal.ai` H3 + self-hosted `vLLM-Omni` + Local TTS) + live provider statuses |
+| `imaginarium_estimate` | cost before spend (resolution-aware up to `8k`) |
+| `imaginarium_image_generate` | xAI (`image`/`2.0`) + Google (`nb3`/`nb-2.1`/`nb-lite`/`nb-pro`; `transparent`, `svg`, `continue_job`) |
+| `imaginarium_image_edit` | up to 14 images (Google), 5 (xAI 2.0), 3 (xAI 1.x); NB3 hard binary `mask`; `library:{job_id}` preferred |
+| `imaginarium_image_decompose` | NB3 multi-layer scene decomposition (`#0` BG + `#1..#N` RGBA cutouts) |
+| `imaginarium_image_upscale` | NB3 direct `2k`/`4k`/`8k` super-resolution (preserves alpha) |
+| `imaginarium_video_generate` | `1.5`, `1.5-lite`, `omni`, `minimax-h3-lipsync`, `minimax-h3-max`, `minimax-h3-turbo`, `minimax-h3-omni`, `video` |
+| `imaginarium_video_edit` | V2V restyle (`video` ≤8.4s or Google `omni`) |
 | `imaginarium_video_extend` | `video` (2–10s) or Google `omni` (3–10s) |
+| `imaginarium_craft_blender` | local `$0` Blender 5.2 (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) |
 | `imaginarium_import_media` | import local MP3/WAV/PNG/MP4 or base64 into `library:{job_id}` (free) |
-| `imaginarium_analyze_audio` | pure-Rust FFT BPM, downbeats, sections & beat-locked shot plan (free) |
+| `imaginarium_speech_generate` | Google 3.8 TTS, Grok TTS, or free Local Kokoro/Pocket-TTS → `library:{job_id}` |
+| `imaginarium_analyze_audio` | 3-Stage Hybrid Musical Engine: offline DSP + stereo VAD (free) + optional `semantic: true` (`gemini-4-neon` `lipsync_blocks`) |
+| `imaginarium_slice_audio` | sample-accurate `ffmpeg` audio window slice → `library:{job_id}` WAV/MP3 (free) |
 | `imaginarium_extract_frame` | lossless PNG frame (`first`/`last`/`timestamp_s`) → `library:{job_id}` (free) |
-| `imaginarium_craft_video` | local ffmpeg assembly (96 segs, transitions, music bed, EBU R128 `loudnorm`, free) |
+| `imaginarium_craft_video` | local ffmpeg assembly (96 segs, `style.default_transition`, `audio_tracks`, RGBA `image_overlays`, EBU R128 `loudnorm`, free) |
 | `imaginarium_job_status` | non-blocking; HTTP GET also polls pending video |
 | `imaginarium_job_wait` | blocking w/ timeout (`ping` / `tools/list` stay live) |
 | `imaginarium_jobs_list` | recent local jobs (capped at 100) |
