@@ -1504,9 +1504,9 @@ fn plan_image_overlays(
             },
         )?;
         let ext = path_ext(&path);
-        if !IMAGE_EXTS.contains(&ext.as_str()) {
+        if !IMAGE_EXTS.contains(&ext.as_str()) && !is_animated_video_overlay(&path) {
             return Err(Error::other(format!(
-                "image_overlay {i} ({job_id}#{asset_idx}) resolves to .{ext} — image overlays require an image (PNG/WebP/JPEG/GIF)"
+                "image_overlay {i} ({job_id}#{asset_idx}) resolves to .{ext} — overlays require an image (PNG/WebP/JPEG/GIF) or alpha video (WebM/MOV/APNG)"
             )));
         }
         if !ov.opacity.is_finite() || !(0.0..=1.0).contains(&ov.opacity) {
@@ -1567,18 +1567,47 @@ fn overlay_coord_expr(start_v: i32, end_v: Option<i32>, start_s: f64, end_s: f64
     }
 }
 
+fn is_animated_video_overlay(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("webm" | "mov" | "mp4" | "mkv")
+    )
+}
+
+fn is_vp9_webm(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .as_deref(),
+        Some("webm")
+    )
+}
+
 /// Build an RGBA compositing filtergraph for master-clock transparent image
-/// overlays, clamping cleanly back to `setsar=1,format=yuv420p[vout]` at the tail.
+/// or animated alpha-video overlays (e.g. NB3 PNGs or `craft_svg` VP9 alpha `.webm`),
+/// clamping cleanly back to `setsar=1,format=yuv420p[vout]` at the tail.
 fn image_overlay_filter_graph(overlays: &[ResolvedImageOverlay]) -> String {
     debug_assert!(!overlays.is_empty());
     let mut parts: Vec<String> = Vec::with_capacity(overlays.len() * 2 + 2);
-    // Composite in full-resolution RGBA so transparent edges (hair, glow, logos)
+    // Composite in full-resolution RGBA so transparent edges (hair, glow, logos, HUDs)
     // stay razor sharp before the single final yuv420p clamp.
     parts.push("[0:v]format=rgba[base0]".to_string());
     let mut prev = "[base0]".to_string();
     for (k, ov) in overlays.iter().enumerate() {
         let input_idx = k + 1;
-        let mut chain = format!("[{input_idx}:v]format=rgba");
+        let mut chain = if is_animated_video_overlay(&ov.src) {
+            // Shift animated alpha-video timestamps onto the master clock at ov.start_s.
+            format!(
+                "[{input_idx}:v]setpts=PTS-STARTPTS+{:.3}/TB,format=rgba",
+                ov.start_s
+            )
+        } else {
+            format!("[{input_idx}:v]format=rgba")
+        };
         match (ov.width, ov.height) {
             (Some(w), Some(h)) => chain.push_str(&format!(",scale={w}:{h}")),
             (Some(w), None) => chain.push_str(&format!(",scale={w}:-1")),
@@ -1627,16 +1656,24 @@ fn image_overlay_args(
     let mut args = base_args();
     args.extend(["-i".into(), master.display().to_string()]);
     for ov in overlays {
-        args.extend([
-            "-loop".into(),
-            "1".into(),
-            "-framerate".into(),
-            canvas.fps.to_string(),
-            "-t".into(),
-            format!("{master_dur:.3}"),
-            "-i".into(),
-            ov.src.display().to_string(),
-        ]);
+        if is_animated_video_overlay(&ov.src) {
+            if is_vp9_webm(&ov.src) {
+                // Critical: ffmpeg's default VP9 decoder drops yuva420p alpha unless libvpx-vp9 is explicit!
+                args.extend(["-c:v".into(), "libvpx-vp9".into()]);
+            }
+            args.extend(["-i".into(), ov.src.display().to_string()]);
+        } else {
+            args.extend([
+                "-loop".into(),
+                "1".into(),
+                "-framerate".into(),
+                canvas.fps.to_string(),
+                "-t".into(),
+                format!("{master_dur:.3}"),
+                "-i".into(),
+                ov.src.display().to_string(),
+            ]);
+        }
     }
     let filter = image_overlay_filter_graph(overlays);
     args.extend([
@@ -3600,6 +3637,37 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             fg.contains("overlay=x='10+(50)*min(max((t-0.500)/2.000\\,0)\\,1)':y=20:format=rgb")
         );
         assert!(fg.ends_with("setsar=1,format=yuv420p[vout]"));
+
+        // Animated VP9 alpha WebM overlay: must prepend `-c:v libvpx-vp9` and shift PTS onto master clock.
+        let webm_ov = ResolvedImageOverlay {
+            src: PathBuf::from("/tmp/stamp.webm"),
+            start_s: 1.25,
+            end_s: 3.75,
+            x: 0,
+            y: 0,
+            x_end: None,
+            y_end: None,
+            width: None,
+            height: None,
+            opacity: 1.0,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
+        };
+        let fg_webm = image_overlay_filter_graph(std::slice::from_ref(&webm_ov));
+        assert!(fg_webm.contains("[1:v]setpts=PTS-STARTPTS+1.250/TB,format=rgba[ov0]"));
+        let args = image_overlay_args(
+            Path::new("/tmp/base.mp4"),
+            &[webm_ov],
+            CANVAS,
+            5.0,
+            Path::new("/tmp/out.mp4"),
+        );
+        assert!(
+            args.windows(4).any(|w| {
+                w[0] == "-c:v" && w[1] == "libvpx-vp9" && w[2] == "-i" && w[3] == "/tmp/stamp.webm"
+            }),
+            "expected `-c:v libvpx-vp9 -i /tmp/stamp.webm`, got: {args:?}"
+        );
     }
 
     #[test]
@@ -3673,6 +3741,94 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             opacity: 0.9,
             fade_in_s: 0.2,
             fade_out_s: 0.2,
+        });
+        let out = render_timeline(&library, &jobs, &root, &tl, None).unwrap();
+        assert!(out.ok);
+        let out_path = PathBuf::from(out.assets[0].local_path.as_ref().unwrap());
+        let p = probe_media(&out_path).unwrap();
+        assert_eq!((p.width, p.height), (320, 180));
+        assert!(
+            (p.duration_s - 2.0).abs() < 0.25,
+            "expected ~2.0s, got {:.3}s",
+            p.duration_s
+        );
+    }
+
+    #[test]
+    fn e2e_animated_webm_alpha_overlay_render() {
+        if !ffmpeg_available() || !ffprobe_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir_all(&root).unwrap();
+        let library = Library::new(&root);
+        let jobs = JobStore::open(&dir.path().join("jobs.sqlite")).unwrap();
+
+        let base = dir.path().join("base.mp4");
+        let ov_webm = dir.path().join("stamp.webm");
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0x112233:duration=2:size=320x180:rate=24",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            base.to_str().unwrap(),
+        ]);
+        // Synthesize a genuine VP9 yuva420p transparent animated WebM overlay.
+        synth(&[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=0xFF2244@0.65:duration=1:size=80x40:rate=24",
+            "-c:v",
+            "libvpx-vp9",
+            "-pix_fmt",
+            "yuva420p",
+            "-auto-alt-ref",
+            "0",
+            "-deadline",
+            "realtime",
+            ov_webm.to_str().unwrap(),
+        ]);
+        let jbase = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&base).unwrap(),
+                "base.mp4",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let jov = library
+            .import_bytes(
+                &jobs,
+                &std::fs::read(&ov_webm).unwrap(),
+                "stamp.webm",
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        let mut tl = bare_timeline(vec![clip(&jbase.job_id.to_string(), 0.0, 2.0)]);
+        tl.image_overlays.push(ImageOverlay {
+            job_id: jov.job_id.to_string(),
+            asset_index: None,
+            start_s: 0.5,
+            end_s: 1.5,
+            x: 24,
+            y: 24,
+            x_end: None,
+            y_end: None,
+            width: None,
+            height: None,
+            opacity: 1.0,
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
         });
         let out = render_timeline(&library, &jobs, &root, &tl, None).unwrap();
         assert!(out.ok);

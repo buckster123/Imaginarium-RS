@@ -32,6 +32,8 @@ pub struct Config {
     #[serde(default)]
     pub blender: BlenderConfig,
     #[serde(default)]
+    pub svg: SvgConfig,
+    #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
     pub library: LibraryConfig,
@@ -227,6 +229,42 @@ impl Default for BlenderConfig {
     }
 }
 
+/// Optional headless Chromium animated SVG motion-graphics renderer (`$0` local).
+/// Auto-detected from `PATH` when `binary` is empty; invisible when absent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SvgConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional explicit path to Chromium/Chrome binary (empty = auto-detect on `PATH`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub binary: String,
+    /// Hard wall-clock timeout per render in seconds (default 120).
+    #[serde(default = "default_svg_timeout_s")]
+    pub timeout_s: u64,
+    /// Maximum clip duration in seconds (default 30.0s).
+    #[serde(default = "default_blender_max_dur_s")]
+    pub max_duration_s: f64,
+    /// Maximum canvas edge in pixels (default 1920).
+    #[serde(default = "default_blender_max_res")]
+    pub max_resolution: u32,
+}
+
+fn default_svg_timeout_s() -> u64 {
+    120
+}
+
+impl Default for SvgConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            binary: String::new(),
+            timeout_s: default_svg_timeout_s(),
+            max_duration_s: default_blender_max_dur_s(),
+            max_resolution: default_blender_max_res(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
     /// local | xai_files
@@ -392,6 +430,7 @@ impl Default for Config {
             minimax_omni: MinimaxOmniConfig::default(),
             local_tts: LocalTtsConfig::default(),
             blender: BlenderConfig::default(),
+            svg: SvgConfig::default(),
             storage: StorageConfig::default(),
             library: LibraryConfig::default(),
             poll: PollConfig::default(),
@@ -567,6 +606,7 @@ impl Config {
             minimax_omni: self.minimax_omni.clone(),
             local_tts: self.local_tts.clone(),
             blender: self.blender.clone(),
+            svg: self.svg.clone(),
             storage: self.storage.clone(),
             library: self.library.clone(),
             poll: self.poll.clone(),
@@ -781,6 +821,8 @@ pub struct ConfigFile {
     pub local_tts: LocalTtsConfig,
     #[serde(default)]
     pub blender: BlenderConfig,
+    #[serde(default)]
+    pub svg: SvgConfig,
     pub storage: StorageConfig,
     pub library: LibraryConfig,
     pub poll: PollConfig,

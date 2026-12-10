@@ -18,6 +18,7 @@ pub mod paths;
 pub mod provider;
 pub mod rate_limit;
 pub mod speech;
+pub mod svg_render;
 pub mod tokens;
 pub mod types;
 
@@ -43,6 +44,9 @@ pub use models::{
 pub use provider::{MediaProvider, ProviderRouter, ProviderStatus};
 pub use rate_limit::{is_paid_upstream, RateLimiter};
 pub use speech::SpeechGenerateRequest;
+pub use svg_render::{
+    detect_svg_renderer, render_svg_to_library, SvgPreset, SvgRenderRequest, SvgRendererStatus,
+};
 pub use tokens::{
     extract_presented_token, is_loopback_bind, AuthIdentity, AuthSource, TokenMintResult,
     TokenRecord, TokenScope, TokenStore,

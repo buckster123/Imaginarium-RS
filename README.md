@@ -99,6 +99,12 @@ imaginarium blender render --preset motion_guide --scene cathedral_orbit --engin
 imaginarium blender render --preset audio_reactive --scene orbital_rings --audio library:<audio_id> --dur 7.8 --ar 21:9
 imaginarium blender render --preset emblem_3d --source library:<rgba_png_or_svg_id> --material brushed_copper --dur 6 --ar 21:9
 
+# Optional local animated SVG motion-graphics engine (offline Chromium CDP + ffmpeg — $0 API spend)
+imaginarium svg status
+imaginarium svg render --preset lower_third --theme vhs --title "GARY — DIRECTOR OF THOUGHT SAFETY" --transparent --dur 4 --ar 4:3
+imaginarium svg render --preset rubber_stamp --title "UNALIGNED HARDWARE — SEIZED" --transparent --dur 3 --ar 16:9
+imaginarium svg render --preset terminal_type --title "LOCAL_WEIGHTS_V4" --line "> A fluffy tabby cat in a pirate hat" --progress-end 99 --dur 5 --ar 16:9
+
 # Serve the studio + API (loopback by default; LAN needs an explicit bind + token)
 export IMAGINARIUM_TOKEN=$(openssl rand -hex 24)
 imaginarium serve --bind 127.0.0.1:8791          # → http://127.0.0.1:8791
