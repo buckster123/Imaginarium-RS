@@ -1,6 +1,40 @@
-# Music-Video Production Cookbook (Recipes & QC One-Liners)
+# Music-Video Production Cookbook (HME, Lip-Sync, Zero-Drift Math & QC)
 
-## 1. Complete `VideoTimeline` v1 Music-Video Skeleton
+## 1. Stage 1 — Run the 3-Stage Hybrid Musical Engine (`semantic: true`)
+
+Always run this BEFORE slicing audio or planning shots so lip-sync cuts **never split mid-sentence**:
+
+```bash
+# CLI (uses existing [google] api_key; default gemini-4-neon ~$0.08-$0.15, or --model gemini-3.8-flash ~$0.02)
+imaginarium audio analyze library:<AUDIO_JOB_ID> \
+  --semantic \
+  --lyrics-file /abs/path/to/lyrics.txt \
+  --style-context "dark Nordic noir — prefer dip_black on dark transitions, flash_white on bright climax drops" \
+  --lipsync-max-shot-s 24.0 \
+  --json > hme_analysis.json
+```
+
+Use `hme_analysis.json`:
+- **`lipsync_blocks`** (`has_vocals: true`): feed `[start_s, end_s]` directly into `imaginarium_slice_audio` → `minimax-h3-lipsync` (passing `facial_expression_cue` + `vocal_delivery` in the prompt and selecting the matching **NB3 Emotional Expression Plate**!).
+- **`lipsync_blocks`** (`has_vocals: false`): turnarounds, intros, outros → route to Grok `1.5` / `1.5-lite` narrative B-roll, Blender `motion_guide` → `video_edit` V2V, or Blender `audio_reactive` → `video_edit` V2V!
+- **`emotional_peaks`**: place `flash_white` (`0.22–0.30s`) drops and Blender-guided `minimax-h3-max` `Ref2VA` orbital showpieces right on peak climaxes!
+
+---
+
+## 2. Pre-Crop Mixed H3 Clips to Edge-to-Edge `21:9` (`1456×624`)
+
+`craft_video` pads (`force_original_aspect_ratio=decrease`) rather than cropping. Pre-crop `minimax-h3-lipsync` (`1536×672`) and `minimax-h3-max` `Ref2VA` (`1344×768`) to exact `1456×624` before mastering so there are **zero** black side borders:
+
+```bash
+ffmpeg -v error -y -i "$RAW_H3_MP4" \
+  -vf "scale=1456:624:force_original_aspect_ratio=increase:flags=lanczos,crop=1456:624,fps=24,format=yuv420p" \
+  -c:v libx264 -preset veryfast -crf 14 -c:a copy "$CROPPED_MP4"
+imaginarium library import "$CROPPED_MP4" --json
+```
+
+---
+
+## 3. Complete `VideoTimeline` v1.1 Skeleton (Smooth Micro-Dips + Zero Lip-Sync Drift)
 
 ```json
 {
@@ -8,155 +42,131 @@
   "width": 1456,
   "height": 624,
   "fps": 24,
-  "video_fade_in_s": 1.0,
-  "video_fade_out_s": 2.5,
-  "audio_fade_in_s": 0.0,
-  "audio_fade_out_s": 2.5,
+  "video_fade_in_s": 1.2,
+  "video_fade_out_s": 2.2,
+  "audio_fade_in_s": 0.25,
+  "audio_fade_out_s": 1.6,
   "style": {
-    "caption_fontsize": 34,
-    "caption_color": "#f3e8d8",
+    "caption_fontsize": 30,
+    "caption_color": "#F3A74E",
     "card_bg": "#06070a",
-    "letterbox_frac": 0.0,
-    "loudnorm": true
+    "loudnorm": true,
+    "default_transition": { "kind": "dip_black", "dur_s": 0.22 }
   },
   "music": {
     "job_id": "<AUDIO_JOB_ID>",
     "in_s": 0.0,
     "start_s": 0.0,
     "gain_db": 0.0,
-    "fade_in_s": 0.0,
-    "fade_out_s": 2.5
+    "fade_in_s": 0.2,
+    "fade_out_s": 1.6
   },
+  "overlays": [
+    { "text": "A R T I S T", "start_s": 1.8, "end_s": 6.8, "x": -1, "y": -92, "fontsize": 30, "color": "#F3A74E" },
+    { "text": "TRACK TITLE", "start_s": 2.2, "end_s": 6.8, "x": -1, "y": -52, "fontsize": 18, "color": "#D7E2EC" }
+  ],
   "clips": [
     {
       "kind": "clip",
-      "job_id": "<SHOT_01_INTRO_LITE>",
+      "job_id": "<SHOT_01_INTRO_BROLL>",
       "in_s": 0.083,
-      "out_s": 8.083,
-      "speed": 1.0,
+      "out_s": 19.916,
       "gain_db": -96.0
     },
     {
       "kind": "clip",
-      "job_id": "<SHOT_02_VERSE_HERO>",
-      "in_s": 0.083,
-      "out_s": 7.583,
-      "speed": 1.0,
-      "gain_db": -96.0,
-      "transition": { "kind": "dip_black", "dur_s": 0.4 }
+      "job_id": "<SHOT_02_VERSE1_LIPSYNC_CROPPED>",
+      "in_s": 0.0,
+      "out_s": 20.208,
+      "gain_db": -96.0
     },
     {
       "kind": "clip",
-      "job_id": "<SHOT_03_CHORUS_DROP>",
-      "in_s": 0.083,
-      "out_s": 6.583,
-      "speed": 1.0,
+      "job_id": "<SHOT_03_CHORUS1_DROP_LIPSYNC>",
+      "in_s": 0.0,
+      "out_s": 19.458,
       "gain_db": -96.0,
-      "transition": { "kind": "flash_white", "dur_s": 0.3 }
+      "transition": { "kind": "flash_white", "dur_s": 0.25 }
     },
     {
       "kind": "clip",
-      "job_id": "<SHOT_04_BRIDGE_A>",
-      "in_s": 0.083,
-      "out_s": 8.683,
-      "speed": 1.0,
-      "gain_db": -96.0,
-      "transition": { "kind": "cut" }
+      "job_id": "<SHOT_04_BLENDER_V2V_RINGS>",
+      "in_s": 0.042,
+      "out_s": 7.625,
+      "gain_db": -96.0
     },
     {
       "kind": "clip",
-      "job_id": "<SHOT_05_BRIDGE_B>",
-      "in_s": 0.083,
-      "out_s": 8.083,
-      "speed": 1.0,
+      "job_id": "<SHOT_05_EMBLEM_3D_OUTRO>",
+      "in_s": 0.0,
+      "out_s": 7.415,
       "gain_db": -96.0,
-      "transition": { "kind": "dissolve", "dur_s": 0.6 }
+      "transition": { "kind": "dip_black", "dur_s": 0.50 }
     }
   ],
-  "note": "Master cut v1 — 21:9 anamorphic, beat-locked, loudnorm"
+  "note": "Master cut v1 — 21:9 anamorphic, HME phrase-locked, zero-drift dips, loudnorm"
 }
 ```
 
-> Notice Shot 04 above: because Shot 05 uses an overlapping `dissolve` (`dur_s: 0.6`), Shot 04's span is extended by `+0.6s` (`8.683 - 0.083 = 8.6s` instead of `8.0s`) so Shot 05 ends on the exact downstream downbeat!
+> **Zero-Drift Lip-Sync Rule:**
+> - `style.default_transition: { kind: "dip_black", dur_s: 0.22 }` and per-clip `"flash_white"` are **zero-overlap** (`0.000ms` clock drift!).
+> - Keep **`in_s: 0.0`** on every lip-sync & `Ref2VA` clip; use `in_s: 0.083` ONLY on Grok I2V B-roll clips.
+> - Snap every segment's `out_s - in_s` to exact `1/24s` frame multiples and verify `abs(cumulative_start - slice_start_s) < 0.040s` before mastering!
 
 ---
 
-## 2. Budget Sanity Calculator (xAI 720p Hybrid Split)
+## 4. Budget Calculator: Cloud Hybrid vs. Self-Hosted Vast.ai Batch
 
-For a **210-second (3m 30s)** track (~27 shots, ~8s avg generated duration with +1s trim slack):
+For a **4m 30s (`270s`) singing-to-camera cinema music video**:
 
-| Component | Qty | Model | Approx. Cost |
-|---|---|---|---|
-| Master Visual Bible & Shot Plates | ~10 stills | `grok-imagine-image-2.0` (`1.5k`) | ~$0.40–$0.70 |
-| Hero Shots (40% of video, ~100s gen) | ~11 clips | `grok-imagine-video-1.5` (`720p`) | ~$5.00–$8.00 |
-| B-Roll / Establishing (60%, ~140s gen) | ~16 clips | `grok-imagine-video-1.5-lite` (`720p`) | ~$4.20–$5.00 |
-| Re-roll buffer (~10–15% for QC) | ~3 clips | `1.5` / `1.5-lite` | ~$1.50–$2.50 |
-| Audio Analysis + Frame Extract + Craft | unlimited | Local pure-Rust / ffmpeg | **$0.00** |
-| **Total** | | | **~$12–$18** |
-
-Always call `imaginarium_estimate` for live per-model rates before starting a run.
+| Component | Cloud Hybrid (`fal.ai` + xAI) | Self-Hosted Vast.ai Batch (`studio-h3-96gb`) |
+|---|---|---|
+| Stage-1/2/3 Hybrid Musical Engine (`gemini-4-neon`) | ~$0.10–$0.15 | ~$0.10–$0.15 |
+| NB3 Cover + 6–8 Emotional Expression Plates (`2k`) | ~$0.55 | ~$0.55 |
+| Local Blender 5.2 Guides + Visualizers + Emblem 3D | **$0.00** | **$0.00** |
+| ~150s MiniMax H3 Lip-Sync + 20s `Ref2VA` Showpieces | ~$13.60 (`fal.ai` @ `$0.08/s`) | **~$1.50–$2.50** (amortized GPU rental!) |
+| ~80s xAI Grok `1.5` / `1.5-lite` B-Roll + 2–4 V2V edits | ~$5.00–$8.50 | ~$2.00–$5.00 (or render via H3-Omni `$0`!) |
+| Local `craft_video` Mastering + EBU R128 `loudnorm` | **$0.00** | **$0.00** |
+| **Total per 4:30 Music Video** | **~$19–$23** | **~$4–$8** (even lower when batching multiple videos/shorts!) |
 
 ---
 
-## 3. Contact-Sheet Visual QC Script (Stage 4)
+## 5. Contact-Sheet Visual QC Script (Stage 4)
 
-Given a directory or list of library MP4 paths, extract 3 frames (start +0.2s, mid, end -0.2s) per shot and tile them into one inspectable PNG contact sheet:
+Always inspect a 3-frame strip (`start +0.25s`, `mid`, `end -0.35s`) of EVERY clip before mastering:
 
-```bash
-# Example: build /tmp/qc_contact_sheet.png from an ordered list of MP4 paths in /tmp/shots.txt
-python3 - <<'PY'
-import subprocess, pathlib, math
+```python
+import subprocess, pathlib
 
-shots = [l.strip() for l in open("/tmp/shots.txt") if l.strip()]
-tmp = pathlib.Path("/tmp/qc_thumbs")
+shots = [("s01", "/path/to/01.mp4"), ("s02", "/path/to/02.mp4")]
+tmp = pathlib.Path("/tmp/qc_strips")
 tmp.mkdir(parents=True, exist_ok=True)
-
 strips = []
-for idx, mp4 in enumerate(shots, 1):
+for label, mp4 in shots:
     dur = float(subprocess.check_output([
         "ffprobe", "-v", "error", "-show_entries", "format=duration",
         "-of", "default=nw=1:nk=1", mp4
-    ]).decode().strip())
-    times = [min(0.2, dur * 0.1), dur * 0.5, max(0.0, dur - 0.2)]
-    frames = []
-    for k, t in enumerate(times):
-        out = tmp / f"s{idx:02d}_{k}.png"
-        subprocess.run([
-            "ffmpeg", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", mp4,
-            "-frames:v", "1", "-vf", "scale=320:-2", str(out)
-        ], check=True)
-        frames.append(str(out))
-    strip = tmp / f"strip_{idx:02d}.png"
-    subprocess.run([
-        "ffmpeg", "-y", "-v", "error",
-        "-i", frames[0], "-i", frames[1], "-i", frames[2],
-        "-filter_complex",
-        f"[0:v][1:v][2:v]hstack=inputs=3,drawtext=text='S{idx:02d} ({dur:.1f}s)':x=8:y=8:fontsize=20:fontcolor=yellow:box=1:boxcolor=black@0.65",
-        str(strip)
-    ], check=True)
-    strips.append(str(strip))
+    ], text=True).strip())
+    out = tmp / f"{label}.jpg"
+    fc = (
+        f"[0:v]trim=start=0.25:duration=0.05,setpts=PTS-STARTPTS,scale=420:180:force_original_aspect_ratio=decrease,pad=420:180:(ow-iw)/2:(oh-ih)/2[a];"
+        f"[0:v]trim=start={dur*0.5:.2f}:duration=0.05,setpts=PTS-STARTPTS,scale=420:180:force_original_aspect_ratio=decrease,pad=420:180:(ow-iw)/2:(oh-ih)/2[b];"
+        f"[0:v]trim=start={max(0.3,dur-0.35):.2f}:duration=0.05,setpts=PTS-STARTPTS,scale=420:180:force_original_aspect_ratio=decrease,pad=420:180:(ow-iw)/2:(oh-ih)/2[c];"
+        f"[a][b][c]hstack=inputs=3,drawtext=text='{label} ({dur:.2f}s)':x=8:y=8:fontsize=20:fontcolor=white:box=1:boxcolor=black@0.7[v]"
+    )
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", mp4, "-filter_complex", fc, "-map", "[v]", "-frames:v", "1", "-q:v", "3", str(out)], check=True)
+    strips.append(str(out))
 
-cols = 2
-rows = math.ceil(len(strips) / cols)
-inputs = []
-for s in strips:
-    inputs += ["-i", s]
-subprocess.run([
-    "ffmpeg", "-y", "-v", "error", *inputs,
-    "-filter_complex", f"xstack=inputs={len(strips)}:layout=" + "|".join(
-        f"{(i % cols)*960}_{(i // cols)*160}" for i in range(len(strips))
-    ),
-    "/tmp/qc_contact_sheet.png"
-], check=True)
-print("Wrote /tmp/qc_contact_sheet.png")
-PY
+subprocess.run(
+    ["ffmpeg", "-v", "error", "-y"] + sum([["-i", s] for s in strips], []) +
+    ["-filter_complex", f"vstack=inputs={len(strips)}", "-q:v", "3", "/tmp/qc_sheet.jpg"],
+    check=True
+)
 ```
-
-Inspect `/tmp/qc_contact_sheet.png` directly with your image-reading tool to spot visual defects before running `imaginarium_craft_video`.
 
 ---
 
-## 4. Final `ffprobe` Stream & Uniformity Verification (Stage 6)
+## 6. Final `ffprobe` Stream & Uniformity Verification (Stage 6)
 
 ```bash
 ffprobe -v error \
@@ -166,7 +176,4 @@ ffprobe -v error \
   "/path/to/final_music_video.mp4"
 ```
 
-Verify:
-- Video stream: `codec_name=h264`, `profile=High`, `pix_fmt=yuv420p`, exact target `width` / `height` / `r_frame_rate=24/1`.
-- Audio stream: `codec_name=aac`, `channels=2`, `sample_rate=48000` (or `44100`).
-- `format.duration` matches the source song duration within `±0.5s`.
+Verify: `codec_name=h264`, `profile=High`, `pix_fmt=yuv420p`, exact target `width` / `height` / `r_frame_rate=24/1`, `codec_name=aac` (`channels=2`, `48000 Hz`), and `format.duration` within `±0.3s` of the master audio track.

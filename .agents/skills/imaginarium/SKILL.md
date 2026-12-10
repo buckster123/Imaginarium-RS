@@ -1,25 +1,34 @@
 ---
 name: imaginarium
 description: >-
-  Use this skill when generating, editing, or extending images and videos, chaining
-  visual assets, extracting frames, analyzing audio, or assembling multi-clip video
-  timelines with Imaginarium-RS (via MCP tools, CLI, or HTTP API) across xAI Grok
-  Imagine and Google Gemini (Nano Banana / Omni 1.2 Flash).
+  Use this skill when generating, editing, or extending images and videos, running
+  MiniMax H3 lip-sync or Ref2VA (cloud fal.ai or self-hosted vLLM-Omni), rendering
+  local Blender 5.2 3D scenes/motion guides, synthesizing speech (Gemini 3.8 TTS,
+  Grok TTS, or local Kokoro/Pocket-TTS), running the 3-Stage Hybrid Musical Engine
+  audio analyzer, slicing audio, extracting frames, or assembling multi-clip video
+  timelines with Imaginarium-RS (via MCP tools, CLI, or HTTP API).
 ---
 
 # Imaginarium-RS Media Studio
 
-Imaginarium-RS is a multi-provider Rust media studio (xAI Grok Imagine + Google Gemini Interactions) with a local SQLite/disk media library (`library:{job_id}`), free pure-Rust audio beat analysis, lossless frame extraction, and an ffmpeg timeline craft engine.
+Imaginarium-RS is a multi-provider Rust media studio spanning **xAI Grok Imagine**, **Google Gemini** (Nano Banana 3, Omni 1.2 Flash, Gemini 3.8 TTS, Gemini 4 Neon / 3.8 Flash Hybrid Musical Engine), **MiniMax H3** (`fal.ai` cloud & zero-ComfyUI self-hosted `vLLM-Omni`), **local Blender 5.2 3D**, and a local **ffmpeg `craft_video`** mastering engine — all anchored to a durable SQLite/disk media library (`library:{job_id}`).
 
-> For full end-to-end **music video production**, also load **`imaginarium-music-video`**. For **narrated short films, 2.5D parallax animation, and surreal latent-space ("good slop") shorts**, load **`imaginarium-short-film`**.
+> **Companion workflow skills:**
+> - Full **music video production** (Sonus + HME + H3 Lip-Sync + Blender V2V + mastering): load **`imaginarium-music-video`**.
+> - **Short films, talking-character reels, 2.5D parallax & surreal latent-space shorts**: load **`imaginarium-short-film`**.
+>
+> **Deep reference manuals (load only the one you need):**
+> - Full 19-model & 19-tool catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
+> - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & self-hosted Vast.ai batching: [references/minimax-h3-and-self-hosted.md](./references/minimax-h3-and-self-hosted.md)
+> - Local Blender 5.2 3D (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) → `video_edit` V2V: [references/blender-3d-and-v2v.md](./references/blender-3d-and-v2v.md)
 
 ---
 
 ## 1. Preflight & Spend Hygiene (Always Do First)
 
-1. **Inspect live providers & models:** Call `imaginarium_models` (or `imaginarium models`) to see which upstream keys (`XAI_API_KEY`, `GEMINI_API_KEY`) are active on the node. Providers initialize lazily on first use.
+1. **Inspect live providers:** Call `imaginarium_models` (or `imaginarium models`) to see which upstream providers (`xai`, `google`, `fal`, `minimax_omni`, `local-tts`, `local-blender`) are active on the node.
 2. **Estimate before spending:** Call `imaginarium_estimate` (`kind: "image" | "video"`, `model`, `n` or `duration`, `resolution`) before launching paid batches so you stay inside budget and `[limits]` caps.
-3. **Never chain ephemeral URLs:** Every completed generation, import, or frame extraction is saved in the local library and returns a `job_id`. Always pass **`library:{job_id}`** (or `library:{job_id}#N` for the N-th asset of a multi-image batch) into subsequent edits, I2V, keyframes, references, and craft timelines.
+3. **Never chain ephemeral URLs:** Every completed generation, import, slice, or frame extraction lands in the local library with a `job_id`. Always pass **`library:{job_id}`** (or `library:{job_id}#N` for the N-th asset of a multi-image/decompose batch) into downstream tools.
 
 ---
 
@@ -27,91 +36,54 @@ Imaginarium-RS is a multi-provider Rust media studio (xAI Grok Imagine + Google 
 
 | Goal | Recommended Model (alias) | Provider | Why |
 |---|---|---|---|
-| **Flagship multi-ref stills, transparent PNGs, hard masks, layers, SVG, 8K upscale** | `gemini-nano-banana-3` (`nb3` / `nano-banana`) | Google | Up to 14 refs, `1k`–`8k`, native RGBA transparency, hard binary masks, layer decomposition, editable layered SVG, stateful `continue_job`, `thinking_level`, Search grounding |
-| **Previous-gen / specialized Google stills** | `gemini-nano-banana-2.1` (`nb-2.1`), `gemini-3-pro-image` (`nb-pro`), `gemini-3.1-flash-lite-image` (`nb-lite`) | Google | Exact pinned slugs (`nb-lite` for fast high-volume drafts, `nb-pro` for Gemini 3 Pro) |
-| **Best xAI stills / style plates / 5-ref edits** | `grok-imagine-image-2.0` (`2.0`) | xAI | Supports `quality=low|medium`, `1k`/`1.5k`/`2k`, up to 5 edit refs, cinema AR |
-| **Fast cheap xAI stills** | `grok-imagine-image` (`image`) | xAI | Default xAI lightweight stills (`1k`/`2k`, up to 3 edit refs) |
-| **Hero video, continuity, keyframes, voices, cinema AR** | `grok-imagine-video-1.5` (`1.5`, default) | xAI | Freely combines `image`, `last_frame`, up to 4 `keyframes`, up to 14 `reference_images`, up to 3 `reference_audios`, `21:9` & `5:2` |
-| **Budget video (B-roll, establishing, atmospheric shots)** | `grok-imagine-video-1.5-lite` (`1.5-lite` / `lite`) | xAI | ~40–60% cheaper (`$0.02` 480p / `$0.03` 720p per s); ideal paired with `1.5` hero shots |
-| **Google native audio-visual / 4K video / interpolation** | `gemini-omni-1.2-flash` (`omni`) | Google | 3–15s, `360p`/`720p`/`1080p`/`4k`, up to 6 `reference_images`, `image` + `last_frame` interpolation (3–10s) |
-| **Edit or extend an existing clip** | `grok-imagine-video` (`video`) | xAI | `imaginarium_video_edit` / `imaginarium_video_extend` (2–10s extension segment) |
-| **Acting-directed narration / voiceover (Google)** | `gemini-3.8-flash-tts` (`gemini-tts` / `tts`) | Google | 30 voices (`Aoede`, `Kore`, `Leda`, `Charon`, …) + natural-language `style` acting direction (~$0.018/1k chars) |
-| **Expressive voice / custom clones (xAI)** | `grok-tts` (`xai-tts`) | xAI | Voices `eve`, `ara`, `rex`, `sal`, `leo` + custom voice IDs + `[pause]`/`[whisper]`/`[sigh]` ($0.015/1k chars) |
-| **Offline free local TTS / CPU voice cloning** | `local-tts` (`kokoro` / `pocket-tts`) | Local | `$0.00` via `IMAGINARIUM_LOCAL_TTS_URL` (ApexOS Kokoro `:8770/synth` or OpenAI `/v1/audio/speech` Pocket-TTS) |
-
-Full capability matrix, aliases, resolution ceilings, and pricing: [references/models-and-params.md](./references/models-and-params.md).
+| **Flagship stills, character/expression kits, RGBA PNGs, masks, layers, SVG, 8K** | `gemini-nano-banana-3` (`nb3`) | Google | Up to 14 refs, `1k`–`8k`, native RGBA transparency, hard binary masks, `decompose`, layered SVG, `continue_job`, Search grounding |
+| **Best xAI stills / style plates** | `grok-imagine-image-2.0` (`2.0`) | xAI | `quality=low\|medium`, `1k`/`1.5k`/`2k`, up to 5 edit refs, cinema AR |
+| **Hero cinema video, morphs, keyframes, `21:9`** | `grok-imagine-video-1.5` (`1.5`, default) | xAI | Freely combines `image`, `last_frame`, ≤4 `keyframes`, ≤14 `reference_images`, ≤3 `reference_audios`, `21:9` & `5:2` |
+| **Budget B-roll / establishing shots** | `grok-imagine-video-1.5-lite` (`1.5-lite`) | xAI | ~40–60% cheaper (`$0.02` 480p / `$0.03` 720p per s); pair with `1.5` hero shots |
+| **Singing-to-camera & talking-character lip-sync** | `minimax-h3-lipsync` (`h3-lipsync`) | `fal.ai` | Portrait `image` + 1 audio slice (`5s–15m`), accepts native `21:9` (`1536×672`), frame-exact sync (`$0.08/s` 768P) |
+| **Multi-ref audio-video & Blender camera transfer (`Ref2VA`)** | `minimax-h3-max` (`h3-max`) / `minimax-h3-omni` (`h3-omni`) | `fal.ai` / Self-hosted Vast.ai | ≤9 images, ≤3 ref videos (e.g. Blender camera orbits!), ≤3 audio clips, native 32 kHz stereo (`$0.08/s` cloud or `$0` API on self-hosted `vLLM-Omni`) |
+| **V2V restyle of Blender guides or clips / clip extension** | `grok-imagine-video` (`video`) | xAI | Legacy model required for `imaginarium_video_edit` (≤8.4s input!) & `imaginarium_video_extend` (2–10s) |
+| **Google native audio-visual / 4K video** | `gemini-omni-1.2-flash` (`omni`) | Google | 3–15s, up to `4k`, native ambient foley, `image` + `last_frame` interpolation (3–10s) |
+| **Free local 3D worlds, camera guides, audio visualizers, 3D logos** | `imaginarium_craft_blender` | Local (`$0`) | Headless Blender 5.2 LTS (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) |
+| **Expressive narration / voiceover** | `gemini-3.8-flash-tts` (`gemini-tts`), `grok-tts`, `local-tts` | Google / xAI / Local | Acting-directed `style` (Google), inline `[whisper]`/`[pause]` (xAI), or `$0` offline Kokoro/Pocket-TTS |
+| **Deep musical/lyrical & lip-sync cut analysis** | `imaginarium_analyze_audio` (`semantic: true`) | Local DSP + `gemini-4-neon` | 3-Stage Hybrid Musical Engine: BPM + stereo vocal-pause VAD + unbroken stanza `lipsync_blocks` + facial acting cues |
 
 ---
 
-## 3. Core Workflows
+## 3. Core Patterns & Hard-Won Invariants
 
-### A. Text-to-Image → Iterative Edit → Image-to-Video
-1. Generate anchor plate:
-   `imaginarium_image_generate({ prompt, model: "2.0", aspect_ratio: "21:9", resolution: "1.5k" })` → `plate_id`.
-2. Derive consistent scene variations without drifting character/palette:
-   `imaginarium_image_edit({ prompt: "Same character in ...", images: ["library:<plate_id>"], model: "2.0", aspect_ratio: "21:9" })` → `shot_plate_id`.
-3. Animate from the plate:
-   `imaginarium_video_generate({ prompt, model: "1.5", image: "library:<shot_plate_id>", reference_images: ["library:<plate_id>"], duration: 8, aspect_ratio: "21:9", resolution: "720p", no_wait: true })`.
+### A. Parallel Batching Asymmetry (Don't Hang or Throttle)
+- `imaginarium_video_generate` / `video_edit` / `video_extend` default to **`no_wait: false`** (blocking). Always pass **`no_wait: true`** when launching a wave of 4–6 concurrent cloud shots, then collect with `imaginarium_job_status` / `imaginarium_job_wait`.
+- `imaginarium_craft_video` and `imaginarium_craft_blender` default to **`wait: false`**.
+- **NEVER run multiple local Blender renders in parallel!** Running 5+ headless Blender processes simultaneously starves local CPU/GPU and hits the 240s timeout. Run `imaginarium_craft_blender` **sequentially (`wait: true`, one at a time)** and use `engine: "workbench"` for `motion_guide` clips (~35–45s each).
 
-### B. Zero-Drift Multi-Shot Chaining (`extract_frame` + `image` / `last_frame` / `keyframes`)
-To continue cleanly from shot N into shot N+1:
-1. `imaginarium_extract_frame({ video: "library:<shot_N_id>", position: "last" })` → `last_png_id` (lossless PNG, free).
-2. Pass `image: "library:<last_png_id>"` into shot N+1, AND keep your original hero plates in `reference_images: ["library:<hero_plate_id>"]` so character identity never drifts across generations.
-3. To land on an exact target composition (or make a seamless loop), pass `last_frame: "library:<target_id>"` (passing the same image for `image` and `last_frame` creates a loop).
-4. For multi-beat choreography inside one clip (Video 1.5 only), pass up to 4 `keyframes: [{ image: "library:<id>", timestamp_s: 3.0 }, ...]` strictly inside `(0, duration)` and at least `1/3` second apart.
+### B. Aspect-Ratio & Cropping Invariant (Zero Pillarbox Bars)
+- **Match source plate aspect ratio to target video AR!** Passing a `1:1` square still into Grok `1.5` I2V with `aspect_ratio: "21:9"` can cause Grok to inherit `1:1` and emit black side bars. Always generate/edit `21:9` plates for `21:9` videos!
+- **`craft_video` pads rather than crops** (`force_original_aspect_ratio=decrease,pad=...`). If mixing `minimax-h3-lipsync` (`1536×672`, AR `2.286`) or `minimax-h3-max` `Ref2VA` (`1344×768`, AR `1.75`) onto a `1456×624` (`21:9`, AR `2.333`) canvas, pre-crop the H3 clips edge-to-edge (`scale=1456:624:force_original_aspect_ratio=increase:flags=lanczos,crop=1456:624`) and re-import via `imaginarium library import` first!
 
-### C. Parallel Video Batching (Crucial for Speed)
-- **Asymmetry watch-out:**
-  - `imaginarium_video_generate` / `video_edit` / `video_extend` default to **`no_wait: false`** (blocking). Set **`no_wait: true`** when submitting multiple shots so they run concurrently upstream!
-  - `imaginarium_craft_video` defaults to **`wait: false`** (returns `pending` immediately). Pass `wait: true` to block, or poll `imaginarium_job_status`.
-- After submitting a batch with `no_wait: true`, poll with `imaginarium_job_status({ job_id })` or block on each with `imaginarium_job_wait({ job_id })`. Never fire more than ~4–6 concurrent video jobs at once to respect rate limits (`429` + `Retry-After`).
+### C. Provider-Specific Wire Guardrails (Zero 400/422 Errors)
+1. **xAI resolution ceiling:** `1080p` is **solo T2V / I2V only**. As soon as you attach `reference_images`, `reference_audios`/`voice_id`, `last_frame`, or `keyframes`, cap `resolution` at **`720p`**.
+2. **xAI `video_edit` (V2V) rules:** Always use legacy **`model: "video"`** (not `1.5`), and keep input guide clips **`<= 8.4s`** (hard upstream 8.7s ceiling).
+3. **xAI `video_extend` duration:** strictly `2..=10` seconds (not clamped).
+4. **Nano Banana 3 hard binary mask:** Base image **MUST be opaque RGB** (`rgb24`; transparent RGBA returns HTTP 400). Mask **MUST be lossless PNG** at identical pixel dimensions (`white >127 = edit`, `black <=127 = preserve`).
+5. **Nano Banana 3 SVG (`output_format: "svg"`):** Single-turn only; do not combine with `continue_job`, `google_search`, or `background: "transparent"`.
+6. **Nano Banana 3 `decompose`:** Returns `#0` (clean inpainted opaque background) + `#1..#N` (hair-accurate RGBA cutouts). Billed per returned layer.
+7. **Gemini 3.8 TTS vs xAI Grok TTS tags:**
+   - **Gemini 3.8 TTS:** Put acting direction in `style` (sent via structured `speechMetadata.style` — never read aloud!). Put inline vocal events in `text` using **angle brackets**: `<short pause>`, `<long pause>`, `<breath>`, `<sigh>`, `<chuckles>`, `<gasp>`.
+   - **xAI Grok TTS:** Always pass `language` (e.g. `"en"`). Put inline events in `text` using **square brackets**: `[pause]`, `[whisper]`, `[sigh]`, `[laugh]`.
+8. **MiniMax H3 prompt tags:** Uses 1-based `<Picture 1>`, `<Video 1>`, `<Audio 1>`, `<Subject 1>` (shorthand `<IMAGE_1>`/`@Image1` auto-normalizes). Never pass pure audio-only `Ref2VA` with zero image/video refs.
+9. **Network/HTTP mode refuses bare local paths:** Over HTTP (`imaginarium serve`) or MCP proxy (`IMAGINARIUM_URL`), always import local files first via `imaginarium_import_media` and pass `library:{job_id}`.
 
-### D. Importing Local Files (Audio, Plates, Clips)
-Use `imaginarium_import_media({ path: "/abs/path/to/file.mp3", note: "master track" })` (max 40 MB; supports MP3, WAV, FLAC, OGG, M4A, OPUS, PNG, JPEG, WebP, MP4). Returns a `job_id` usable everywhere via `library:{job_id}` (or bare `job_id` in `VideoTimeline` fields).
-
-### E. Local Timeline Assembly (`imaginarium_craft_video` — Free)
-Assemble up to **96 segments** (`clip`, `still` with Ken Burns `zoom_from`/`zoom_to`, `card` title/credit slates) with optional `music` bed, `captions` (segment-local seconds), `overlays` (master-clock text), **`image_overlays`** (up to 16 master-clock transparent RGBA PNGs with optional 2.5D parallax `x_end`/`y_end`, scaling, opacity, and alpha fades — accepts `library:{job_id}#n` for `decompose` layers!), per-segment incoming `transition`, and `style` (`letterbox_frac`, `letterbox_reveal_s`, `loudnorm: true`).
-- Unchanged segments are content-hash cached (`craft-segcache`) — tweaking one caption or one cut only re-encodes that segment.
-- **Mute generated clip audio when using a music bed:** set `gain_db: -96` on video `clip` segments (or keep clip SFX subtle at e.g. `-18` to `-24` dB) so raw model ambiance does not clash with your soundtrack.
-- **Trim I2V head glitches cleanly:** if an I2V clip has a 1–2 frame jump at `t = 0`, set `in_s: 0.083` (2 frames at 24fps) instead of re-generating the whole shot.
-- Full `VideoTimeline` v1 schema and transition list: [references/models-and-params.md](./references/models-and-params.md).
-
-### F. Nano Banana 3 Power Tools (`gemini-nano-banana-3` / `nb3`)
-1. **True Transparent RGBA PNGs:** `imaginarium_image_generate({ prompt, model: "nb3", background: "transparent", resolution: "1k" })` → returns genuine `rgba` PNG (ideal for game sprites, logos, HUD icons, or `craft_video` `image_overlays`).
-2. **Stateful Multi-Turn Editing (`continue_job`):** Pass `continue_job: "<prior_google_job_id>"` to `imaginarium_image_generate` or `imaginarium_image_edit` to iterate in the same upstream Gemini interaction context without re-sending all references.
-3. **Pixel-Locked Hard Binary Mask Fill:** `imaginarium_image_edit({ prompt, images: ["library:<opaque_base_id>"], mask: "library:<mask_id>", model: "nb3" })`.
-   - **Strict contract:** Base image **MUST be opaque RGB** (an RGBA transparent base returns HTTP 400); mask **MUST be lossless PNG** at the exact same pixel dimensions where **white (`>127`) = edit** and **black (`<=127`) = preserve**.
-4. **Editable Layered SVG (`output_format: "svg"`):** `imaginarium_image_generate({ prompt, model: "nb3", output_format: "svg" })` → saves **both** `00.svg` (named `<g id="layer-*">` groups + live editable `<text>` nodes) and `01.png` preview. Single-turn only; do not combine with `google_search` or `transparent`.
-5. **Multi-Layer Scene Decomposition (`imaginarium_image_decompose`):** Splits any raster image into 3–6 layers saved as `library:{job_id}#0` (clean inpainted opaque background) + `#1..#N` (transparent RGBA cutouts for mist, embers, foreground subjects). Feed `#1..#N` directly into `craft_video` `image_overlays` with `x_end`/`y_end` for instant 2.5D parallax scenes!
-6. **Direct Super-Resolution (`imaginarium_image_upscale`):** Upscales any image to `2k`, `4k`, or `8k` (`resolution: "4k"`) while cleanly preserving RGBA alpha channels.
-
-### G. MiniMax H3 (`Ref2VA`, Native 32 kHz Audio & Lip-Sync — Zero ComfyUI)
-- **Self-Hosted Open Weights (`minimax-h3-omni`, aliases `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va`):** Streams binary `multipart/form-data` `input_references` to `vLLM-Omni` (`POST /v1/videos`, default `http://127.0.0.1:8813` via `apexrouter studio up --recipe studio-h3-96gb` or `IMAGINARIUM_MINIMAX_OMNI_URL`). Auto-selects `t2va`, `fl2va`, or `ref2va`. Supports up to **9 images, 3 reference videos, and 3 reference audio clips** (`4–15s`, `480p`/`768p`/`1080p`/`2k`, `$0` marginal API spend).
-- **Serverless Cloud (`fal.ai`, requires `FAL_KEY`):**
-  - `minimax-h3-lipsync` (`h3-lipsync`): portrait `image` + 1 audio clip (`reference_audios: ["library:<clip_id>"]`) from **5s up to 15 minutes**! Ideal for singing chorus close-ups or narrated monologues.
-  - `minimax-h3-max` (`h3-max`): full `T2VA`, `I2VA`, and `Ref2VA` (`≤9` images, `≤3` videos, `≤3` audio clips; `$0.05/$0.08/$0.16/s` at `480p`/`768p`/`1080p–2k`; audio inputs free).
-  - `minimax-h3-turbo` (`h3-turbo`): budget `T2VA`/`I2VA` (`$0.025/$0.04/s` at `480p`/`768p`).
-- **1-Call Audio Slicer (`imaginarium_slice_audio` / `imaginarium audio slice`):** Extracts an exact `[start_s, start_s + duration_s]` stereo WAV/MP3 slice from any imported song or video directly into `library:{job_id}` so you can feed exact vocal chorus stems into `minimax-h3-lipsync` or `Ref2VA`.
-- **Prompt Tag Syntax:** Official MiniMax H3 uses 1-based `<Picture 1>`, `<Video 1>`, `<Audio 1>`, `<Subject 1>`, and `<d> "dialogue" </d>` (shorthand `<IMAGE_1>`/`@Image1`, `<VIDEO_1>`, `<AUDIO_1>` are auto-normalized and index-validated before dispatch). Pure audio-only `Ref2VA` without any image or video reference is rejected.
+### D. Timeline Assembly & Smoothness (`imaginarium_craft_video` — Free)
+- **Mute raw model audio under a soundtrack:** Set `gain_db: -96` on video `clip` segments (or `-14` to `-20` dB to retain subtle `omni` foley).
+- **Smooth dark-cinema transitions with ZERO lip-sync drift:** Set `style.default_transition: { kind: "dip_black", dur_s: 0.22 }` (symmetric head/tail fade, `0.000ms` overlap!) and override explosive bright drops with `transition: { kind: "flash_white", dur_s: 0.25 }` or deliberate hard cuts with `{ kind: "cut" }`.
+- **Trim I2V head glitches ONLY on non-lipsync clips:** Set `in_s: 0.083` (2 frames @ 24fps) on Grok I2V B-roll clips; **ALWAYS keep `in_s: 0.0` on `minimax-h3-lipsync` / `Ref2VA` clips** so mouth sync never shifts!
 
 ---
 
-## 4. Non-Obvious Invariants & Gotchas
+## 4. Verification Checklist (Mandatory Before Delivery)
 
-- **Nano Banana 3 hard mask requires opaque base:** If your base image has an alpha channel (`rgba`), flatten it to opaque RGB (e.g., JPEG or `rgb24` PNG) before passing `mask`, or Google returns HTTP 400.
-- **Nano Banana 3 SVG constraints:** `output_format: "svg"` is single-turn (cannot combine with `continue_job`, `google_search`, or `background: "transparent"`).
-- **xAI resolution ceiling:** `1080p` is **solo T2V / I2V only**. As soon as you add `reference_images`, `reference_audios` / `voice_id`, `last_frame`, or `keyframes`, cap `resolution` at **`720p`** (otherwise validation returns `400`).
-- **xAI `video_extend` duration:** strictly `2–10` seconds (not clamped; values outside `2..=10` return `400`).
-- **Voice tagging (Video 1.5):** pass preset voice IDs (`eve`, `ara`, `leo`, `rex`, …) in `reference_audios` (max 3) or shorthand `voice_id`, and reference them in the prompt with `<AUDIO_0>`, `<AUDIO_1>`, `<AUDIO_2>`.
-- **Network/HTTP mode refuses bare filesystem paths:** over HTTP (`imaginarium serve`) or MCP proxy (`IMAGINARIUM_URL`), always import local files first via `imaginarium_import_media` / `POST /v1/library/import` and pass `library:{job_id}`.
-- **Stdio MCP scripting gotcha:** if driving `imaginarium mcp` directly from a script, keep stdin open until the JSON-RPC response matching your request `id` arrives — closing stdin early exits the server before async tools finish.
-- **CLI parity:** every MCP workflow also works from the shell (`imaginarium models`, `estimate`, `image gen|edit|decompose|upscale`, `video gen|edit|extend|extract-frame`, `audio analyze`, `library import`, `jobs ls|get|wait`).
-
----
-
-## 5. Verification Checklist
-
-Before declaring a media task done:
-1. Confirm every referenced `job_id` reached `status: "done"` with `ok: true` and a non-null local file path / `content_url`.
-2. For crafted videos, verify with `ffprobe` (or visual frame inspection) that duration matches expectations, audio + video streams are both present, and playback is uniform H.264 `High` / `yuv420p`.
-3. Report exact output file paths, library `job_id`s, and approximate spend to the user.
+1. Confirm every `job_id` reached `status: "done"` with `ok: true` and a valid local asset path.
+2. Visually inspect a multi-frame contact sheet of generated plates and video clips before mastering.
+3. Run `ffprobe` on the final mastered MP4 to confirm uniform H.264 `High` / `yuv420p`, exact target dimensions & `24/1` fps, stereo AAC audio, and duration matching the master track (`±0.3s`).
+4. Report final clickable file paths, `job_id`, specs, and approximate spend by provider.

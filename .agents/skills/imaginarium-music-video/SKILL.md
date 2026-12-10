@@ -3,16 +3,22 @@ name: imaginarium-music-video
 description: >-
   Use this skill when producing a full or partial music video end-to-end with
   Imaginarium-RS (and optionally Sonus-RS for track creation): composing or
-  importing an audio track, running beat/section analysis, designing a coherent
-  visual bible and beat-locked storyboard, generating hybrid-budget video clips,
-  running contact-sheet QC, and mastering the final MP4 with craft_video.
+  importing an audio track, running the 3-Stage Hybrid Musical Engine (DSP +
+  Gemini Native-Audio Director for unbroken stanza lipsync_blocks), building a
+  Visual Bible + Emotional Expression Reference Kit, generating hybrid video
+  (MiniMax H3 Lip-Sync & Ref2VA, Blender 5.2 3D/V2V worlds, Grok 1.5 / 1.5-lite
+  B-roll), running contact-sheet QC, and mastering the final MP4 with craft_video.
 ---
 
 # Autonomous Music-Video Production (Sonus + Imaginarium-RS)
 
-This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a beat-locked, visually coherent, EBU R128-mastered cinema music video using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
+This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a **phrase- & beat-locked, lip-synced, visually coherent, EBU R128-mastered cinema music video** using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
 
-> For general Imaginarium model parameters, aliases, and tool schemas, see the companion **`imaginarium`** skill. For copy-pasteable JSON timelines, budget math, and QC commands, see [references/timeline-cookbook.md](./references/timeline-cookbook.md).
+> **Companion references (load on demand):**
+> - Base studio rules & 19-model matrix: **`imaginarium`** skill
+> - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
+> - Local Blender 5.2 3D & V2V rules: [`imaginarium/references/blender-3d-and-v2v.md`](../imaginarium/references/blender-3d-and-v2v.md)
+> - Copy-pasteable timelines, pre-crop command, budget math & QC scripts: [references/timeline-cookbook.md](./references/timeline-cookbook.md)
 
 ---
 
@@ -20,11 +26,11 @@ This runbook captures the proven end-to-end pipeline for turning a song idea (or
 
 ```
 Stage 0: Track (Sonus MCP compose OR import existing MP3/WAV)
-   └─ Stage 1: Beat & Section Analysis (imaginarium_analyze_audio — free)
-        └─ Stage 2: Visual Bible & Beat-Locked Storyboard (hero plates + image_edit)
-             └─ Stage 3: Hybrid Video Generation (1.5 hero + 1.5-lite B-roll, parallel)
-                  └─ Stage 4: Visual Contact-Sheet QC (catch artifacts & I2V head pops)
-                       └─ Stage 5: Craft Assembly & Mastering (imaginarium_craft_video — free)
+   └─ Stage 1: 3-Stage Hybrid Musical Engine (imaginarium_analyze_audio --semantic --lyrics)
+        └─ Stage 2: Visual Bible + Emotional Expression Reference Kit (NB3 plates, matching AR)
+             └─ Stage 3: Hybrid Video Render (H3 Lip-Sync/Ref2VA + sequential Blender V2V + Grok B-roll)
+                  └─ Stage 4: Visual Contact-Sheet QC & Edge-to-Edge Pre-Crop (catch drift/bars)
+                       └─ Stage 5: Zero-Drift Craft Assembly (craft_video + style.default_transition)
                             └─ Stage 6: Stream QC (ffprobe) & Final Delivery
 ```
 
@@ -105,58 +111,56 @@ Inspect:
 
 ---
 
-## Stage 3 — Budgeted Hybrid Video Generation
+## Stage 3 — Hybrid Video Generation (H3 Lip-Sync + Blender V2V + Grok B-Roll)
 
-### The Proven Hybrid Recipe (Saves ~40–60% with Near-Identical Quality)
-- **`grok-imagine-video-1.5` (`1.5`, `720p`, ~$0.05/s):** Hero shots — protagonist close-ups, chorus climaxes, complex character/hand motion, multi-keyframe choreography, and shots carrying heavy reference locks.
-- **`grok-imagine-video-1.5-lite` (`1.5-lite`, `720p`, ~$0.03/s):** Establishing wides, environments, atmospheric slow camera pushes, abstract macro textures, quiet intro/bridge/outro plates.
-- *Benchmark:* A full 3m 26s `21:9` anamorphic music video (27 shots, ~40% `1.5` / ~60% `1.5-lite` @ `720p`, plus ~10 Image 2.0 plates) lands around **$15–$18 total**.
-- *Alternative provider:* If `GEMINI_API_KEY` is configured and you want native audio-visual or `4k` shots, `gemini-omni-1.2-flash` (`omni`) supports 3–15s, up to 6 `reference_images`, and `image` + `last_frame` interpolation (3–10s).
+### The Proven Hybrid Stack
+- **Singing-to-Camera Hero Takes (`minimax-h3-lipsync` @ `768p`, `$0.08/s` `fal.ai` — or `$0` API on self-hosted Vast.ai `minimax-h3-omni`):**
+  - Slice exact `lipsync_blocks` windows via `imaginarium_slice_audio` (`>= 5.0s`, complete unbroken stanzas — never cut mid-sentence!).
+  - Pass the **matching Emotional Expression Plate** (`21:9` works natively → `1536×672` @ 24fps!) + the block's `facial_expression_cue` in the prompt.
+- **Moving-Camera Showpieces (`minimax-h3-max` / `minimax-h3-omni` `Ref2VA`):**
+  - Pair a local Blender 5.2 `motion_guide` (`16:9`, `10.2s`, `engine: "workbench"`) as `<Video 1>` + character plate `<Picture 1>` + environment plate `<Picture 2>` + sliced vocal audio `<Audio 1>`! Instruct *"keep face centered vertically"* for clean `21:9` center-cropping.
+- **Photorealistic 3D & Beat-Synced Worlds (Local Blender 5.2 `$0` → `imaginarium_video_edit` V2V `$0.42/8s`):**
+  - Render local Blender `motion_guide` (`<= 8.4s`, `workbench`) and `audio_reactive` (`<= 8.4s`, `eevee`) **sequentially (one at a time!)**, then restyle via legacy **`imaginarium_video_edit(model: "video")`** so there is zero raw-CG mismatch next to photorealistic footage. Reuse a `$0` `emblem_3d` brushed-metal logo for the closing 6–8s!
+- **Narrative B-Roll (`grok-imagine-video-1.5` `$0.14/s` 720p & `1.5-lite` `$0.03/s` 720p):**
+  - Use `1.5` for story-critical hands/morphs/character B-roll (always feeding plates matching target AR — never pass `1:1` square plates into `21:9` I2V!) and `1.5-lite` for rain, frost, establishing landscapes, and quiet breath cutaways.
+- **Self-Hosted Vast.ai Batch Economics:** When producing a full singing video (150s+ H3) or batching a week of releases, pre-flight Stages 0–2 + all Blender guides + all WAV slices offline FIRST, then boot `studio-h3-96gb` (`ApexRouter-RS`) and pin the GPUs at ~100% until the batch finishes (see [`minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)).
 
 ### Generation Execution Rules
-1. **Pad every clip duration by +1 to +2 seconds** beyond its timeline slot (e.g. a `7.2s` slot → request `duration: 8` or `9`, integer `1..=15`). You need this slack for I2V head trims (`in_s: 0.083`) and any overlapping `xfade` transitions.
-2. **Respect xAI's 720p cap with references:** Any call passing `reference_images`, `last_frame`, `keyframes`, or `reference_audios` must use `resolution: "720p"` (or `"480p"`).
-3. **Continuous multi-shot chains (zero drift):**
-   - Extract the previous clip's closing frame: `imaginarium_extract_frame({ video: "library:<prev_id>", position: "last" })`.
-   - Pass that PNG as `image` on the next shot **AND** keep your original hero plate(s) in `reference_images` so quality and face identity never degrade down the chain.
-4. **Batch in parallel waves of 4–6 shots:**
-   - Pass **`no_wait: true`** on each `imaginarium_video_generate` call in a wave.
-   - Wait for the wave via `imaginarium_job_wait` or `imaginarium_job_status` before launching the next wave (respects paid RPM limits cleanly).
-5. **Write clean cinematic prompts:** 1–3 concrete sentences specifying **(a)** camera move (`slow anamorphic dolly-in`, `locked wide`, `subtle handheld push`), **(b)** subject action & physics, and **(c)** lighting/atmosphere. Avoid asking for multiple conflicting camera moves in one shot.
+1. **Pad non-lipsync clip durations by +1s** beyond their timeline slot for `in_s: 0.083` head trims; **NEVER pad or trim `in_s` on lip-sync / `Ref2VA` clips** (`in_s: 0.0`, exact `[start_s, end_s]` slice!).
+2. **Respect xAI's 720p cap with references:** Any `1.5` / `1.5-lite` call passing `reference_images`, `last_frame`, `keyframes`, or `reference_audios` must use `resolution: "720p"` (or `"480p"`).
+3. **Run cloud waves in parallel (`no_wait: true`, 4–5 concurrent), run local Blender strictly sequentially (`wait: true`, 1 at a time)!**
+4. **Write clean cinematic prompts:** 1–3 concrete sentences specifying **(a)** camera move, **(b)** expressive facial/subject action (copying HME's `facial_expression_cue`), and **(c)** lighting/atmosphere.
 
 ---
 
-## Stage 4 — Visual Contact-Sheet QC (Before Assembly)
+## Stage 4 — Visual Contact-Sheet QC & Edge-to-Edge Pre-Crop (Before Assembly)
 
-Before rendering the final cut, visually inspect every generated clip:
-1. Build a **contact sheet PNG** (first / mid / last frame of every shot with shot numbers overlaid) using the `ffmpeg` one-liner in [references/timeline-cookbook.md](./references/timeline-cookbook.md), then inspect the image directly.
-2. Triage defects cheaply:
-   - **Severe artifact / face drift / wrong framing:** re-roll only that shot.
-   - **1–2 frame I2V start pop or freeze at `t = 0`:** do NOT re-generate! Simply set **`in_s: 0.083`** (2 frames @ 24fps) or `0.125` (3 frames) in the craft timeline.
-   - **Slightly too fast or slow:** adjust `speed` (`0.85–1.15`) in the timeline.
+Before rendering the final cut, visually inspect EVERY generated clip:
+1. Build a **contact sheet JPG** (first / mid / last frame of every shot with shot labels overlaid) using the script in [references/timeline-cookbook.md](./references/timeline-cookbook.md), then inspect it directly.
+2. Triage defects cleanly:
+   - **Severe artifact / face drift / wrong aspect ratio (pillarboxed `1:1` plate in `21:9`):** re-roll only that shot using a native-AR plate.
+   - **Mixed aspect ratios (`1536×672` H3 lipsync or `1344×768` H3 `Ref2VA` on a `1456×624` `21:9` canvas):** pre-crop edge-to-edge to `1456×624` (`scale=1456:624:force_original_aspect_ratio=increase,crop=1456:624`) and re-import so `craft_video` never adds black side borders!
+   - **1–2 frame I2V head pop on non-lipsync B-roll:** set `in_s: 0.083` (never on lip-sync clips!).
 
 ---
 
-## Stage 5 — Beat-Locked Craft Assembly & Mastering (Free)
+## Stage 5 — Zero-Drift Craft Assembly & Mastering (Free)
 
-Assemble the full cut with `imaginarium_craft_video` (`VideoTimeline` v1):
+Assemble the full cut with `imaginarium_craft_video` (`VideoTimeline` v1.1):
 
-### 1. Beat-Lock Timing Math (Critical!)
-- **Zero-overlap transitions** (`cut`, `dip_black`, `flash_white`): total duration equals `sum(segment_dur)`. Cut points stay locked to the exact millisecond.
-- **Overlapping `xfade` transitions** (`dissolve`, `fade`, `wipeleft`, `smoothleft`, …): each `xfade` of `dur_s = d` **shortens** the master timeline by `d` seconds! Compensate by extending the preceding segment's `(out_s - in_s)` by `+d` seconds so every downstream beat stays locked to the music!
+### 1. Zero-Drift Lip-Sync & Beat-Lock Math (Critical!)
+- **Zero-overlap transitions (`cut`, `dip_black`, `flash_white`):** preserve exact master-clock alignment (`0.000ms` drift!). Always snap every clip's `(out_s - in_s)` to exact `24 fps` frame multiples and verify with a small Python check that every lip-sync clip starts within `±0.03s` (< 1 frame) of its exact sliced vocal timestamp!
+- **Overlapping `xfade` transitions (`dissolve`, `fade`, …):** shorten the master clock by `dur_s`. Use ONLY between non-lipsync B-roll pairs and extend the preceding clip by `+dur_s` to compensate.
 
-### 2. Transition Choreography Cheat Sheet
-- `cut` — crisp beat-locked rhythm inside verses and energetic choruses.
-- `flash_white` (`dur_s: 0.25–0.35`) — explosive chorus drops, cymbal crashes, or narrative flashpoints.
-- `dip_black` (`dur_s: 0.4–0.6`) — breathing room between musical acts (intro → verse, climax → outro).
-- `dissolve` / `fade` (`dur_s: 0.5–0.8`) — dreamy bridges, flashbacks, and slow emotional swells.
+### 2. Smooth Transition Defaults (`style.default_transition`)
+- For dark/moody/nocturnal music videos, set **`style.default_transition: { kind: "dip_black", dur_s: 0.22 }`** — smooth symmetric head/tail breath-dips between every cut with **zero lip-sync drift**!
+- Override explosive bright/climax drops with `transition: { kind: "flash_white", dur_s: 0.25 }` (or `{ kind: "cut" }` for deliberate sharp rhythmic cuts).
 
 ### 3. Audio Mix & Mastering Defaults
 - Set **`gain_db: -96.0`** on every video `clip` segment so raw generated clip noise never bleeds into the song.
-- Attach the master track under `music: { job_id: "<audio_job_id>", in_s: 0.0, start_s: 0.0, gain_db: 0.0, fade_out_s: 2.5 }`.
+- Attach the master track under `music: { job_id: "<audio_job_id>", in_s: 0.0, start_s: 0.0, gain_db: 0.0, fade_in_s: 0.2, fade_out_s: 1.6 }`.
 - Enable **`style: { loudnorm: true }`** for two-pass EBU R128 broadcast loudness normalization.
-- Optional polish: short opening title `card` or closing credit `card` (or clean `video_fade_in_s: 1.0`, `video_fade_out_s: 2.5`), plus master-clock transparent RGBA **`image_overlays`** (e.g. an artist watermark from `nb3 --transparent`, or floating mist/ember/foreground cutouts from `imaginarium_image_decompose` with `x_end`/`y_end` 2.5D parallax drift!).
-- Submit with `imaginarium_craft_video({ timeline, wait: false })`, then poll `imaginarium_job_status` until `status: "done"`. Unchanged segments hit the content-hash cache (`craft-segcache`), so iterative polish renders in seconds!
+- Submit with `imaginarium_craft_video({ timeline, wait: true })`. Unchanged segments hit `craft-segcache`, so iterative transition/title polish re-renders in ~30 seconds!
 
 ---
 
