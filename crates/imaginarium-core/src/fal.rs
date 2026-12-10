@@ -282,7 +282,13 @@ impl FalClient {
         }
 
         if is_ref2va {
-            obj["prompt_expansion_mode"] = json!("auto");
+            // Official 6-section Ref2VA prompts should pass straight through without rewrite.
+            let expansion = if normalized_prompt.contains("subject_definitions:") {
+                "disabled"
+            } else {
+                "balanced"
+            };
+            obj["prompt_expansion_mode"] = json!(expansion);
             if !req.reference_images.is_empty() {
                 let mut urls = Vec::with_capacity(req.reference_images.len());
                 for r in &req.reference_images {
@@ -783,10 +789,10 @@ fn normalize_fal_lipsync_res(res: Option<&str>) -> &'static str {
 
 fn normalize_fal_video_res(res: Option<&str>) -> &'static str {
     match res.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-        Some("480p") => "480p",
-        Some("1080p") => "1080p",
+        Some("480p") => "480P",
+        Some("1080p") => "1080P",
         Some("2k") => "2K",
-        _ => "768p",
+        _ => "768P",
     }
 }
 
