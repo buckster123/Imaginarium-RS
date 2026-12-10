@@ -230,6 +230,35 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_craft_svg",
+            "Render an animated SVG or built-in vector motion-graphics preset locally via headless Chromium CDP + ffmpeg (free, $0 API spend, zero network access). Supports custom SMIL/CSS/@keyframes SVG XML, animating a Nano Banana 3 --svg library asset (source_job_id + inject_css/inject_script), or 4 built-in presets: lower_third (broadcast/VHS/noir/cyber_hud chyron), rubber_stamp (slamming ink stamp), terminal_type (retro phosphor CRT typing + progress bar), and kinetic_lyrics (timed cues from HME vocal_phrases). Set transparent=true to output VP9 yuva420p alpha WebM ready for craft_video image_overlays, or transparent=false for opaque H.264 MP4.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "preset": { "type": "string", "enum": ["custom", "lower_third", "rubber_stamp", "terminal_type", "kinetic_lyrics"], "default": "custom" },
+                    "svg_xml": { "type": "string", "description": "Raw <svg>...</svg> markup (preset=custom)" },
+                    "source_job_id": { "type": "string", "description": "library:{job_id} SVG asset (e.g. from Nano Banana 3 --svg)" },
+                    "inject_css": { "type": "string", "description": "Optional CSS (@keyframes/styles) injected into the SVG document" },
+                    "inject_script": { "type": "string", "description": "Optional JS defining window.__setTime(t, dur) for deterministic animation" },
+                    "title": { "type": "string", "description": "Primary text (lower_third, rubber_stamp, terminal_type header)" },
+                    "subtitle": { "type": "string", "description": "Secondary line (lower_third, rubber_stamp)" },
+                    "lines": { "type": "array", "items": { "type": "string" }, "description": "Lines typed sequentially (terminal_type)" },
+                    "cues": { "type": "array", "items": { "type": "object", "properties": { "text": { "type": "string" }, "start_s": { "type": "number" }, "end_s": { "type": "number" } }, "required": ["text", "start_s", "end_s"] }, "description": "Timed lyric/title cues (kinetic_lyrics)" },
+                    "theme": { "type": "string", "enum": ["noir", "vhs", "cyber_hud", "bureau"], "default": "noir" },
+                    "accent_color": { "type": "string", "description": "Optional #RRGGBB accent color" },
+                    "bg_color": { "type": "string", "description": "Optional #RRGGBB background color (ignored when transparent=true)" },
+                    "progress_end": { "type": "integer", "minimum": 0, "maximum": 100, "description": "Target progress % for terminal_type bar (e.g. 99)" },
+                    "dur_s": { "type": "number", "default": 4.0, "minimum": 0.25, "maximum": 30.0 },
+                    "fps": { "type": "integer", "default": 24, "minimum": 12, "maximum": 60 },
+                    "aspect_ratio": { "type": "string", "default": "16:9", "description": "21:9, 16:9, 4:3, 9:16, 1:1, 5:2" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "transparent": { "type": "boolean", "default": false, "description": "true -> VP9 yuva420p alpha WebM for craft_video image_overlays; false -> H.264 MP4" },
+                    "note": { "type": "string" }
+                }
+            }),
+        ),
+        tool(
             "imaginarium_import_media",
             "Import a local file (MP3, WAV, PNG, JPEG, WebP, MP4; max 40 MB) or base64/data-URL into the Imaginarium media library. Returns a completed JobResult whose job_id can be referenced as library:{job_id} in video_generate (image, last_frame, keyframes, reference_images), analyze_audio, extract_frame, and craft_video (music/clips/stills).",
             json!({

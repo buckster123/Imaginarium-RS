@@ -55,6 +55,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/craft/video/render", post(craft_video_render))
         .route("/v1/craft/blender/presets", get(craft_blender_presets))
         .route("/v1/craft/blender/render", post(craft_blender_render))
+        .route("/v1/craft/svg/presets", get(craft_svg_presets))
+        .route("/v1/craft/svg/render", post(craft_svg_render))
         .route("/v1/tokens", get(tokens_list).post(tokens_create))
         .route("/v1/tokens/{id}", delete(tokens_revoke))
         .route_layer(axum::middleware::from_fn_with_state(
@@ -93,6 +95,10 @@ async fn models(State(state): State<AppState>) -> impl IntoResponse {
         obj.insert(
             "blender".into(),
             json!(imaginarium_core::blender::probe_status(&state.cfg)),
+        );
+        obj.insert(
+            "svg".into(),
+            json!(imaginarium_core::detect_svg_renderer(&state.cfg)),
         );
     }
     Json(doc)
@@ -1349,6 +1355,24 @@ async fn craft_blender_render(
         Ok(Ok(job)) => Json(job).into_response(),
         Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn craft_svg_presets(State(state): State<AppState>) -> impl IntoResponse {
+    Json(imaginarium_core::detect_svg_renderer(&state.cfg))
+}
+
+async fn craft_svg_render(
+    State(state): State<AppState>,
+    Json(body): Json<imaginarium_core::SvgRenderRequest>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match imaginarium_core::render_svg_to_library(&state.cfg, body, &state.library, &jobs).await {
+        Ok(job) => Json(job).into_response(),
+        Err(e) => client_err(e),
     }
 }
 

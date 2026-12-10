@@ -653,6 +653,47 @@ paths:
       responses:
         "200": { description: "BlenderStatus ({ available, enabled, ready, binary, version, default_engine, presets })" }
 
+  /v1/craft/svg/presets:
+    get:
+      summary: Probe optional headless Chromium animated SVG renderer availability and built-in motion-graphics presets
+      responses:
+        "200": { description: "SvgRendererStatus ({ available, binary, version, presets })" }
+
+  /v1/craft/svg/render:
+    post:
+      summary: Render an animated SVG or built-in vector motion-graphics preset into MP4 or transparent alpha WebM ($0 local)
+      description: >
+        Drives offline headless Chromium CDP frame-by-frame (SMIL setCurrentTime + CSS document.getAnimations +
+        optional window.__setTime) and pipes raw PNG frames into ffmpeg. Set transparent=true to emit a VP9
+        yuva420p alpha WebM ready for craft_video image_overlays, or transparent=false for opaque H.264 MP4.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preset: { type: string, enum: [custom, lower_third, rubber_stamp, terminal_type, kinetic_lyrics], default: custom }
+                svg_xml: { type: string }
+                source_job_id: { type: string }
+                inject_css: { type: string }
+                inject_script: { type: string }
+                title: { type: string }
+                subtitle: { type: string }
+                lines: { type: array, items: { type: string } }
+                theme: { type: string, enum: [noir, vhs, cyber_hud, bureau], default: noir }
+                accent_color: { type: string }
+                bg_color: { type: string }
+                progress_end: { type: integer, minimum: 0, maximum: 100 }
+                dur_s: { type: number, default: 4.0, minimum: 0.25, maximum: 30.0 }
+                fps: { type: integer, default: 24, minimum: 12, maximum: 60 }
+                aspect_ratio: { type: string, default: "16:9" }
+                transparent: { type: boolean, default: false }
+                note: { type: string }
+      responses:
+        "200": { description: JobResult for the rendered MP4 or transparent alpha WebM }
+        "400": { description: Invalid SVG preset or dimensions }
+
   /v1/craft/blender/render:
     post:
       summary: Render a declarative 3D / procedural Blender preset into a library job

@@ -73,6 +73,9 @@ enum Commands {
     /// Optional headless Blender 3D / procedural render engine
     #[command(subcommand)]
     Blender(BlenderCmd),
+    /// Local animated SVG motion-graphics renderer (Chromium CDP + ffmpeg, $0)
+    #[command(subcommand)]
+    Svg(SvgCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -547,6 +550,78 @@ enum BlenderCmd {
     },
     /// Render a declarative 3D / procedural preset directly into the local library
     Render(Box<BlenderRenderArgs>),
+}
+
+#[derive(Subcommand, Debug)]
+enum SvgCmd {
+    /// Probe headless Chromium availability and built-in SVG motion presets
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render an animated SVG or built-in preset to MP4 or transparent alpha WebM ($0)
+    Render(Box<SvgRenderArgs>),
+}
+
+#[derive(clap::Args, Debug)]
+struct SvgRenderArgs {
+    /// Preset: custom (default), lower_third, rubber_stamp, terminal_type, kinetic_lyrics
+    #[arg(long, default_value = "custom")]
+    preset: String,
+    /// Path to an .svg file (preset=custom)
+    #[arg(long)]
+    svg_file: Option<PathBuf>,
+    /// Existing library:{job_id} SVG asset (e.g. from Nano Banana 3 --svg)
+    #[arg(long)]
+    source: Option<String>,
+    /// Optional CSS file to inject (@keyframes, glows)
+    #[arg(long)]
+    css_file: Option<PathBuf>,
+    /// Optional JS file defining window.__setTime(t, dur)
+    #[arg(long)]
+    script_file: Option<PathBuf>,
+    /// Primary title text (lower_third, rubber_stamp, terminal_type)
+    #[arg(long)]
+    title: Option<String>,
+    /// Secondary subtitle text
+    #[arg(long)]
+    subtitle: Option<String>,
+    /// Repeatable lines for terminal_type
+    #[arg(long = "line")]
+    lines: Vec<String>,
+    /// Path to JSON array of {text, start_s, end_s} cues (kinetic_lyrics)
+    #[arg(long)]
+    cues_file: Option<PathBuf>,
+    /// Visual theme: noir (default), vhs, cyber_hud, bureau
+    #[arg(long)]
+    theme: Option<String>,
+    /// Optional #RRGGBB accent color
+    #[arg(long)]
+    accent: Option<String>,
+    /// Optional #RRGGBB background color (ignored when --transparent)
+    #[arg(long)]
+    bg: Option<String>,
+    /// Optional progress bar target % (0..100) for terminal_type
+    #[arg(long)]
+    progress_end: Option<u8>,
+    /// Duration in seconds (0.25..30.0)
+    #[arg(long = "dur", default_value_t = 4.0)]
+    dur_s: f64,
+    #[arg(long, default_value_t = 24)]
+    fps: u32,
+    #[arg(long = "ar", default_value = "16:9")]
+    aspect_ratio: String,
+    #[arg(long)]
+    width: Option<u32>,
+    #[arg(long)]
+    height: Option<u32>,
+    /// Render with transparent alpha -> VP9 yuva420p .webm for craft_video image_overlays
+    #[arg(long)]
+    transparent: bool,
+    #[arg(long)]
+    note: Option<String>,
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(clap::Args, Debug)]
@@ -1739,6 +1814,96 @@ async fn main() -> Result<()> {
                     let job = imaginarium_core::blender::render_to_library(
                         &cfg, &lib, &jobs, &req, None,
                     )?;
+                    if args.json {
+                        println!("{}", serde_json::to_string_pretty(&job)?);
+                    } else {
+                        println!("job_id={}  status={}", job.job_id, job.status.as_str());
+                        for (i, a) in job.assets.iter().enumerate() {
+                            if let Some(p) = &a.local_path {
+                                println!("  [{i}] {p}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Commands::Svg(ref cmd) => {
+            let cfg = load_cfg(&cli)?;
+            match cmd {
+                SvgCmd::Status { json } => {
+                    let st = imaginarium_core::detect_svg_renderer(&cfg);
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "svg-renderer: {} (binary={}, version={})",
+                            if st.available { "READY" } else { "UNAVAILABLE" },
+                            st.binary.as_deref().unwrap_or("not found"),
+                            st.version.as_deref().unwrap_or("-")
+                        );
+                        for p in &st.presets {
+                            println!("  - {:16} {}", p.id, p.description);
+                        }
+                    }
+                }
+                SvgCmd::Render(args) => {
+                    let preset = imaginarium_core::SvgPreset::parse(&args.preset)?;
+                    let svg_xml = match &args.svg_file {
+                        Some(p) => Some(
+                            std::fs::read_to_string(p)
+                                .with_context(|| format!("read svg file {}", p.display()))?,
+                        ),
+                        None => None,
+                    };
+                    let inject_css = match &args.css_file {
+                        Some(p) => Some(
+                            std::fs::read_to_string(p)
+                                .with_context(|| format!("read css file {}", p.display()))?,
+                        ),
+                        None => None,
+                    };
+                    let inject_script = match &args.script_file {
+                        Some(p) => Some(
+                            std::fs::read_to_string(p)
+                                .with_context(|| format!("read script file {}", p.display()))?,
+                        ),
+                        None => None,
+                    };
+                    let cues: Vec<imaginarium_core::svg_render::KineticCue> = match &args.cues_file
+                    {
+                        Some(p) => {
+                            let raw = std::fs::read_to_string(p)
+                                .with_context(|| format!("read cues file {}", p.display()))?;
+                            serde_json::from_str(&raw).context("parse cues JSON")?
+                        }
+                        None => Vec::new(),
+                    };
+                    let req = imaginarium_core::SvgRenderRequest {
+                        preset,
+                        svg_xml,
+                        source_job_id: args.source.clone(),
+                        inject_css,
+                        inject_script,
+                        title: args.title.clone(),
+                        subtitle: args.subtitle.clone(),
+                        lines: args.lines.clone(),
+                        cues,
+                        theme: args.theme.clone(),
+                        accent_color: args.accent.clone(),
+                        bg_color: args.bg.clone(),
+                        progress_end: args.progress_end,
+                        dur_s: args.dur_s,
+                        fps: args.fps,
+                        aspect_ratio: args.aspect_ratio.clone(),
+                        width: args.width,
+                        height: args.height,
+                        transparent: args.transparent,
+                        note: args.note.clone(),
+                    };
+                    let lib = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let job =
+                        imaginarium_core::render_svg_to_library(&cfg, req, &lib, &jobs).await?;
                     if args.json {
                         println!("{}", serde_json::to_string_pretty(&job)?);
                     } else {

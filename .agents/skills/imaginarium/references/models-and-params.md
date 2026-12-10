@@ -46,11 +46,11 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 
 ---
 
-## 2. All 19 MCP Tools at a Glance
+## 2. All 20 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
-| `imaginarium_models` | Free | Sync | List 19 models, capabilities, active provider keys |
+| `imaginarium_models` | Free | Sync | List 19 models, capabilities, active provider keys, Blender &amp; SVG status |
 | `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating (resolution-aware up to `8k`) |
 | `imaginarium_image_generate` | Paid | Sync | T2I (NB3 `transparent`, `svg`, `thinking_level`, `google_search`, `continue_job`) |
 | `imaginarium_image_edit` | Paid | Sync | 1–14 ref edit / NB3 pixel-locked hard binary `mask` fill |
@@ -60,6 +60,7 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_video_edit` | Paid | **Blocks** (`no_wait: false`) | V2V prompt-guided restyle of an existing clip / Blender guide (legacy `model: "video"`, ≤8.4s) |
 | `imaginarium_video_extend` | Paid | **Blocks** (`no_wait: false`) | Extend from last frame by `2..=10`s |
 | `imaginarium_craft_blender` | Free (`$0`) | **Async** (`wait: false`) | Headless Blender 5.2 3D (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) — run sequentially! |
+| `imaginarium_craft_svg` | Free (`$0`) | Sync | Offline headless Chromium animated SVG → MP4 or VP9 `yuva420p` transparent alpha WebM (`custom`/NB3 `--svg`, `lower_third`, `rubber_stamp`, `terminal_type`, `kinetic_lyrics`) |
 | `imaginarium_import_media` | Free | Sync | Import local file (≤40 MB) or base64 into library |
 | `imaginarium_speech_generate` | Paid / Free | Sync | Synthesize VO into `library:{job_id}` (Google 3.8 TTS, Grok TTS, Local TTS) |
 | `imaginarium_analyze_audio` | Free / ~$0.02–$0.15 | Sync | Stage-1 DSP (BPM, downbeats, stereo `vocal_pauses`) + optional `semantic: true` Stage-2/3 (`lipsync_blocks`, `facial_expression_cue`, `emotional_peaks`) |

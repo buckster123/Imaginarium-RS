@@ -45,6 +45,7 @@ pub trait Backend: Send + Sync {
     async fn craft_video(&self, args: &Value) -> Result<Value>;
     /// Render a local 3D / procedural Blender preset into a library job.
     async fn craft_blender(&self, args: &Value) -> Result<Value>;
+    async fn craft_svg(&self, args: &Value) -> Result<Value>;
     /// Import a local file or base64/data-URL into the media library.
     async fn import_media(&self, args: &Value) -> Result<Value>;
     /// Synthesize speech/narration audio into the media library.
@@ -171,6 +172,10 @@ impl Backend for LocalBackend {
             obj.insert(
                 "blender".into(),
                 json!(imaginarium_core::blender::probe_status(&self.cfg)),
+            );
+            obj.insert(
+                "svg".into(),
+                json!(imaginarium_core::detect_svg_renderer(&self.cfg)),
             );
         }
         Ok(doc)
@@ -621,6 +626,16 @@ impl Backend for LocalBackend {
         Ok(job_json(pending))
     }
 
+    async fn craft_svg(&self, args: &Value) -> Result<Value> {
+        let req: imaginarium_core::SvgRenderRequest = serde_json::from_value(args.clone())
+            .map_err(|e| anyhow!("svg render request parse: {e}"))?;
+        let jobs = self.jobs()?;
+        let res = imaginarium_core::render_svg_to_library(&self.cfg, req, &self.library, &jobs)
+            .await
+            .map_err(|e| anyhow!(e))?;
+        Ok(job_json(res))
+    }
+
     async fn import_media(&self, args: &Value) -> Result<Value> {
         let note = args["note"].as_str().map(str::to_string);
         let filename_arg = args["filename"].as_str().map(str::to_string);
@@ -949,6 +964,10 @@ impl Backend for ProxyBackend {
             "/v1/craft/blender/render?no_wait=true".to_string()
         };
         self.post(&path, args.clone()).await
+    }
+
+    async fn craft_svg(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/craft/svg/render", args.clone()).await
     }
 
     async fn import_media(&self, args: &Value) -> Result<Value> {
