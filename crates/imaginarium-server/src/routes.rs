@@ -720,6 +720,22 @@ struct AudioAnalyzeBody {
     max_shot_s: Option<f64>,
     #[serde(default)]
     include_beats: Option<bool>,
+    /// Enable Stage-2 Gemini Native-Audio Musical Director + Stage-3 phrase-locked
+    /// lip-sync block fusion (uses `[google] api_key`, ~$0.02–$0.05/song).
+    #[serde(default)]
+    semantic: Option<bool>,
+    /// Optional Gemini model override (default `gemini-4-neon`; also `gemini-3.8-flash`, etc.).
+    #[serde(default)]
+    model: Option<String>,
+    /// Optional reference lyrics text for verbatim line spelling & stanza locking.
+    #[serde(default)]
+    lyrics: Option<String>,
+    /// Optional visual/aesthetic direction hint (e.g. `"dark Nordic noir — prefer dip_black"`).
+    #[serde(default)]
+    style_context: Option<String>,
+    /// Max unbroken lip-sync block duration in seconds (default 24.0s).
+    #[serde(default)]
+    lipsync_max_shot_s: Option<f64>,
 }
 
 fn resolve_remote_library_ref(
@@ -743,8 +759,22 @@ fn resolve_remote_library_ref(
 
 async fn audio_analyze(
     State(state): State<AppState>,
+    identity: Option<axum::Extension<imaginarium_core::AuthIdentity>>,
     Json(body): Json<AudioAnalyzeBody>,
 ) -> Response {
+    let want_semantic = body.semantic.unwrap_or(false)
+        || body.lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+        || body.model.as_deref().is_some_and(|s| !s.trim().is_empty());
+    if want_semantic {
+        if let Some(axum::Extension(id)) = identity {
+            if !id.scope.allows(TokenScope::Write) {
+                return err_response(
+                    StatusCode::FORBIDDEN,
+                    "semantic audio analysis requires write scope (makes a Google Gemini API call)",
+                );
+            }
+        }
+    }
     let (path, _job_id) = match resolve_remote_library_ref(&body.source, &state.cfg.library_dir()) {
         Ok(v) => v,
         Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
@@ -759,14 +789,24 @@ async fn audio_analyze(
     if let Some(v) = body.include_beats {
         opts.include_beats = v;
     }
-    let res = tokio::task::spawn_blocking(move || {
-        imaginarium_core::audio_analysis::analyze_audio_file(&path, &opts)
-    })
-    .await;
-    match res {
-        Ok(Ok(analysis)) => Json(analysis).into_response(),
-        Ok(Err(e)) => client_err(e),
-        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    let sem_opts = want_semantic.then(|| imaginarium_core::SemanticAudioOptions {
+        model: body.model.clone(),
+        lyrics: body.lyrics.clone(),
+        style_context: body.style_context.clone(),
+        lipsync_max_shot_s: body.lipsync_max_shot_s,
+    });
+    let store = JobStore::open(&state.cfg.db_path()).ok();
+    match imaginarium_core::analyze_audio_hybrid(
+        &state.cfg,
+        &path,
+        &opts,
+        sem_opts.as_ref(),
+        store.as_ref(),
+    )
+    .await
+    {
+        Ok(analysis) => Json(analysis).into_response(),
+        Err(e) => client_err(e),
     }
 }
 

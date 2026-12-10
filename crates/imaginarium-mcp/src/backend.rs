@@ -718,11 +718,29 @@ impl Backend for LocalBackend {
         if let Some(v) = crate::args::optional_bool(args, "include_beats")? {
             opts.include_beats = v;
         }
-        let analysis = tokio::task::spawn_blocking(move || {
-            imaginarium_core::audio_analysis::analyze_audio_file(&path, &opts)
-        })
+        let semantic_flag = crate::args::optional_bool(args, "semantic")?.unwrap_or(false);
+        let lyrics = args["lyrics"].as_str().map(str::to_string);
+        let model = args["model"].as_str().map(str::to_string);
+        let style_context = args["style_context"].as_str().map(str::to_string);
+        let lipsync_max_shot_s = crate::args::optional_f64(args, "lipsync_max_shot_s")?;
+        let want_semantic = semantic_flag
+            || lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
+            || model.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let sem_opts = want_semantic.then_some(imaginarium_core::SemanticAudioOptions {
+            model,
+            lyrics,
+            style_context,
+            lipsync_max_shot_s,
+        });
+        let store = imaginarium_core::jobs::JobStore::open(&self.cfg.db_path()).ok();
+        let analysis = imaginarium_core::analyze_audio_hybrid(
+            &self.cfg,
+            &path,
+            &opts,
+            sem_opts.as_ref(),
+            store.as_ref(),
+        )
         .await
-        .map_err(|e| anyhow!("audio analysis task: {e}"))?
         .map_err(|e| anyhow!(e))?;
         Ok(serde_json::to_value(analysis)?)
     }

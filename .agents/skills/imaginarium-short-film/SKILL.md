@@ -62,10 +62,12 @@ Unlike music videos (where shots lock to a song's BPM), narrated short films loc
 
 ## 4. Visual Production Recipes
 
-### Visual Consistency & Character Identity
+### Visual Consistency, Character Identity & Expression Reference Kits
 - Always generate **2–4 Visual Bible plates** with `gemini-nano-banana-3` (`nb3`) before rendering video.
+- **Anti-"Botox Face" Rule (for talking/lip-sync characters):** Once a character's identity is locked, generate **3–4 emotional expression plates** (`calm_reflective`, `intense_urgent`, `vulnerable_whisper`, `warm_smile` or `raw_plea`) via `imaginarium_image_edit` (`nb3`) and match each dialogue line's emotional register to the right starting plate before passing it to `minimax-h3-lipsync` or `minimax-h3-max` `Ref2VA`.
 - Fix any distracting detail on a plate pixel-perfectly using **`imaginarium_image_edit(..., mask: ...)`** (remember: opaque RGB base + lossless binary PNG mask with white = edit, black = preserve).
 - Carry your hero plate(s) in `reference_images` on `1.5` shots (capped at `720p` whenever refs/pins are present).
+- For dark/moody films, set `style.default_transition: { kind: "dip_black", dur_s: 0.22 }` in `craft_video` for silky zero-overlap transitions (keeping lip-sync clock exact; use `flash_white` for bright cuts).
 
 ### Surreal Latent-Space / "Good Slop" Morph Chains
 - Lean into **impossible physical transitions**: generate Start Plate A and End Plate B in completely different realms that share one geometric echo (e.g., an eye iris → a glowing vinyl record → a black-hole accretion disk).

@@ -276,6 +276,12 @@ pub struct CraftStyle {
     /// Two-pass EBU R128 loudness normalization on the final mix (ship pass).
     #[serde(default)]
     pub loudnorm: bool,
+    /// Optional fallback incoming transition for every segment `i > 0` whose own
+    /// `transition` is omitted (e.g. `{ kind: "dip_black", dur_s: 0.22 }` for dark
+    /// cinema music videos or `{ kind: "flash_white", dur_s: 0.20 }` for bright reels).
+    /// Explicit per-clip `transition: { kind: "cut" }` still overrides to a hard cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_transition: Option<TransitionSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1039,10 +1045,17 @@ fn plan_segments(
         };
 
         // Validate & plan optional incoming transition from segment i - 1 -> i.
+        // Segments i > 0 inherit `style.default_transition` when their own
+        // `transition` is omitted; an explicit `kind: "cut"` overrides to a hard cut.
         let mut fade_in_s = if i == 0 { tl.video_fade_in_s } else { 0.0 };
         let mut fade_in_color: &'static str = "black";
         let mut xfade_in: Option<(String, f64)> = None;
-        if let Some(tr) = &clip.transition {
+        let effective_transition = clip.transition.as_ref().or(if i > 0 {
+            style.default_transition.as_ref()
+        } else {
+            None
+        });
+        if let Some(tr) = effective_transition {
             let kind = tr.kind.trim().to_ascii_lowercase();
             if kind != "cut" {
                 if i == 0 {
@@ -3381,6 +3394,41 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
         assert_eq!(plans[0].fade_out_color, "white");
         assert_eq!(plans[1].fade_in_color, "white");
         assert!(plans[1].xfade_in.is_none());
+
+        // style.default_transition applies to every i > 0 with zero lip-sync drift
+        // when dip_black/flash_white, and explicit `kind: "cut"` overrides to hard cut.
+        let c0 = clip("01A", 0.0, 4.0);
+        let c1 = clip("01B", 0.0, 4.0);
+        let mut c2 = clip("01C", 0.0, 4.0);
+        c2.transition = Some(TransitionSpec {
+            kind: "cut".into(),
+            dur_s: 0.0,
+        });
+        let mut c3 = clip("01D", 0.0, 4.0);
+        c3.transition = Some(TransitionSpec {
+            kind: "flash_white".into(),
+            dur_s: 0.25,
+        });
+        let mut tl_def = bare_timeline(vec![c0, c1, c2, c3]);
+        tl_def.style = Some(CraftStyle {
+            default_transition: Some(TransitionSpec {
+                kind: "dip_black".into(),
+                dur_s: 0.25,
+            }),
+            ..Default::default()
+        });
+        let (p_def, tot_def) = plan_one(&tl_def, probe(4.0, 640, 360, 24.0, false)).unwrap();
+        assert!((tot_def - 16.0).abs() < 1e-6, "zero-overlap drift check");
+        assert_eq!(p_def[0].fade_in_s, 0.0, "segment 0 never inherits default");
+        assert!(p_def[0].fade_out_s > 0.0 && p_def[1].fade_in_s > 0.0);
+        assert_eq!(p_def[1].fade_in_color, "black");
+        assert_eq!(
+            p_def[1].fade_out_s, 0.0,
+            "explicit cut on c2 suppresses dip"
+        );
+        assert_eq!(p_def[2].fade_in_s, 0.0, "explicit cut on c2 suppresses dip");
+        assert_eq!(p_def[2].fade_out_color, "white");
+        assert_eq!(p_def[3].fade_in_color, "white");
 
         // xfade dissolve overlaps by dur_s and adjusts master clock
         let a2 = clip("01A", 0.0, 4.0);

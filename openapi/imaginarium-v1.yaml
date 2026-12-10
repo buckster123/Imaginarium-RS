@@ -468,11 +468,14 @@ paths:
 
   /v1/audio/analyze:
     post:
-      summary: Analyze an audio track for BPM, beats, energy sections, and beat-aligned shot boundaries (read scope)
+      summary: 3-Stage Hybrid Musical Engine — local DSP + vocal-pause VAD + optional Gemini Native-Audio musical director
       description: >
-        Pure-Rust DSP over ffmpeg-decoded mono 22.05 kHz PCM. Returns tempo (BPM),
-        energy-segmented sections (intro/verse/chorus/bridge/outro), suggested beat-locked
-        shot windows constrained to [min_shot_s, max_shot_s], and optionally the full beat array.
+        Stage 1 runs offline pure-Rust DSP (BPM, downbeats, RMS energy, structural sections, and
+        50 ms stereo Center/Side vocal-pause valleys, free / read scope). Setting `semantic: true`
+        (write scope, ~$0.02–$0.05 via Google Gemini using existing `[google] api_key`) runs Stage 2
+        (`gemini-4-neon` default, or `gemini-3.8-flash`) with strict `MM:SS.t` timecodes and Stage 3
+        fusion to emit unbroken sentence-aligned `lipsync_blocks` with facial expression cues,
+        emotional peaks, and transition recommendations.
       requestBody:
         required: true
         content:
@@ -482,12 +485,18 @@ paths:
               required: [source]
               properties:
                 source: { type: string, description: "Library job id or library:{job_id} (also accepts aliases job_id / audio)." }
-                min_shot_s: { type: number, default: 3.0 }
-                max_shot_s: { type: number, default: 10.0 }
+                min_shot_s: { type: number, default: 5.0 }
+                max_shot_s: { type: number, default: 12.0 }
                 include_beats: { type: boolean, default: false }
+                semantic: { type: boolean, default: false, description: "Enable Stage-2 Gemini Native-Audio Musical Director + Stage-3 phrase-locked lipsync_blocks." }
+                model: { type: string, default: gemini-4-neon, description: "Gemini audio model override (gemini-4-neon, gemini-3.8-flash, gemini-4-argon, gemini-3.1-pro-preview, gemini-2.5-flash)." }
+                lyrics: { type: string, description: "Optional verbatim reference lyrics for accurate line alignment." }
+                style_context: { type: string, description: "Optional visual/transition style direction hint." }
+                lipsync_max_shot_s: { type: number, default: 24.0, minimum: 6.0, maximum: 60.0, description: "Max unbroken lip-sync block length in seconds." }
       responses:
-        "200": { description: AudioAnalysis JSON (duration_s, bpm, sections, suggested_cuts, optional beats) }
-        "400": { description: Invalid source ref or ffmpeg decode error }
+        "200": { description: AudioAnalysis JSON (BPM, downbeats, vocal_pauses, sections, suggested_shots, plus optional semantic & lipsync_blocks) }
+        "400": { description: Invalid source ref or decode error }
+        "403": { description: Write scope required when semantic=true }
 
   /v1/audio/slice:
     post:

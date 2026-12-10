@@ -1,6 +1,7 @@
 //! Imaginarium core — xAI Imagine client, capability matrix, config, jobs, local library.
 
 pub mod audio_analysis;
+pub mod audio_semantic;
 pub mod blender;
 pub mod client;
 pub mod config;
@@ -20,6 +21,10 @@ pub mod speech;
 pub mod tokens;
 pub mod types;
 
+pub use audio_semantic::{
+    analyze_audio_hybrid, resolve_audio_analysis_model, SemanticAudioOptions,
+    DEFAULT_AUDIO_ANALYSIS_MODEL,
+};
 pub use client::VideoKeyframe;
 pub use config::Config;
 pub use error::{Error, Result};

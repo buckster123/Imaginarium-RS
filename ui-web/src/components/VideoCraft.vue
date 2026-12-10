@@ -58,6 +58,63 @@
             <input type="range" min="0" max="3" step="0.05" v-model.number="videoOut" /></div>
         </div>
 
+        <div class="grid-2">
+          <div class="field">
+            <label>Default cut transition</label>
+            <select v-model="defaultTrans">
+              <option value="cut">Hard cut (none)</option>
+              <option value="dip_black">Dip to black (dark cinema, 0ms drift)</option>
+              <option value="flash_white">Flash white (bright/drop, 0ms drift)</option>
+              <option value="dissolve">Dissolve (crossfade)</option>
+            </select>
+          </div>
+          <div class="field" v-if="defaultTrans !== 'cut'">
+            <label>Transition dur {{ defaultTransDur }}s</label>
+            <input type="range" min="0.1" max="1.0" step="0.02" v-model.number="defaultTransDur" />
+          </div>
+        </div>
+
+        <details class="card hme-box">
+          <summary>Hybrid Musical Engine (Audio + Gemini Director)</summary>
+          <div class="hme-body">
+            <div class="field">
+              <label>Audio job ID</label>
+              <input v-model="hmeSource" placeholder="library:{job_id} or ULID" />
+            </div>
+            <div class="row" style="gap: 0.5rem; align-items: center; margin-bottom: 0.45rem">
+              <label style="display:flex; align-items:center; gap:0.35rem; margin:0">
+                <input type="checkbox" v-model="hmeSemantic" />
+                <span>Gemini Semantic Director</span>
+              </label>
+              <select v-if="hmeSemantic" v-model="hmeModel" class="grow">
+                <option value="gemini-4-neon">gemini-4-neon (Flagship)</option>
+                <option value="gemini-3.8-flash">gemini-3.8-flash (Fast ~$0.02)</option>
+                <option value="gemini-4-argon">gemini-4-argon</option>
+                <option value="gemini-3.1-pro-preview">gemini-3.1-pro-preview</option>
+              </select>
+            </div>
+            <div class="field" v-if="hmeSemantic">
+              <label>Reference lyrics (optional)</label>
+              <textarea v-model="hmeLyrics" rows="3" placeholder="Paste song lyrics for verbatim phrase alignment…"></textarea>
+            </div>
+            <button class="btn btn-sm" style="width:100%" :disabled="!hmeSource.trim() || hmeBusy" @click="runAudioAnalysis">
+              {{ hmeBusy ? 'Analyzing track…' : 'Run Hybrid Musical Analysis' }}
+            </button>
+            <div v-if="hmeResult" class="hme-out">
+              <div class="mono" style="font-size:0.74rem">
+                {{ hmeResult.bpm }} BPM · {{ hmeResult.duration_s }}s · {{ (hmeResult.vocal_pauses || []).length }} pauses
+                <span v-if="hmeResult.semantic"> · {{ hmeResult.semantic.musical_profile?.key }}</span>
+              </div>
+              <div v-if="hmeResult.lipsync_blocks?.length" class="hme-blocks">
+                <div v-for="b in hmeResult.lipsync_blocks" :key="b.index" class="hme-row">
+                  <span class="mono">#{{ b.index }} [{{ b.has_vocals ? 'SING' : 'BROL' }}] {{ b.start_s }}–{{ b.end_s }}s ({{ b.section }})</span>
+                  <span class="muted">{{ b.sung_lyrics || b.facial_expression_cue }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <div class="field">
           <label>Text overlay (optional)</label>
           <input v-model="overlayText" placeholder="Opening title or caption" />
@@ -132,6 +189,14 @@ const audioIn = ref(0.25)
 const audioOut = ref(0.4)
 const videoIn = ref(0.15)
 const videoOut = ref(0.35)
+const defaultTrans = ref('cut')
+const defaultTransDur = ref(0.22)
+const hmeSource = ref('')
+const hmeSemantic = ref(true)
+const hmeModel = ref('gemini-4-neon')
+const hmeLyrics = ref('')
+const hmeBusy = ref(false)
+const hmeResult = ref(null)
 const overlayText = ref('')
 const ovStart = ref(0.3)
 const ovEnd = ref(2.5)
@@ -243,7 +308,17 @@ async function render() {
     emit('busy', { busy: true, label: `${s}s` })
   }, 500)
   try {
+    const style =
+      defaultTrans.value !== 'cut'
+        ? {
+            default_transition: {
+              kind: defaultTrans.value,
+              dur_s: defaultTransDur.value,
+            },
+          }
+        : undefined
     const body = {
+      version: 1,
       clips: clips.value.map((c) => ({
         job_id: c.job_id,
         in_s: Number(c.in_s) || 0,
@@ -254,6 +329,7 @@ async function render() {
       audio_fade_out_s: audioOut.value,
       video_fade_in_s: videoIn.value,
       video_fade_out_s: videoOut.value,
+      ...(style ? { style } : {}),
       overlays: overlayText.value.trim()
         ? [
             {
@@ -295,6 +371,29 @@ async function renderThen(action) {
   toastOk(action === 'extend' ? 'Cut → Extend' : 'Cut → AI video edit')
 }
 
+async function runAudioAnalysis() {
+  if (!hmeSource.value.trim()) return
+  hmeBusy.value = true
+  try {
+    const payload = {
+      source: hmeSource.value.trim(),
+      semantic: hmeSemantic.value,
+      ...(hmeSemantic.value ? { model: hmeModel.value } : {}),
+      ...(hmeSemantic.value && hmeLyrics.value.trim() ? { lyrics: hmeLyrics.value.trim() } : {}),
+    }
+    hmeResult.value = await api.audioAnalyze(payload)
+    toastOk(
+      hmeSemantic.value
+        ? `Hybrid analysis ready (${hmeResult.value.lipsync_blocks?.length || 0} blocks)`
+        : `DSP analysis ready (${hmeResult.value.bpm} BPM)`
+    )
+  } catch (e) {
+    toastErr(e.message)
+  } finally {
+    hmeBusy.value = false
+  }
+}
+
 function emitChain(p) {
   window.dispatchEvent(new CustomEvent('imaginarium-chain', { detail: p }))
 }
@@ -327,4 +426,10 @@ function emitJobs(job) {
 .clip-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; font-size: 0.82rem; }
 .vid { width: 100%; max-height: calc(100vh - 230px); border-radius: 10px; background: #000; box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55); border: 1px solid var(--border); }
 input[type='range'] { width: 100%; }
+.hme-box { margin: 0.65rem 0; padding: 0.55rem 0.65rem; }
+.hme-box summary { cursor: pointer; font-size: 0.82rem; font-weight: 600; }
+.hme-body { margin-top: 0.55rem; }
+.hme-out { margin-top: 0.55rem; padding-top: 0.45rem; border-top: 1px solid var(--border); }
+.hme-blocks { display: flex; flex-direction: column; gap: 0.35rem; max-height: 180px; overflow-y: auto; margin-top: 0.4rem; }
+.hme-row { display: flex; flex-direction: column; font-size: 0.72rem; line-height: 1.3; padding: 0.25rem 0.35rem; background: rgba(255, 255, 255, 0.03); border-radius: 6px; }
 </style>

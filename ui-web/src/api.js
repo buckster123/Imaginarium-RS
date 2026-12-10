@@ -62,6 +62,8 @@ export const api = {
     request('/v1/videos/extensions', { method: 'POST', body: JSON.stringify(body) }),
   speechGen: (body) =>
     request('/v1/audio/speech', { method: 'POST', body: JSON.stringify(body) }),
+  audioAnalyze: (body) =>
+    request('/v1/audio/analyze', { method: 'POST', body: JSON.stringify(body) }),
   audioSlice: (body) =>
     request('/v1/audio/slice', { method: 'POST', body: JSON.stringify(body) }),
   jobs: (limit = 30) => request(`/v1/jobs?limit=${limit}`),

@@ -48,27 +48,31 @@ Whether the track came from Sonus or the user's disk:
 
 ---
 
-## Stage 1 — Beat, Tempo & Structure Analysis (Free)
+## Stage 1 — 3-Stage Hybrid Musical Engine (DSP + Gemini Native-Audio Director)
 
-Run pure-Rust beat/section detection before planning a single shot:
+Always run `imaginarium_analyze_audio` before planning a single shot.
+- For **pure non-lipsync videos**, offline Stage-1 DSP (`semantic: false`, `$0`) gives BPM, downbeats, RMS energy, and 50 ms stereo Center/Side `vocal_pauses`.
+- For **lip-sync / singing / narrative storytelling videos (RECOMMENDED)**, enable **`semantic: true`** (`~$0.02–$0.05` on your existing Google API key; default **`gemini-4-neon`**, or **`gemini-3.8-flash`** for faster/cheaper runs) and pass your reference **`lyrics`**:
 
 ```json
 imaginarium_analyze_audio({
   "source": "library:<audio_job_id>",
-  "min_shot_s": 5.0,
-  "max_shot_s": 10.0,
-  "include_beats": false
+  "semantic": true,
+  "model": "gemini-4-neon",
+  "lyrics": "<full lyrics.txt text>",
+  "style_context": "dark Nordic noir — prefer dip_black on dark transitions, flash_white on bright drops",
+  "lipsync_max_shot_s": 24.0
 })
 ```
 
 Inspect:
-- `duration_s`, `bpm`, `confidence`, and `downbeats_s` (4/4 bar starts).
-- `sections` (`intro`, `verse`, `build`, `chorus`, `bridge`, `outro`) and energy peaks.
-- `suggested_shots` (pre-snapped to downbeats and sized for 1–15s clips).
+- `duration_s`, `bpm`, `downbeats_s`, and `vocal_pauses` (Stage-1 50ms stereo Center/Side breath/silence valleys).
+- `semantic.musical_profile` (`key`, `vocal_timbre`, `overall_arc`), `semantic.sections`, `semantic.emotional_peaks`, and per-phrase `vocal_delivery` + `facial_expression_cue`.
+- **`lipsync_blocks`** (Stage-3 fused unbroken stanza blocks snapped to verified DSP breath/section pauses — **never splits mid-sentence!**). Feed each `has_vocals: true` block's exact `[start_s, end_s]` directly into `imaginarium_slice_audio` → `minimax-h3-lipsync` (using its `facial_expression_cue` in the prompt!), and treat `has_vocals: false` blocks as narrative B-roll / V2V visualizers.
 
 **Pacing rule of thumb (3–4 min song):**
-- Atmospheric / cinematic / synthwave / ballad: **22–30 shots** (`6–10s` avg).
-- Upbeat pop / rock / electronic: **30–45 shots** (`4–7s` avg).
+- Lip-sync performance video: let complete verses/stanzas breathe (**10–24s unbroken `lipsync_blocks`**) and cut ONLY at verified breath/section pauses; interleave with `5–10s` B-roll / `Ref2VA` / Blender V2V worlds.
+- Non-lipsync atmospheric / cinematic: **22–30 shots** (`6–10s` avg).
 - Hard engine ceiling: **96 segments** per timeline (including title/credit cards).
 
 ---
@@ -85,13 +89,19 @@ Inspect:
    - **Protagonist / Hero Character Sheet** (consistent face, hair, silhouette, wardrobe, signature light).
    - **2–4 Key Environments / Worlds** (same color temperature, film grain, lens language).
    - *NB3 superpowers:* Use `imaginarium_image_edit(..., mask: ...)` for pixel-locked prop/wardrobe touch-ups without disturbing the face; use `background: "transparent"` or `output_format: "svg"` for crisp artist emblems/title marks; use `imaginarium_image_upscale` (`4k`/`8k`) for release cover art!
-3. **Derive Shot Plates via `imaginarium_image_edit`:**
-   - Pass `images: ["library:<hero_plate_id>"]` (plus an environment plate if desired; up to 14 refs on Nano Banana 3, up to 5 on Image 2.0) to generate exact start frames for key shots.
-   - Visually inspect your anchor plates before moving to video!
-4. **Write a Beat-Locked Storyboard & Estimate Cost:**
-   - Map every `section` and lyric beat to exact `start_s → end_s` downbeat windows.
-   - Assign each shot a model tier (`1.5` hero vs `1.5-lite` B-roll) and an incoming `transition`.
-   - Call `imaginarium_estimate` and confirm the treatment + total USD estimate with the user before launching paid video batches.
+3. **Build an Emotional Expression Reference Kit (Anti-"Botox Face" Rule for Lip-Sync!):**
+   - Never feed a single calm/neutral still portrait into `minimax-h3-lipsync` for an entire high-emotion song — the model preserves the calm brows/forehead of the starting plate while opening the mouth, making intense belted climaxes look stiff.
+   - Instead, once your character look is locked, derive **3–4 emotional expression plates** via `imaginarium_image_edit` (`nb3`, passing `images: ["library:<hero_plate_id>"]` + environment plate) matching the song's vocal registers:
+     1. **`neutral_intimate`** — calm, locked gaze, slight breath (Verse)
+     2. **`aching_plea`** — furrowed inner brows, glistening eyes, slightly lifted chin (Pre-Chorus / Bridge swell)
+     3. **`belted_catharsis`** — engaged brow/neck tension, raw open-throated passion or eyes half-shut mid-belt (Chorus / Final Climax)
+     4. **`whispered_fragile`** — shadowed ultra-close gaze, parted lips, softened shoulders (Whisper Bridge / Outro)
+   - Match each `lipsync_blocks` entry's `vocal_delivery` and `facial_expression_cue` to the corresponding expression plate!
+   - Visually inspect your anchor & expression plates on a contact sheet before moving to video!
+4. **Write a Phrase- & Beat-Locked Storyboard & Estimate Cost:**
+   - Map every `lipsync_blocks` stanza (or `suggested_shots` for non-lipsync) to exact `start_s → end_s` windows.
+   - Set **`style.default_transition`** in `craft_video` (e.g. `{ kind: "dip_black", dur_s: 0.22 }` for dark/nocturnal music videos — zero-overlap symmetric fade, **0.000ms lip-sync drift**!) and override bright/climax drops with `transition: { kind: "flash_white", dur_s: 0.25 }` (or `{ kind: "cut" }` for deliberate snap-cuts).
+   - Assign each shot a model tier (`minimax-h3-lipsync` / `minimax-h3-max` `Ref2VA` / `1.5` hero / `1.5-lite` B-roll / Blender V2V) and confirm the treatment + total USD estimate with the user before launching paid video batches.
 
 ---
 

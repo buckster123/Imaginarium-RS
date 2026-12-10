@@ -413,7 +413,7 @@ enum VideoCmd {
 
 #[derive(Subcommand, Debug)]
 enum AudioCmd {
-    /// Analyze BPM, downbeats, energy curve, sections, and beat-locked shot plan
+    /// Analyze BPM, downbeats, vocal pauses, and (with --semantic) Gemini Native-Audio musical structure & safe lip-sync blocks
     Analyze {
         /// Local audio/video file, library:{job_id}, or bare job_id
         source: String,
@@ -423,6 +423,24 @@ enum AudioCmd {
         max_shot_s: f64,
         #[arg(long)]
         include_beats: bool,
+        /// Enable Stage-2 Gemini Native-Audio Musical Director + Stage-3 unbroken lip-sync cut planner
+        #[arg(long)]
+        semantic: bool,
+        /// Gemini audio model override when --semantic is enabled (default: gemini-4-neon; also gemini-3.8-flash, etc.)
+        #[arg(long)]
+        model: Option<String>,
+        /// Optional inline reference lyrics for verbatim line alignment (implies --semantic)
+        #[arg(long)]
+        lyrics: Option<String>,
+        /// Optional path to a lyrics.txt file for verbatim line alignment (implies --semantic)
+        #[arg(long)]
+        lyrics_file: Option<PathBuf>,
+        /// Optional visual/transition style direction hint (e.g. "dark Nordic noir — prefer dip_black")
+        #[arg(long)]
+        style_context: Option<String>,
+        /// Maximum unbroken lip-sync block length in seconds (default 24.0s)
+        #[arg(long)]
+        lipsync_max_shot_s: Option<f64>,
         #[arg(long)]
         json: bool,
     },
@@ -1330,6 +1348,12 @@ async fn main() -> Result<()> {
                     min_shot_s,
                     max_shot_s,
                     include_beats,
+                    semantic,
+                    model,
+                    lyrics,
+                    lyrics_file,
+                    style_context,
+                    lipsync_max_shot_s,
                     json,
                 } => {
                     let (src_path, _) = resolve_cli_media_path(source, &cfg.library_dir())?;
@@ -1338,48 +1362,138 @@ async fn main() -> Result<()> {
                         max_shot_s: *max_shot_s,
                         include_beats: *include_beats,
                     };
-                    let analysis =
-                        imaginarium_core::audio_analysis::analyze_audio_file(&src_path, &opts)
-                            .context("audio analysis failed")?;
+                    let loaded_lyrics = match (lyrics, lyrics_file) {
+                        (Some(t), _) => Some(t.clone()),
+                        (None, Some(p)) => Some(
+                            std::fs::read_to_string(p)
+                                .with_context(|| format!("read lyrics file {}", p.display()))?,
+                        ),
+                        (None, None) => None,
+                    };
+                    let want_semantic = *semantic || loaded_lyrics.is_some() || model.is_some();
+                    let sem_opts =
+                        want_semantic.then_some(imaginarium_core::SemanticAudioOptions {
+                            model: model.clone(),
+                            lyrics: loaded_lyrics,
+                            style_context: style_context.clone(),
+                            lipsync_max_shot_s: *lipsync_max_shot_s,
+                        });
+                    let store = JobStore::open(&cfg.db_path()).ok();
+                    let analysis = imaginarium_core::analyze_audio_hybrid(
+                        &cfg,
+                        &src_path,
+                        &opts,
+                        sem_opts.as_ref(),
+                        store.as_ref(),
+                    )
+                    .await
+                    .context("audio analysis failed")?;
                     if *json {
                         println!("{}", serde_json::to_string_pretty(&analysis)?);
                     } else {
                         println!(
-                            "duration={:.2}s  bpm={:.1} (conf={:.2})  beats={}  downbeats={}  sections={}  shots={}",
+                            "duration={:.2}s  bpm={:.1} (conf={:.2})  beats={}  downbeats={}  pauses={}  sections={}  shots={}",
                             analysis.duration_s,
                             analysis.bpm,
                             analysis.bpm_confidence,
                             analysis.beat_count,
                             analysis.downbeats_s.len(),
+                            analysis.vocal_pauses.len(),
                             analysis.sections.len(),
                             analysis.suggested_shots.len()
                         );
-                        println!("\nSections:");
-                        for s in &analysis.sections {
+                        if let Some(sem) = &analysis.semantic {
                             println!(
-                                "  [{:02}] {:<8} {:6.2}s..{:6.2}s ({:5.2}s)  energy={:.2} ({})",
-                                s.index,
-                                s.label,
-                                s.start_s,
-                                s.end_s,
-                                s.duration_s,
-                                s.avg_energy,
-                                s.energy_tier
+                                "\nSemantic Musical Director (model={}{}):",
+                                sem.model,
+                                analysis
+                                    .usage
+                                    .as_ref()
+                                    .and_then(|u| u.estimated_usd)
+                                    .map(|u| format!(", est=${u:.4}"))
+                                    .unwrap_or_default()
                             );
+                            println!(
+                                "  Key: {}  |  Genres: {}",
+                                sem.musical_profile.key,
+                                sem.musical_profile.genre_tags.join(", ")
+                            );
+                            println!("  Vocal timbre: {}", sem.musical_profile.vocal_timbre);
+                            println!("  Arc: {}", sem.musical_profile.overall_arc);
+                            println!("\nMusical Sections (snapped to DSP pauses/downbeats):");
+                            for s in &sem.sections {
+                                println!(
+                                    "  {:<13} {:6.2}s..{:6.2}s | voc={:<5} | {:<12} | int={:2}/10 | {:<11} | {}",
+                                    s.label,
+                                    s.start_s,
+                                    s.end_s,
+                                    s.has_vocals,
+                                    s.vocal_delivery,
+                                    s.intensity_0_10,
+                                    s.recommended_transition_in,
+                                    s.facial_expression_cue
+                                );
+                            }
+                            if !sem.emotional_peaks.is_empty() {
+                                println!("\nEmotional Peaks:");
+                                for ep in &sem.emotional_peaks {
+                                    println!(
+                                        "  @{:6.2}s  {} — {}",
+                                        ep.t_s, ep.label, ep.description
+                                    );
+                                }
+                            }
                         }
-                        println!("\nSuggested beat-locked shots:");
-                        for sh in &analysis.suggested_shots {
-                            println!(
-                                "  #{:02} {:6.2}s..{:6.2}s ({:5.2}s -> gen {:2}s) [{:<6} / {:<6}] keyframes={:?}",
-                                sh.index,
-                                sh.start_s,
-                                sh.end_s,
-                                sh.duration_s,
-                                sh.recommended_gen_duration_s,
-                                sh.section_label,
-                                sh.energy_tier,
-                                sh.recommended_keyframe_timestamps_s
-                            );
+                        if let Some(blocks) = &analysis.lipsync_blocks {
+                            println!("\nSafe Lip-Sync & B-Roll Blocks (never split mid-sentence):");
+                            for b in blocks {
+                                let tag = if b.has_vocals { "SING" } else { "BROL" };
+                                println!(
+                                    "  #{:02} [{}] {:<12} {:6.2}s..{:6.2}s ({:5.2}s) trans={:<11}({:.2}s) cut={:<16} | {}",
+                                    b.index,
+                                    tag,
+                                    b.section,
+                                    b.start_s,
+                                    b.end_s,
+                                    b.duration_s,
+                                    b.recommended_transition_in,
+                                    b.recommended_transition_dur_s,
+                                    b.cut_safety,
+                                    if b.sung_lyrics.is_empty() {
+                                        &b.facial_expression_cue
+                                    } else {
+                                        &b.sung_lyrics
+                                    }
+                                );
+                            }
+                        } else {
+                            println!("\nSections:");
+                            for s in &analysis.sections {
+                                println!(
+                                    "  [{:02}] {:<8} {:6.2}s..{:6.2}s ({:5.2}s)  energy={:.2} ({})",
+                                    s.index,
+                                    s.label,
+                                    s.start_s,
+                                    s.end_s,
+                                    s.duration_s,
+                                    s.avg_energy,
+                                    s.energy_tier
+                                );
+                            }
+                            println!("\nSuggested beat-locked shots:");
+                            for sh in &analysis.suggested_shots {
+                                println!(
+                                    "  #{:02} {:6.2}s..{:6.2}s ({:5.2}s -> gen {:2}s) [{:<6} / {:<6}] keyframes={:?}",
+                                    sh.index,
+                                    sh.start_s,
+                                    sh.end_s,
+                                    sh.duration_s,
+                                    sh.recommended_gen_duration_s,
+                                    sh.section_label,
+                                    sh.energy_tier,
+                                    sh.recommended_keyframe_timestamps_s
+                                );
+                            }
                         }
                     }
                 }

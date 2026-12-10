@@ -173,7 +173,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
              image_overlays (up to 16, master clock): [{job_id, asset_index?, start_s?, end_s?, x?, y?, x_end?, y_end?, width?, height?, opacity?, fade_in_s?, fade_out_s?}] \
              composites transparent RGBA PNGs (e.g. Nano Banana 3 transparent logos or `decompose` parallax layers via job_id 'library:<id>#<n>' or asset_index) cleanly before the yuv420p clamp. \
              music: {job_id, in_s?, dur_s?, start_s?, gain_db?, fade_in_s?, fade_out_s?} and audio_tracks (up to 32 cues with identical shape) mix score beds, narrator VO cues (from imaginarium_speech_generate), and SFX on the master clock. \
-             style: {letterbox_frac? 0-0.45, letterbox_reveal_s?, loudnorm?, card_bg?, caption_color?}. \
+             style: {letterbox_frac? 0-0.45, letterbox_reveal_s?, loudnorm?, card_bg?, caption_color?, default_transition?: {kind, dur_s}}. \
              Timeline-level video/audio_fade_in/out_s fade the whole piece. Default (wait=false) returns a \
              pending job immediately — poll imaginarium_job_status until done, then the result is a normal \
              library job (content/thumb routes, chainable). wait=true blocks until rendered.",
@@ -260,14 +260,19 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_analyze_audio",
-            "Analyze an audio track (MP3, WAV, FLAC, or video with audio) in pure Rust + ffmpeg (free, no upstream spend). Returns BPM, confidence, 4/4 downbeats, per-second RMS energy curve, structural sections (intro/verse/build/chorus/bridge/outro), and beat-locked suggested_shots sized for 1–15s video clips with Video 1.5-ready recommended_keyframe_timestamps_s.",
+            "3-Stage Hybrid Musical Engine: Stage 1 analyzes an audio/video track offline in pure Rust + ffmpeg ($0) for BPM, downbeats, RMS energy, structural sections, 50ms stereo Center/Side vocal-pause valleys (`vocal_pauses`), and beat-locked `suggested_shots`. Set `semantic=true` (~$0.02–$0.05 via your existing Google API key, default `gemini-4-neon` or `gemini-3.8-flash`) to run Stage 2 (Gemini Native-Audio Musical Director with strict MM:SS.t timecodes) + Stage 3 fusion, returning `semantic` (key, timbre, emotional peaks, per-section & per-phrase vocal delivery + facial expression cues) and unbroken sentence-aligned `lipsync_blocks` snapped to verified breath/section pauses so MiniMax H3 Lip-Sync never cuts mid-sentence.",
             json!({
                 "type": "object",
                 "properties": {
                     "source": { "type": "string", "description": "library:{job_id}, bare job_id, or local file path (local MCP)" },
                     "min_shot_s": { "type": "number", "default": 5.0, "minimum": 1.0, "maximum": 15.0 },
                     "max_shot_s": { "type": "number", "default": 12.0, "minimum": 1.0, "maximum": 15.0 },
-                    "include_beats": { "type": "boolean", "default": false, "description": "Include every individual beat timestamp (downbeats_s is always returned)" }
+                    "include_beats": { "type": "boolean", "default": false, "description": "Include every individual beat timestamp (downbeats_s is always returned)" },
+                    "semantic": { "type": "boolean", "default": false, "description": "Enable Stage-2 Gemini Native-Audio Musical Director + Stage-3 phrase-locked lipsync_blocks" },
+                    "model": { "type": "string", "default": "gemini-4-neon", "description": "Gemini audio model when semantic=true: gemini-4-neon (default flagship), gemini-3.8-flash (fast ~$0.02), gemini-4-argon, gemini-3.1-pro-preview, gemini-2.5-flash" },
+                    "lyrics": { "type": "string", "description": "Optional reference lyrics text for verbatim line alignment" },
+                    "style_context": { "type": "string", "description": "Optional visual/transition aesthetic context (e.g. 'dark Nordic noir — prefer dip_black')" },
+                    "lipsync_max_shot_s": { "type": "number", "default": 24.0, "minimum": 6.0, "maximum": 60.0, "description": "Max unbroken lip-sync block length in seconds (default 24s for full-stanza H3 takes)" }
                 },
                 "required": ["source"]
             }),
