@@ -96,7 +96,208 @@ pub struct AudioAnalysis {
     pub energy_per_sec: Vec<f64>,
     pub sections: Vec<AudioSection>,
     pub suggested_shots: Vec<SuggestedShot>,
+    /// Stage-1 pure-Rust stereo Center/Side vocal-band silence/breath valleys
+    /// (50 ms resolution) — exact safe cut points that avoid splitting mid-word.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vocal_pauses: Vec<VocalPause>,
+    /// Stage-2 Gemini Native-Audio musical director telemetry (present when
+    /// `semantic = true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub semantic: Option<SemanticAudioAnalysis>,
+    /// Stage-3 fused phrase-bounded lip-sync & B-roll shot blocks snapped to
+    /// verified DSP vocal-pause valleys + downbeats (present when `semantic = true`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lipsync_blocks: Option<Vec<LipsyncBlock>>,
+    /// Estimated API usage for the optional Stage-2 semantic pass (`None` when
+    /// running offline DSP-only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<crate::types::UsageInfo>,
 }
+
+/// Millisecond-accurate vocal silence / breath valley detected by Stage-1
+/// stereo Center/Side (`L+R` vs `L-R`, 350–3000 Hz) vocal activity detection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VocalPause {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub duration_s: f64,
+    pub midpoint_s: f64,
+    /// `"breath"` (0.25–0.70s), `"phrase_gap"` (0.70–2.50s), or `"instrumental"` (>= 2.50s).
+    pub kind: String,
+}
+
+/// High-level musical DNA extracted by Stage-2 Gemini Native Audio.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MusicalProfile {
+    #[serde(default)]
+    pub key: String,
+    #[serde(default)]
+    pub genre_tags: Vec<String>,
+    #[serde(default)]
+    pub vocal_timbre: String,
+    #[serde(default)]
+    pub overall_arc: String,
+}
+
+/// Labeled musical section with vocal delivery, acting cues, and transition guidance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticSection {
+    pub label: String,
+    /// Snapped start time in seconds (aligned to nearest Stage-1 pause/downbeat).
+    pub start_s: f64,
+    /// Snapped end time in seconds.
+    pub end_s: f64,
+    /// Original un-snapped start time parsed from Gemini's `MM:SS.t` clock.
+    pub raw_start_s: f64,
+    /// Original un-snapped end time parsed from Gemini's `MM:SS.t` clock.
+    pub raw_end_s: f64,
+    pub has_vocals: bool,
+    pub vocal_delivery: String,
+    pub emotional_tone: String,
+    pub intensity_0_10: u8,
+    pub facial_expression_cue: String,
+    pub recommended_shot_type: String,
+    pub recommended_transition_in: String,
+    pub recommended_transition_dur_s: f64,
+}
+
+/// Sung lyric line / stanza phrase with delivery and acting cues.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VocalPhrase {
+    pub section: String,
+    pub text: String,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub pause_after_s: f64,
+    pub safe_cut_after: bool,
+    pub delivery: String,
+    pub facial_cue: String,
+}
+
+/// Major musical/vocal emotional apex for hero climax or `flash_white` placement.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EmotionalPeak {
+    pub t_s: f64,
+    pub label: String,
+    pub description: String,
+}
+
+/// Complete Stage-2 Gemini Native-Audio musical director report.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SemanticAudioAnalysis {
+    pub model: String,
+    pub musical_profile: MusicalProfile,
+    pub sections: Vec<SemanticSection>,
+    pub vocal_phrases: Vec<VocalPhrase>,
+    pub emotional_peaks: Vec<EmotionalPeak>,
+}
+
+/// Stage-3 fused singing / B-roll storyboard block guaranteed never to cut
+/// mid-sentence: ready to feed directly into `audio slice` + `minimax-h3-lipsync`
+/// + `craft_video`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LipsyncBlock {
+    pub index: usize,
+    pub section: String,
+    pub start_s: f64,
+    pub end_s: f64,
+    pub duration_s: f64,
+    pub has_vocals: bool,
+    pub sung_lyrics: String,
+    pub vocal_delivery: String,
+    pub emotional_tone: String,
+    pub intensity_0_10: u8,
+    pub facial_expression_cue: String,
+    pub recommended_shot_type: String,
+    pub recommended_transition_in: String,
+    pub recommended_transition_dur_s: f64,
+    /// `"clean_pause"`, `"breath"`, `"section_boundary"`, or `"tight"`.
+    pub cut_safety: String,
+    pub pause_before_s: f64,
+    pub pause_after_s: f64,
+}
+
+/// Raw JSON shape returned by Gemini before Stage-3 `MM:SS.t` parsing and DSP snapping.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawSemanticResponse {
+    #[serde(default)]
+    pub musical_profile: MusicalProfile,
+    #[serde(default)]
+    pub sections: Vec<RawSemanticSection>,
+    #[serde(default)]
+    pub vocal_phrases: Vec<RawVocalPhrase>,
+    #[serde(default)]
+    pub emotional_peaks: Vec<RawEmotionalPeak>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawSemanticSection {
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub start_tc: String,
+    #[serde(default)]
+    pub end_tc: String,
+    #[serde(default)]
+    pub has_vocals: bool,
+    #[serde(default)]
+    pub vocal_delivery: String,
+    #[serde(default)]
+    pub emotional_tone: String,
+    #[serde(default)]
+    pub intensity_0_10: u8,
+    #[serde(default)]
+    pub facial_expression_cue: String,
+    #[serde(default)]
+    pub recommended_shot_type: String,
+    #[serde(default)]
+    pub recommended_transition_in: String,
+    #[serde(default = "default_trans_dur")]
+    pub recommended_transition_dur_s: f64,
+}
+
+fn default_trans_dur() -> f64 {
+    0.25
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawVocalPhrase {
+    #[serde(default)]
+    pub section: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub start_tc: String,
+    #[serde(default)]
+    pub end_tc: String,
+    #[serde(default)]
+    pub pause_after_s: f64,
+    #[serde(default = "default_true")]
+    pub safe_cut_after: bool,
+    #[serde(default)]
+    pub delivery: String,
+    #[serde(default)]
+    pub facial_cue: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RawEmotionalPeak {
+    #[serde(default)]
+    pub tc: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+}
+
+/// Default max lip-sync block length in seconds (generous stanza-length cap so
+/// MiniMax H3 Lip-Sync holds complete verses/choruses uninterrupted; callers
+/// can shorten via `lipsync_max_shot_s`).
+pub const DEFAULT_LIPSYNC_MAX_SHOT_S: f64 = 24.0;
 
 /// Decode an audio (or video-with-audio) file using `ffmpeg` and run full beat,
 /// energy, section, and shot-cut analysis.
@@ -114,7 +315,11 @@ pub fn analyze_audio_file(path: &Path, opts: &AudioAnalysisOptions) -> Result<Au
     }
 
     let pcm = decode_mono_f32(path, ANALYSIS_SAMPLE_RATE)?;
-    analyze_pcm(&pcm, ANALYSIS_SAMPLE_RATE, opts)
+    let mut analysis = analyze_pcm(&pcm, ANALYSIS_SAMPLE_RATE, opts)?;
+    if let Ok(stereo) = decode_stereo_f32(path, ANALYSIS_SAMPLE_RATE) {
+        analysis.vocal_pauses = detect_vocal_pauses_stereo(&stereo, ANALYSIS_SAMPLE_RATE);
+    }
+    Ok(analysis)
 }
 
 /// Output format for [`slice_audio_to_library`].
@@ -456,7 +661,666 @@ pub fn analyze_pcm(
         energy_per_sec: energy_per_sec.into_iter().map(round3).collect(),
         sections,
         suggested_shots,
+        vocal_pauses: Vec::new(),
+        semantic: None,
+        lipsync_blocks: None,
+        usage: None,
     })
+}
+
+fn decode_stereo_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
+    let output = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-v",
+            "error",
+            "-i",
+            &path.display().to_string(),
+            "-vn",
+            "-ac",
+            "2",
+            "-ar",
+            &sample_rate.to_string(),
+            "-t",
+            &format!("{MAX_ANALYSIS_SECONDS:.0}"),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(|e| Error::other(format!("spawn ffmpeg for stereo decode: {e}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::other(format!(
+            "ffmpeg stereo decode failed: {}",
+            stderr.chars().take(300).collect::<String>()
+        )));
+    }
+    let raw = output.stdout;
+    if raw.len() < 8 * FFT_SIZE {
+        return Err(Error::other("decoded stereo audio too short"));
+    }
+    let mut samples = Vec::with_capacity(raw.len() / 4);
+    for chunk in raw.chunks_exact(4) {
+        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Ok(samples)
+}
+
+/// Simple second-order IIR biquad filter (used for pure-Rust 350–3000 Hz vocal
+/// bandpass without any external DSP crate dependencies).
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl Biquad {
+    fn highpass(sr: f64, freq_hz: f64, q: f64) -> Self {
+        let w0 = 2.0 * std::f64::consts::PI * freq_hz / sr;
+        let cos_w = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 + cos_w) * 0.5) / a0,
+            b1: -(1.0 + cos_w) / a0,
+            b2: ((1.0 + cos_w) * 0.5) / a0,
+            a1: (-2.0 * cos_w) / a0,
+            a2: (1.0 - alpha) / a0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    fn lowpass(sr: f64, freq_hz: f64, q: f64) -> Self {
+        let w0 = 2.0 * std::f64::consts::PI * freq_hz / sr;
+        let cos_w = w0.cos();
+        let alpha = w0.sin() / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        Self {
+            b0: ((1.0 - cos_w) * 0.5) / a0,
+            b1: (1.0 - cos_w) / a0,
+            b2: ((1.0 - cos_w) * 0.5) / a0,
+            a1: (-2.0 * cos_w) / a0,
+            a2: (1.0 - alpha) / a0,
+            x1: 0.0,
+            x2: 0.0,
+            y1: 0.0,
+            y2: 0.0,
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2
+            - self.a1 * self.y1
+            - self.a2 * self.y2;
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
+/// Stage-1 Pure-Rust Stereo Center/Side (`L+R` vs `L-R`, 350–3000 Hz) Vocal
+/// Pause / Breath Valley Detector (50 ms resolution).
+///
+/// Lead vocals in commercial & Suno stereo mixes sit dead-center (`L+R`), while
+/// reverb, pads, and wide guitars spill into `L-R`. Computing a 50 ms adaptive
+/// vocal-presence score on `(center_bp - 0.65 * side_bp).max(0)` isolates true
+/// breath pauses, phrase gaps, and instrumental breaks even over heavy sub-bass!
+pub fn detect_vocal_pauses_stereo(interleaved: &[f32], sample_rate: u32) -> Vec<VocalPause> {
+    let n_frames = interleaved.len() / 2;
+    if sample_rate == 0 || n_frames < (sample_rate as usize / 2) {
+        return Vec::new();
+    }
+    let sr = f64::from(sample_rate);
+    let step = ((sr * 0.05).round() as usize).max(1); // 50 ms hops
+    let n_hops = n_frames / step;
+    if n_hops < 6 {
+        return Vec::new();
+    }
+
+    let mut c_hp = Biquad::highpass(sr, 380.0, 0.707);
+    let mut c_lp = Biquad::lowpass(sr, 3000.0, 0.707);
+    let mut s_hp = Biquad::highpass(sr, 380.0, 0.707);
+    let mut s_lp = Biquad::lowpass(sr, 3000.0, 0.707);
+
+    let mut raw_score = Vec::with_capacity(n_hops);
+    let mut side_energy_sum = 0.0f64;
+
+    for h in 0..n_hops {
+        let base = h * step;
+        let mut c_sq = 0.0f64;
+        let mut s_sq = 0.0f64;
+        for i in 0..step {
+            let idx = (base + i) * 2;
+            let l = f64::from(interleaved[idx]);
+            let r = f64::from(interleaved[idx + 1]);
+            let c = c_lp.process(c_hp.process(0.5 * (l + r)));
+            let s = s_lp.process(s_hp.process(0.5 * (l - r)));
+            c_sq += c * c;
+            s_sq += s * s;
+        }
+        let c_rms = (c_sq / step as f64).sqrt();
+        let s_rms = (s_sq / step as f64).sqrt();
+        side_energy_sum += s_rms;
+        raw_score.push((c_rms, s_rms));
+    }
+
+    let is_stereo = side_energy_sum / n_hops as f64 > 1e-4;
+    let mut env: Vec<f64> = raw_score
+        .into_iter()
+        .map(|(c, s)| {
+            if is_stereo {
+                // Suppress wide non-vocal side wash while keeping mono-centered vocals sharp.
+                (c - 0.55 * s).max(0.0)
+            } else {
+                c
+            }
+        })
+        .collect();
+
+    // 3-hop (150 ms) moving average to smooth single-syllable plosive dips.
+    let mut smooth = vec![0.0f64; env.len()];
+    for (i, slot) in smooth.iter_mut().enumerate() {
+        let lo = i.saturating_sub(1);
+        let hi = (i + 2).min(env.len());
+        *slot = env[lo..hi].iter().sum::<f64>() / (hi - lo) as f64;
+    }
+    env = smooth;
+
+    // Adaptive vocal threshold: 22% of the 90th-percentile vocal envelope.
+    let mut sorted = env.clone();
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let p90 = sorted
+        .get(((sorted.len() as f64 * 0.90) as usize).min(sorted.len() - 1))
+        .copied()
+        .unwrap_or(0.0);
+    if p90 <= 1e-6 {
+        return Vec::new();
+    }
+    let thresh = p90 * 0.22;
+
+    let hop_s = step as f64 / sr;
+    let mut pauses = Vec::new();
+    let mut run_start: Option<usize> = None;
+
+    for (i, &val) in env.iter().enumerate() {
+        if val < thresh {
+            if run_start.is_none() {
+                run_start = Some(i);
+            }
+        } else if let Some(st) = run_start.take() {
+            let start_s = st as f64 * hop_s;
+            let end_s = i as f64 * hop_s;
+            let dur = end_s - start_s;
+            if dur >= 0.25 {
+                let kind = if dur >= 2.5 {
+                    "instrumental"
+                } else if dur >= 0.70 {
+                    "phrase_gap"
+                } else {
+                    "breath"
+                };
+                pauses.push(VocalPause {
+                    start_s: round3(start_s),
+                    end_s: round3(end_s),
+                    duration_s: round3(dur),
+                    midpoint_s: round3(0.5 * (start_s + end_s)),
+                    kind: kind.into(),
+                });
+            }
+        }
+    }
+    if let Some(st) = run_start {
+        let start_s = st as f64 * hop_s;
+        let end_s = n_hops as f64 * hop_s;
+        let dur = end_s - start_s;
+        if dur >= 0.25 {
+            let kind = if dur >= 2.5 {
+                "instrumental"
+            } else if dur >= 0.70 {
+                "phrase_gap"
+            } else {
+                "breath"
+            };
+            pauses.push(VocalPause {
+                start_s: round3(start_s),
+                end_s: round3(end_s),
+                duration_s: round3(dur),
+                midpoint_s: round3(0.5 * (start_s + end_s)),
+                kind: kind.into(),
+            });
+        }
+    }
+    pauses
+}
+
+/// Parse strict `"MM:SS.t"` (or `"HH:MM:SS.t"` / `"M:SS"`) timecode strings
+/// emitted by Gemini Native Audio into seconds, clamped cleanly to `[0.0, max_s]`.
+pub fn parse_timecode_s(tc: &str, max_s: f64) -> Option<f64> {
+    let trimmed = tc.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    let raw = match parts.len() {
+        2 => {
+            let mins: f64 = parts[0].trim().parse().ok()?;
+            let secs: f64 = parts[1].trim().parse().ok()?;
+            if !mins.is_finite() || !secs.is_finite() || mins < 0.0 || secs < 0.0 {
+                return None;
+            }
+            mins * 60.0 + secs
+        }
+        3 => {
+            let hrs: f64 = parts[0].trim().parse().ok()?;
+            let mins: f64 = parts[1].trim().parse().ok()?;
+            let secs: f64 = parts[2].trim().parse().ok()?;
+            if !hrs.is_finite() || !mins.is_finite() || !secs.is_finite() {
+                return None;
+            }
+            hrs * 3600.0 + mins * 60.0 + secs
+        }
+        _ => return None,
+    };
+    Some(round3(raw.clamp(0.0, max_s.max(0.0))))
+}
+
+/// Format seconds as strict `"MM:SS.t"` for Gemini prompt grounding.
+pub fn format_timecode_mmss(secs: f64) -> String {
+    let s = secs.max(0.0);
+    let mins = (s / 60.0).floor() as u64;
+    let rem = s - (mins as f64) * 60.0;
+    format!("{mins:02}:{rem:04.1}")
+}
+
+/// Stage-3 Deterministic Fusion: parse Gemini `MM:SS.t` telemetry, snap section
+/// & phrase cut points onto verified Stage-1 DSP vocal-silence valleys + downbeats,
+/// and emit unbroken sentence-aligned `LipsyncBlock`s.
+pub fn fuse_semantic_analysis(
+    base: &mut AudioAnalysis,
+    model_name: &str,
+    raw: RawSemanticResponse,
+    lipsync_max_shot_s: f64,
+    usage: Option<crate::types::UsageInfo>,
+) {
+    let dur = base.duration_s;
+    let max_ls = lipsync_max_shot_s.clamp(6.0, 60.0);
+
+    // 1. Parse + snap sections monotonically across [0, dur].
+    let mut sections: Vec<SemanticSection> = Vec::new();
+    for rs in raw.sections {
+        let Some(raw_start) = parse_timecode_s(&rs.start_tc, dur) else {
+            continue;
+        };
+        let Some(raw_end) = parse_timecode_s(&rs.end_tc, dur) else {
+            continue;
+        };
+        if raw_end <= raw_start + 0.25 {
+            continue;
+        }
+        let start_s = if sections.is_empty() && raw_start < 1.5 {
+            0.0
+        } else {
+            snap_to_pause_or_downbeat(raw_start, &base.vocal_pauses, &base.downbeats_s, 1.4)
+        };
+        let end_s = if (dur - raw_end).abs() < 1.5 {
+            dur
+        } else {
+            snap_to_pause_or_downbeat(raw_end, &base.vocal_pauses, &base.downbeats_s, 1.4)
+        };
+        if end_s <= start_s + 0.25 {
+            continue;
+        }
+        let trans_kind = normalize_transition_kind(&rs.recommended_transition_in);
+        let trans_dur = rs.recommended_transition_dur_s.clamp(0.10, 1.0);
+        sections.push(SemanticSection {
+            label: if rs.label.trim().is_empty() {
+                "section".into()
+            } else {
+                rs.label.trim().to_string()
+            },
+            start_s: round3(start_s),
+            end_s: round3(end_s),
+            raw_start_s: raw_start,
+            raw_end_s: raw_end,
+            has_vocals: rs.has_vocals,
+            vocal_delivery: rs.vocal_delivery.trim().to_string(),
+            emotional_tone: rs.emotional_tone.trim().to_string(),
+            intensity_0_10: rs.intensity_0_10.min(10),
+            facial_expression_cue: rs.facial_expression_cue.trim().to_string(),
+            recommended_shot_type: rs.recommended_shot_type.trim().to_string(),
+            recommended_transition_in: trans_kind.into(),
+            recommended_transition_dur_s: round3(trans_dur),
+        });
+    }
+    // Enforce gapless monotonic handoff between adjacent sections.
+    sections.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    for i in 1..sections.len() {
+        let prev_end = sections[i - 1].end_s;
+        if (sections[i].start_s - prev_end).abs() <= 2.0 || sections[i].start_s < prev_end {
+            sections[i].start_s = prev_end;
+        }
+        if sections[i].end_s <= sections[i].start_s + 0.25 {
+            sections[i].end_s = (sections[i].start_s + 0.5).min(dur);
+        }
+    }
+
+    // 2. Parse vocal phrases with bounds validation.
+    let mut phrases: Vec<VocalPhrase> = Vec::new();
+    for rp in raw.vocal_phrases {
+        let Some(ps) = parse_timecode_s(&rp.start_tc, dur) else {
+            continue;
+        };
+        let Some(pe) = parse_timecode_s(&rp.end_tc, dur) else {
+            continue;
+        };
+        if pe <= ps + 0.15 {
+            continue;
+        }
+        phrases.push(VocalPhrase {
+            section: rp.section.trim().to_string(),
+            text: rp.text.trim().to_string(),
+            start_s: ps,
+            end_s: pe,
+            pause_after_s: round3(rp.pause_after_s.max(0.0)),
+            safe_cut_after: rp.safe_cut_after,
+            delivery: rp.delivery.trim().to_string(),
+            facial_cue: rp.facial_cue.trim().to_string(),
+        });
+    }
+    phrases.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+
+    // 3. Parse emotional peaks.
+    let mut peaks: Vec<EmotionalPeak> = raw
+        .emotional_peaks
+        .into_iter()
+        .filter_map(|p| {
+            let t_s = parse_timecode_s(&p.tc, dur)?;
+            Some(EmotionalPeak {
+                t_s,
+                label: p.label.trim().to_string(),
+                description: p.description.trim().to_string(),
+            })
+        })
+        .collect();
+    peaks.sort_by(|a, b| a.t_s.total_cmp(&b.t_s));
+
+    // 4. Plan unbroken sentence-aligned LipsyncBlocks across every section!
+    let blocks = plan_lipsync_blocks(
+        &sections,
+        &phrases,
+        &base.vocal_pauses,
+        &base.downbeats_s,
+        max_ls,
+    );
+
+    base.semantic = Some(SemanticAudioAnalysis {
+        model: model_name.to_string(),
+        musical_profile: raw.musical_profile,
+        sections,
+        vocal_phrases: phrases,
+        emotional_peaks: peaks,
+    });
+    base.lipsync_blocks = Some(blocks);
+    base.usage = usage;
+}
+
+fn normalize_transition_kind(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "flash_white" | "white_flash" | "flash" => "flash_white",
+        "dip_black" | "fade_black" | "fadeblack" => "dip_black",
+        "dissolve" | "crossfade" | "fade" => "dissolve",
+        "cut" | "hard_cut" => "cut",
+        _ => "dip_black",
+    }
+}
+
+fn snap_to_pause_or_downbeat(
+    target: f64,
+    pauses: &[VocalPause],
+    downbeats: &[f64],
+    window_s: f64,
+) -> f64 {
+    // Score nearby DSP vocal pauses: prefer wider pauses close to both target and a downbeat.
+    let best_pause = pauses
+        .iter()
+        .filter(|p| (p.midpoint_s - target).abs() <= window_s)
+        .max_by(|a, b| {
+            let score = |p: &VocalPause| {
+                let dist = (p.midpoint_s - target).abs();
+                let db_bonus = if downbeats.iter().any(|&d| (d - p.midpoint_s).abs() <= 0.45) {
+                    0.5
+                } else {
+                    0.0
+                };
+                p.duration_s.min(2.0) + db_bonus - dist * 0.7
+            };
+            score(a).total_cmp(&score(b))
+        });
+    if let Some(p) = best_pause {
+        return p.midpoint_s;
+    }
+    snap_to_nearest(target, downbeats, window_s)
+}
+
+fn pause_near(t: f64, pauses: &[VocalPause], window_s: f64) -> f64 {
+    pauses
+        .iter()
+        .filter(|p| t >= p.start_s - window_s && t <= p.end_s + window_s)
+        .map(|p| p.duration_s)
+        .fold(0.0f64, f64::max)
+}
+
+fn plan_lipsync_blocks(
+    sections: &[SemanticSection],
+    phrases: &[VocalPhrase],
+    pauses: &[VocalPause],
+    downbeats: &[f64],
+    max_shot_s: f64,
+) -> Vec<LipsyncBlock> {
+    let mut blocks: Vec<LipsyncBlock> = Vec::new();
+    let min_lipsync_s = 5.0f64;
+
+    for sec in sections {
+        let sec_dur = sec.end_s - sec.start_s;
+        if sec_dur < 0.4 {
+            continue;
+        }
+        // Instrumental sections become B-roll / visualizer blocks (split cleanly if > max_shot_s).
+        let sec_phrases: Vec<&VocalPhrase> = phrases
+            .iter()
+            .filter(|p| {
+                let mid = 0.5 * (p.start_s + p.end_s);
+                mid >= sec.start_s && mid <= sec.end_s
+            })
+            .collect();
+
+        if !sec.has_vocals || sec_phrases.is_empty() {
+            let mut cursor = sec.start_s;
+            let inst_max = max_shot_s.min(12.0);
+            while sec.end_s - cursor > 0.4 {
+                let rem = sec.end_s - cursor;
+                let next_end = if rem <= inst_max + 2.0 {
+                    sec.end_s
+                } else {
+                    let target = cursor + (rem / (rem / inst_max).ceil());
+                    snap_to_nearest(target, downbeats, 1.5).clamp(cursor + 3.0, sec.end_s - 2.0)
+                };
+                let pb = pause_near(cursor, pauses, 0.5);
+                let pa = pause_near(next_end, pauses, 0.5);
+                blocks.push(LipsyncBlock {
+                    index: blocks.len(),
+                    section: sec.label.clone(),
+                    start_s: round3(cursor),
+                    end_s: round3(next_end),
+                    duration_s: round3(next_end - cursor),
+                    has_vocals: false,
+                    sung_lyrics: String::new(),
+                    vocal_delivery: sec.vocal_delivery.clone(),
+                    emotional_tone: sec.emotional_tone.clone(),
+                    intensity_0_10: sec.intensity_0_10,
+                    facial_expression_cue: sec.facial_expression_cue.clone(),
+                    recommended_shot_type: if sec.recommended_shot_type.is_empty() {
+                        "broll_narrative".into()
+                    } else {
+                        sec.recommended_shot_type.clone()
+                    },
+                    recommended_transition_in: if (cursor - sec.start_s).abs() < 0.05 {
+                        sec.recommended_transition_in.clone()
+                    } else {
+                        "dip_black".into()
+                    },
+                    recommended_transition_dur_s: sec.recommended_transition_dur_s,
+                    cut_safety: "section_boundary".into(),
+                    pause_before_s: round3(pb),
+                    pause_after_s: round3(pa),
+                });
+                cursor = next_end;
+            }
+            continue;
+        }
+
+        // Vocal section: group COMPLETE lyric phrases into unbroken blocks <= max_shot_s,
+        // NEVER splitting in the middle of a sung sentence!
+        let mut group_start = sec.start_s;
+        let mut group_phrases: Vec<&VocalPhrase> = Vec::new();
+        let mut first_in_section = true;
+
+        for (pi, &ph) in sec_phrases.iter().enumerate() {
+            let is_last = pi + 1 == sec_phrases.len();
+            let candidate_end = if is_last {
+                sec.end_s
+            } else {
+                // Midpoint between this phrase's end and the next phrase's start.
+                let gap_mid = 0.5 * (ph.end_s + sec_phrases[pi + 1].start_s);
+                snap_to_pause_or_downbeat(gap_mid, pauses, downbeats, 0.75)
+                    .clamp(ph.end_s, sec_phrases[pi + 1].start_s.max(ph.end_s))
+            };
+            group_phrases.push(ph);
+
+            let current_dur = candidate_end - group_start;
+            let next_would_exceed = if !is_last {
+                let next_end = if pi + 2 == sec_phrases.len() {
+                    sec.end_s
+                } else {
+                    0.5 * (sec_phrases[pi + 1].end_s + sec_phrases[pi + 2].start_s)
+                };
+                (next_end - group_start) > max_shot_s
+            } else {
+                false
+            };
+
+            let dsp_gap = if is_last {
+                pause_near(sec.end_s, pauses, 0.6)
+            } else {
+                pause_near(candidate_end, pauses, 0.5)
+                    .max(ph.pause_after_s)
+                    .max((sec_phrases[pi + 1].start_s - ph.end_s).max(0.0))
+            };
+
+            // Cut when: last phrase in section, OR adding the next phrase exceeds max_shot_s
+            // (and we've satisfied H3 Lip-Sync's 5s minimum + remaining tail >= 5s).
+            let rem_after = sec.end_s - candidate_end;
+            let should_cut = is_last
+                || (next_would_exceed
+                    && current_dur >= min_lipsync_s
+                    && rem_after >= min_lipsync_s
+                    && (ph.safe_cut_after || dsp_gap >= 0.25));
+
+            if should_cut {
+                let block_end = if is_last { sec.end_s } else { candidate_end };
+                let joined_lyrics = group_phrases
+                    .iter()
+                    .map(|p| p.text.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" / ");
+                let cue = group_phrases
+                    .iter()
+                    .map(|p| p.facial_cue.as_str())
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&sec.facial_expression_cue)
+                    .to_string();
+                let delivery = group_phrases
+                    .iter()
+                    .map(|p| p.delivery.as_str())
+                    .find(|s| !s.is_empty())
+                    .unwrap_or(&sec.vocal_delivery)
+                    .to_string();
+                let pb = pause_near(group_start, pauses, 0.5);
+                let safety = if is_last {
+                    "section_boundary"
+                } else if dsp_gap >= 0.60 {
+                    "clean_pause"
+                } else if dsp_gap >= 0.25 {
+                    "breath"
+                } else {
+                    "tight"
+                };
+                // Smooth dark-cinema micro-dip by default on zero-overlap lip-sync transitions
+                // (never `dissolve` into a lip-sync block, which would overlap/shift mouth clock!).
+                let trans_in = if first_in_section {
+                    match sec.recommended_transition_in.as_str() {
+                        "flash_white" => "flash_white".to_string(),
+                        "cut" => "cut".to_string(),
+                        _ => "dip_black".to_string(),
+                    }
+                } else {
+                    "dip_black".to_string()
+                };
+                let trans_dur = if trans_in == "cut" {
+                    0.0
+                } else if first_in_section {
+                    sec.recommended_transition_dur_s.clamp(0.16, 0.40)
+                } else {
+                    0.22
+                };
+
+                blocks.push(LipsyncBlock {
+                    index: blocks.len(),
+                    section: sec.label.clone(),
+                    start_s: round3(group_start),
+                    end_s: round3(block_end),
+                    duration_s: round3(block_end - group_start),
+                    has_vocals: true,
+                    sung_lyrics: joined_lyrics,
+                    vocal_delivery: delivery,
+                    emotional_tone: sec.emotional_tone.clone(),
+                    intensity_0_10: sec.intensity_0_10,
+                    facial_expression_cue: cue,
+                    recommended_shot_type: if sec.recommended_shot_type.is_empty() {
+                        "lipsync_cu".into()
+                    } else {
+                        sec.recommended_shot_type.clone()
+                    },
+                    recommended_transition_in: trans_in,
+                    recommended_transition_dur_s: round3(trans_dur),
+                    cut_safety: safety.into(),
+                    pause_before_s: round3(pb),
+                    pause_after_s: round3(dsp_gap),
+                });
+
+                group_start = block_end;
+                group_phrases.clear();
+                first_in_section = false;
+            }
+        }
+    }
+    blocks
 }
 
 fn round3(v: f64) -> f64 {
@@ -1164,5 +2028,172 @@ mod tests {
             res.bpm
         );
         assert!(res.beats_s.is_none());
+    }
+
+    #[test]
+    fn parse_timecode_mmss_and_clamp() {
+        assert_eq!(parse_timecode_s("00:20.4", 277.7), Some(20.4));
+        assert_eq!(parse_timecode_s("01:41.0", 277.7), Some(101.0));
+        assert_eq!(parse_timecode_s("03:12.2", 277.7), Some(192.2));
+        assert_eq!(parse_timecode_s("04:37.7", 277.7), Some(277.7));
+        assert_eq!(parse_timecode_s("05:10.0", 277.7), Some(277.7));
+        assert_eq!(parse_timecode_s("01:02:03.5", 5000.0), Some(3723.5));
+        assert_eq!(parse_timecode_s("not-a-timecode", 277.7), None);
+        assert_eq!(format_timecode_mmss(277.74), "04:37.7");
+    }
+
+    #[test]
+    fn stereo_vocal_pause_detector_finds_centered_vocal_gaps_over_wide_pad() {
+        let sr = 16_000u32;
+        let dur_s = 10.0f64;
+        let n = (dur_s * f64::from(sr)) as usize;
+        let mut stereo = vec![0.0f32; n * 2];
+        // Continuous wide stereo ambient pad (opposite phase L/R -> pure side energy!)
+        // + centered 800 Hz vocal bursts at [1.0..3.5s] and [5.0..8.5s], leaving
+        // clear pauses at [0..1.0s], [3.5..5.0s], and [8.5..10.0s].
+        for i in 0..n {
+            let t = i as f64 / f64::from(sr);
+            let pad = 0.15 * (2.0 * std::f64::consts::PI * 520.0 * t).sin();
+            let voc = if (1.0..3.5).contains(&t) || (5.0..8.5).contains(&t) {
+                0.70 * (2.0 * std::f64::consts::PI * 820.0 * t).sin()
+            } else {
+                0.0
+            };
+            stereo[i * 2] = (voc + pad) as f32;
+            stereo[i * 2 + 1] = (voc - pad) as f32;
+        }
+        let pauses = detect_vocal_pauses_stereo(&stereo, sr);
+        assert!(
+            pauses
+                .iter()
+                .any(|p| p.start_s >= 3.3 && p.end_s <= 5.2 && p.duration_s >= 1.1),
+            "expected mid-track vocal pause around 3.5..5.0s, got {pauses:?}"
+        );
+    }
+
+    #[test]
+    fn fuse_semantic_groups_complete_sentences_without_mid_line_splits() {
+        let pcm = synth_track(100.0, 40.0, &[(0.0, 10.0, 0.2), (10.0, 40.0, 0.85)]);
+        let mut base =
+            analyze_pcm(&pcm, ANALYSIS_SAMPLE_RATE, &AudioAnalysisOptions::default()).unwrap();
+        base.vocal_pauses = vec![
+            VocalPause {
+                start_s: 0.0,
+                end_s: 9.8,
+                duration_s: 9.8,
+                midpoint_s: 4.9,
+                kind: "instrumental".into(),
+            },
+            VocalPause {
+                start_s: 21.8,
+                end_s: 22.6,
+                duration_s: 0.8,
+                midpoint_s: 22.2,
+                kind: "phrase_gap".into(),
+            },
+        ];
+        let raw = RawSemanticResponse {
+            musical_profile: MusicalProfile {
+                key: "F# minor".into(),
+                genre_tags: vec!["Nordic trip-hop".into()],
+                vocal_timbre: "breathy".into(),
+                overall_arc: "rising tension".into(),
+            },
+            sections: vec![
+                RawSemanticSection {
+                    label: "intro".into(),
+                    start_tc: "00:00.0".into(),
+                    end_tc: "00:10.0".into(),
+                    has_vocals: false,
+                    vocal_delivery: "instrumental".into(),
+                    emotional_tone: "still".into(),
+                    intensity_0_10: 2,
+                    facial_expression_cue: "distant silhouette".into(),
+                    recommended_shot_type: "broll_narrative".into(),
+                    recommended_transition_in: "dip_black".into(),
+                    recommended_transition_dur_s: 0.25,
+                },
+                RawSemanticSection {
+                    label: "verse_1".into(),
+                    start_tc: "00:10.0".into(),
+                    end_tc: "00:40.0".into(),
+                    has_vocals: true,
+                    vocal_delivery: "breathy".into(),
+                    emotional_tone: "yearning".into(),
+                    intensity_0_10: 6,
+                    facial_expression_cue: "soft furrowed brow".into(),
+                    recommended_shot_type: "lipsync_cu".into(),
+                    recommended_transition_in: "dip_black".into(),
+                    recommended_transition_dur_s: 0.22,
+                },
+            ],
+            vocal_phrases: vec![
+                RawVocalPhrase {
+                    section: "verse_1".into(),
+                    text: "Line one complete".into(),
+                    start_tc: "00:10.5".into(),
+                    end_tc: "00:16.0".into(),
+                    pause_after_s: 0.4,
+                    safe_cut_after: true,
+                    delivery: "breathy".into(),
+                    facial_cue: "eyes locked".into(),
+                },
+                RawVocalPhrase {
+                    section: "verse_1".into(),
+                    text: "Line two complete".into(),
+                    start_tc: "00:16.4".into(),
+                    end_tc: "00:21.7".into(),
+                    pause_after_s: 0.8,
+                    safe_cut_after: true,
+                    delivery: "intimate".into(),
+                    facial_cue: "chin lifted".into(),
+                },
+                RawVocalPhrase {
+                    section: "verse_1".into(),
+                    text: "Line three complete".into(),
+                    start_tc: "00:22.7".into(),
+                    end_tc: "00:31.0".into(),
+                    pause_after_s: 0.5,
+                    safe_cut_after: true,
+                    delivery: "soaring".into(),
+                    facial_cue: "raw plea".into(),
+                },
+                RawVocalPhrase {
+                    section: "verse_1".into(),
+                    text: "Line four complete".into(),
+                    start_tc: "00:31.5".into(),
+                    end_tc: "00:39.2".into(),
+                    pause_after_s: 0.8,
+                    safe_cut_after: true,
+                    delivery: "belted".into(),
+                    facial_cue: "eyes blazing".into(),
+                },
+            ],
+            emotional_peaks: vec![RawEmotionalPeak {
+                tc: "00:35.0".into(),
+                label: "Verse Peak".into(),
+                description: "Vocal belt".into(),
+            }],
+        };
+
+        fuse_semantic_analysis(&mut base, "gemini-4-neon", raw, 18.0, None);
+        let blocks = base.lipsync_blocks.as_ref().expect("lipsync_blocks");
+        // Intro (1 block) + Verse 1 split cleanly into 2 stanza blocks right at the 22.2s pause!
+        assert_eq!(blocks.len(), 3, "blocks={blocks:#?}");
+        assert!(!blocks[0].has_vocals);
+        assert!(blocks[1].has_vocals);
+        assert!(blocks[1].sung_lyrics.contains("Line one complete"));
+        assert!(blocks[1].sung_lyrics.contains("Line two complete"));
+        assert!(
+            (blocks[1].end_s - 22.2).abs() <= 0.1,
+            "expected cut snapped to 22.2s DSP pause, got {}",
+            blocks[1].end_s
+        );
+        assert_eq!(blocks[1].cut_safety, "clean_pause");
+        assert!(blocks[2].sung_lyrics.contains("Line three complete"));
+        assert!(blocks[2].sung_lyrics.contains("Line four complete"));
+        // Lip-sync transitions must never be xfade dissolve (zero-overlap only!)
+        assert_ne!(blocks[1].recommended_transition_in, "dissolve");
+        assert_ne!(blocks[2].recommended_transition_in, "dissolve");
     }
 }
