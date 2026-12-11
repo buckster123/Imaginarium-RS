@@ -15,6 +15,12 @@ pub const DEFAULT_FAL_BASE_URL: &str = "https://queue.fal.run";
 pub const DEFAULT_FAL_STORAGE_URL: &str = "https://rest.alpha.fal.ai/storage/upload/initiate";
 /// Default local tunnel port for ApexRouter-RS `studio-h3-*` (`STUDIO_H3_PORT = 8813`).
 pub const DEFAULT_MINIMAX_OMNI_URL: &str = "http://127.0.0.1:8813";
+/// Default local tunnel/sidecar port for self-hosted MiniMax-Music3 (`SGLang-Omni`).
+pub const DEFAULT_MINIMAX_MUSIC_URL: &str = "http://127.0.0.1:8814";
+/// Default local tunnel/sidecar port for ACE-Step 1.5 / 1.5 XL (`api_server.py` or `acestep.cpp`).
+pub const DEFAULT_ACESTEP_URL: &str = "http://127.0.0.1:8815";
+/// Default local tunnel/sidecar port for Stable Audio 3.0 (`small-sfx` / `small-music` / `medium`).
+pub const DEFAULT_STABLE_AUDIO_URL: &str = "http://127.0.0.1:8816";
 pub const DEFAULT_BIND: &str = crate::DEFAULT_BIND;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -27,6 +33,12 @@ pub struct Config {
     pub fal: FalConfig,
     #[serde(default)]
     pub minimax_omni: MinimaxOmniConfig,
+    #[serde(default)]
+    pub minimax_music: MinimaxMusicConfig,
+    #[serde(default)]
+    pub acestep: AceStepConfig,
+    #[serde(default)]
+    pub stable_audio: StableAudioConfig,
     #[serde(default)]
     pub local_tts: LocalTtsConfig,
     #[serde(default)]
@@ -168,6 +180,102 @@ impl Default for MinimaxOmniConfig {
             default_flow_shift: default_minimax_omni_flow_shift(),
             default_audio_flow_shift: default_minimax_omni_audio_flow_shift(),
             hourly_usd_hint: None,
+        }
+    }
+}
+
+/// Self-hosted MiniMax-Music3 (`SGLang-Omni` `/v1/audio/speech` server).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MinimaxMusicConfig {
+    /// Base URL (`IMAGINARIUM_MINIMAX_MUSIC_URL` overrides).
+    #[serde(default = "default_minimax_music_url")]
+    pub base_url: String,
+    #[serde(default = "default_minimax_music_token_env")]
+    pub api_key_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Model name sent in JSON payload (default `MiniMaxAI/MiniMax-Music3`).
+    #[serde(default = "default_minimax_music_model")]
+    pub model: String,
+    /// HTTP timeout in seconds (default 600s for 5-min full-song generation).
+    #[serde(default = "default_audio_gen_timeout_s")]
+    pub timeout_s: u64,
+    /// Default target song duration in seconds when omitted (default 180s -> 4,500 frames @ 25 Hz).
+    #[serde(default = "default_music_duration_s")]
+    pub default_duration_s: f64,
+}
+
+impl Default for MinimaxMusicConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_minimax_music_url(),
+            api_key_env: default_minimax_music_token_env(),
+            api_key: None,
+            model: default_minimax_music_model(),
+            timeout_s: default_audio_gen_timeout_s(),
+            default_duration_s: default_music_duration_s(),
+        }
+    }
+}
+
+/// Self-hosted ACE-Step 1.5 / 1.5 XL (`acestep/api_server.py` or zero-Python `acestep.cpp`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AceStepConfig {
+    /// Base URL (`IMAGINARIUM_ACESTEP_URL` overrides).
+    #[serde(default = "default_acestep_url")]
+    pub base_url: String,
+    #[serde(default = "default_acestep_token_env")]
+    pub api_key_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Backend wire mode: `"auto"` (probes `GET /props` for `acestep.cpp` vs Python `/release_task`), `"python"`, or `"cpp"`.
+    #[serde(default = "default_acestep_backend")]
+    pub backend: String,
+    #[serde(default = "default_audio_gen_timeout_s")]
+    pub timeout_s: u64,
+    /// Default DiT inference steps (8 for turbo, 50 for sft/base).
+    #[serde(default = "default_acestep_steps")]
+    pub default_steps: u32,
+}
+
+impl Default for AceStepConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_acestep_url(),
+            api_key_env: default_acestep_token_env(),
+            api_key: None,
+            backend: default_acestep_backend(),
+            timeout_s: default_audio_gen_timeout_s(),
+            default_steps: default_acestep_steps(),
+        }
+    }
+}
+
+/// Self-hosted Stable Audio 3.0 (`small-sfx`, `small-music`, `medium`) headless HTTP wrapper.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StableAudioConfig {
+    /// Base URL (`IMAGINARIUM_STABLE_AUDIO_URL` overrides).
+    #[serde(default = "default_stable_audio_url")]
+    pub base_url: String,
+    #[serde(default = "default_stable_audio_token_env")]
+    pub api_key_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default = "default_sa3_timeout_s")]
+    pub timeout_s: u64,
+    /// Default diffusion steps (8 for post-trained models, 50 for `-base`).
+    #[serde(default = "default_sa3_steps")]
+    pub default_steps: u32,
+}
+
+impl Default for StableAudioConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_stable_audio_url(),
+            api_key_env: default_stable_audio_token_env(),
+            api_key: None,
+            timeout_s: default_sa3_timeout_s(),
+            default_steps: default_sa3_steps(),
         }
     }
 }
@@ -428,6 +536,9 @@ impl Default for Config {
             google: GoogleConfig::default(),
             fal: FalConfig::default(),
             minimax_omni: MinimaxOmniConfig::default(),
+            minimax_music: MinimaxMusicConfig::default(),
+            acestep: AceStepConfig::default(),
+            stable_audio: StableAudioConfig::default(),
             local_tts: LocalTtsConfig::default(),
             blender: BlenderConfig::default(),
             svg: SvgConfig::default(),
@@ -484,6 +595,45 @@ fn default_minimax_omni_flow_shift() -> f32 {
 }
 fn default_minimax_omni_audio_flow_shift() -> f32 {
     3.0
+}
+fn default_minimax_music_url() -> String {
+    DEFAULT_MINIMAX_MUSIC_URL.into()
+}
+fn default_minimax_music_token_env() -> String {
+    "MINIMAX_MUSIC_TOKEN".into()
+}
+fn default_minimax_music_model() -> String {
+    "MiniMaxAI/MiniMax-Music3".into()
+}
+fn default_audio_gen_timeout_s() -> u64 {
+    600
+}
+fn default_music_duration_s() -> f64 {
+    180.0
+}
+fn default_acestep_url() -> String {
+    DEFAULT_ACESTEP_URL.into()
+}
+fn default_acestep_token_env() -> String {
+    "ACESTEP_TOKEN".into()
+}
+fn default_acestep_backend() -> String {
+    "auto".into()
+}
+fn default_acestep_steps() -> u32 {
+    8
+}
+fn default_stable_audio_url() -> String {
+    DEFAULT_STABLE_AUDIO_URL.into()
+}
+fn default_stable_audio_token_env() -> String {
+    "STABLE_AUDIO_TOKEN".into()
+}
+fn default_sa3_timeout_s() -> u64 {
+    180
+}
+fn default_sa3_steps() -> u32 {
+    8
 }
 fn default_local_tts_url() -> String {
     DEFAULT_LOCAL_TTS_URL.into()
@@ -604,6 +754,9 @@ impl Config {
             google: self.google.clone(),
             fal: self.fal.clone(),
             minimax_omni: self.minimax_omni.clone(),
+            minimax_music: self.minimax_music.clone(),
+            acestep: self.acestep.clone(),
+            stable_audio: self.stable_audio.clone(),
             local_tts: self.local_tts.clone(),
             blender: self.blender.clone(),
             svg: self.svg.clone(),
@@ -746,6 +899,77 @@ impl Config {
             .unwrap_or_else(|| self.local_tts.url.clone())
     }
 
+    pub fn resolve_minimax_music_url(&self) -> String {
+        std::env::var("IMAGINARIUM_MINIMAX_MUSIC_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                self.minimax_music
+                    .base_url
+                    .trim_end_matches('/')
+                    .to_string()
+            })
+    }
+
+    pub fn resolve_minimax_music_token(&self) -> Option<String> {
+        self.minimax_music
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var(&self.minimax_music.api_key_env)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    pub fn resolve_acestep_url(&self) -> String {
+        std::env::var("IMAGINARIUM_ACESTEP_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.acestep.base_url.trim_end_matches('/').to_string())
+    }
+
+    pub fn resolve_acestep_token(&self) -> Option<String> {
+        self.acestep
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var(&self.acestep.api_key_env)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
+    pub fn resolve_stable_audio_url(&self) -> String {
+        std::env::var("IMAGINARIUM_STABLE_AUDIO_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.stable_audio.base_url.trim_end_matches('/').to_string())
+    }
+
+    pub fn resolve_stable_audio_token(&self) -> Option<String> {
+        self.stable_audio
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var(&self.stable_audio.api_key_env)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
     pub fn resolve_blender_enabled(&self) -> bool {
         if let Ok(v) = std::env::var("IMAGINARIUM_BLENDER_ENABLED") {
             let low = v.trim().to_ascii_lowercase();
@@ -817,6 +1041,12 @@ pub struct ConfigFile {
     pub fal: FalConfig,
     #[serde(default)]
     pub minimax_omni: MinimaxOmniConfig,
+    #[serde(default)]
+    pub minimax_music: MinimaxMusicConfig,
+    #[serde(default)]
+    pub acestep: AceStepConfig,
+    #[serde(default)]
+    pub stable_audio: StableAudioConfig,
     #[serde(default)]
     pub local_tts: LocalTtsConfig,
     #[serde(default)]

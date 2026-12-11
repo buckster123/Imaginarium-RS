@@ -46,6 +46,8 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/audio/analyze", post(audio_analyze))
         .route("/v1/audio/slice", post(audio_slice))
         .route("/v1/audio/speech", post(audio_speech))
+        .route("/v1/audio/music", post(audio_music))
+        .route("/v1/audio/sfx", post(audio_sfx))
         .route("/v1/jobs", get(jobs_list))
         .route("/v1/jobs/{id}", get(jobs_get))
         .route("/v1/jobs/{id}/wait", post(jobs_wait))
@@ -119,6 +121,8 @@ async fn estimate_handler(Json(body): Json<EstimateBody>) -> Response {
     let mid = match parse_model_selector(body.model.as_deref()) {
         Ok(Some(m)) => m,
         Ok(None) if body.kind == "video" => ModelId::Video15,
+        Ok(None) if body.kind == "music" => ModelId::MinimaxMusic3,
+        Ok(None) if body.kind == "sfx" => ModelId::StableAudio3SmallSfx,
         Ok(None) if body.kind == "audio" || body.kind == "speech" => ModelId::Gemini38FlashTts,
         Ok(None) => ModelId::Image,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
@@ -127,6 +131,16 @@ async fn estimate_handler(Json(body): Json<EstimateBody>) -> Response {
         "video" => {
             estimate::estimate_video(mid, body.duration.unwrap_or(8), body.resolution.as_deref())
         }
+        "music" => estimate::estimate_open_audio(
+            mid,
+            f64::from(body.duration.unwrap_or(180)),
+            body.n.unwrap_or(1),
+        ),
+        "sfx" => estimate::estimate_open_audio(
+            mid,
+            f64::from(body.duration.unwrap_or(5)),
+            body.n.unwrap_or(1),
+        ),
         "audio" | "speech" => estimate::estimate_speech(
             mid,
             body.chars.or(body.n.map(|v| v as usize)).unwrap_or(500),
@@ -894,6 +908,145 @@ async fn audio_speech(State(state): State<AppState>, Json(body): Json<SpeechGenB
     match state
         .client
         .speech_generate(req, &state.library, Some(&jobs))
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct MusicGenBody {
+    #[serde(alias = "prompt", alias = "caption")]
+    style: String,
+    lyrics: Option<String>,
+    model: Option<String>,
+    #[serde(default)]
+    instrumental: bool,
+    #[serde(alias = "duration")]
+    duration_s: Option<f64>,
+    bpm: Option<u32>,
+    #[serde(alias = "key")]
+    key_scale: Option<String>,
+    time_signature: Option<String>,
+    #[serde(alias = "language")]
+    vocal_language: Option<String>,
+    n: Option<u32>,
+    seed: Option<u64>,
+    steps: Option<u32>,
+    thinking: Option<bool>,
+    reference_audio: Option<String>,
+    init_noise_level: Option<f32>,
+    repaint_start_s: Option<f64>,
+    repaint_end_s: Option<f64>,
+    #[serde(alias = "format")]
+    output_format: Option<String>,
+}
+
+async fn audio_music(State(state): State<AppState>, Json(body): Json<MusicGenBody>) -> Response {
+    let model = match parse_model_selector(body.model.as_deref()) {
+        Ok(m) => m.unwrap_or(ModelId::MinimaxMusic3),
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let reference_audio = match body.reference_audio.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            match resolve_remote_library_ref(raw, &state.cfg.library_dir()) {
+                Ok((p, _)) => Some(MediaRef::Path {
+                    path: p.display().to_string(),
+                }),
+                Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+            }
+        }
+        _ => None,
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let req = imaginarium_core::MusicGenerateRequest {
+        model,
+        style: body.style,
+        lyrics: body.lyrics,
+        instrumental: body.instrumental,
+        duration_s: body.duration_s,
+        bpm: body.bpm,
+        key_scale: body.key_scale,
+        time_signature: body.time_signature,
+        vocal_language: body.vocal_language,
+        n: body.n.unwrap_or(1),
+        seed: body.seed,
+        steps: body.steps,
+        thinking: body.thinking,
+        reference_audio,
+        init_noise_level: body.init_noise_level,
+        repaint_start_s: body.repaint_start_s,
+        repaint_end_s: body.repaint_end_s,
+        output_format: body.output_format,
+    };
+    match state
+        .client
+        .music_generate(req, &state.library, Some(&jobs))
+        .await
+    {
+        Ok(r) => Json(r).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct SfxGenBody {
+    prompt: String,
+    negative_prompt: Option<String>,
+    model: Option<String>,
+    #[serde(alias = "duration")]
+    duration_s: Option<f64>,
+    steps: Option<u32>,
+    cfg_scale: Option<f32>,
+    n: Option<u32>,
+    seed: Option<u64>,
+    init_audio: Option<String>,
+    init_noise_level: Option<f32>,
+    inpaint_start_s: Option<f64>,
+    inpaint_end_s: Option<f64>,
+}
+
+async fn audio_sfx(State(state): State<AppState>, Json(body): Json<SfxGenBody>) -> Response {
+    let model = match parse_model_selector(body.model.as_deref()) {
+        Ok(m) => m.unwrap_or(ModelId::StableAudio3SmallSfx),
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let init_audio = match body.init_audio.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => {
+            match resolve_remote_library_ref(raw, &state.cfg.library_dir()) {
+                Ok((p, _)) => Some(MediaRef::Path {
+                    path: p.display().to_string(),
+                }),
+                Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+            }
+        }
+        _ => None,
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let req = imaginarium_core::SfxGenerateRequest {
+        model,
+        prompt: body.prompt,
+        negative_prompt: body.negative_prompt,
+        duration_s: body.duration_s.unwrap_or(5.0),
+        steps: body.steps,
+        cfg_scale: body.cfg_scale,
+        n: body.n.unwrap_or(1),
+        seed: body.seed,
+        init_audio,
+        init_noise_level: body.init_noise_level,
+        inpaint_start_s: body.inpaint_start_s,
+        inpaint_end_s: body.inpaint_end_s,
+    };
+    match state
+        .client
+        .sfx_generate(req, &state.library, Some(&jobs))
         .await
     {
         Ok(r) => Json(r).into_response(),

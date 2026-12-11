@@ -288,6 +288,56 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_music_generate",
+            "Generate full-length vocal songs or instrumental scores via commercially open-weight self-hosted models straight into library:{job_id} ($0 marginal API spend; ready for imaginarium_analyze_audio, minimax-h3-omni, and craft_video). Models: minimax-music-3 (alias music3, default — SGLang-Omni :8814, 32 kHz stereo WAV up to 6 min, 3-tier Structured Captions ### Global Metadata / ### Vocal Details / ### Arrangement + tagged lyrics), acestep-1.5-xl / acestep-1.5 (alias acestep-xl/acestep, MIT — Python FastAPI or zero-Python acestep.cpp :8815, up to 10 min, BPM/key/covers/repainting/LoRAs), stable-audio-3-medium / stable-audio-3-small-music (alias sa3-medium/sa3-small-music, :8816 — licensed-data scores up to 380s). Pass n=2..8 for parallel multi-take seed sweeps!",
+            json!({
+                "type": "object",
+                "properties": {
+                    "style": { "type": "string", "description": "Music style description or MiniMax-Music3 3-tier Structured Caption (### Global Metadata / ### Vocal Details / ### Arrangement)" },
+                    "lyrics": { "type": "string", "description": "Optional structured lyrics with [Verse], [Chorus], [Bridge] tags on their own lines (never put lyrics on the same line as a [Tag] on Music3)" },
+                    "model": { "type": "string", "description": "minimax-music-3 (default), acestep-1.5-xl, acestep-1.5, stable-audio-3-medium, or stable-audio-3-small-music" },
+                    "instrumental": { "type": "boolean", "default": false, "description": "Pure instrumental (maps to [inst] on ACE-Step)" },
+                    "duration_s": { "type": "number", "minimum": 5.0, "maximum": 600.0, "description": "Target song length in seconds (Music3: 25 frames/s up to 360s; ACE-Step: up to 600s; SA3 medium: up to 380s)" },
+                    "bpm": { "type": "integer", "minimum": 30, "maximum": 300, "description": "Optional explicit tempo in BPM (ACE-Step)" },
+                    "key_scale": { "type": "string", "description": "Optional musical key/scale e.g. 'C Major', 'Am' (ACE-Step)" },
+                    "time_signature": { "type": "string", "description": "Optional time signature e.g. '4/4', '3/4' (ACE-Step)" },
+                    "vocal_language": { "type": "string", "description": "Language code e.g. 'en', 'ja', 'zh' (ACE-Step)" },
+                    "n": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1, "description": "Number of candidate takes to generate in parallel (deterministic seed + i sweep; saved as library:{job_id}#0..#N)" },
+                    "seed": { "type": "integer", "description": "Optional reproducible base seed" },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Optional DiT diffusion steps override (8 for turbo/post-trained)" },
+                    "thinking": { "type": "boolean", "default": true, "description": "Enable ACE-Step 5Hz LM planner" },
+                    "reference_audio": { "type": "string", "description": "Optional library:{job_id} or local path for covers, audio-to-audio restyle, inpainting, or continuation" },
+                    "init_noise_level": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Audio-to-audio noise strength (Stable Audio 3)" },
+                    "repaint_start_s": { "type": "number", "minimum": 0.0, "description": "Optional repaint/inpaint start in seconds" },
+                    "repaint_end_s": { "type": "number", "minimum": 0.0, "description": "Optional repaint/inpaint end in seconds" },
+                    "output_format": { "type": "string", "enum": ["wav", "mp3", "flac"], "description": "Preferred audio container (default wav)" }
+                },
+                "required": ["style"]
+            }),
+        ),
+        tool(
+            "imaginarium_sfx_generate",
+            "Generate sound effects, foley, risers, impacts, and ambient beds via commercially open-weight Stable Audio 3.0 straight into library:{job_id} ($0 marginal API spend, trained on licensed Freesound/AudioSparx data; ready for craft_video audio_tracks). Models: stable-audio-3-small-sfx (alias sa3-sfx/sfx, default — 433M CPU-capable in ~2 GB RAM, 5s SFX in ~0.7s, up to 120s) or stable-audio-3-medium (alias sa3-medium — 1.4B GPU, up to 380s). Prefix prompts with 'TrackType: SFX, ' for highest semantic adherence.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "Detailed sonic description: core source + action/decay + mic/room character (prefix 'TrackType: SFX, ')" },
+                    "negative_prompt": { "type": "string", "description": "Optional negative prompt (used on Stable Audio 3 -base checkpoints)" },
+                    "model": { "type": "string", "description": "stable-audio-3-small-sfx (default) or stable-audio-3-medium" },
+                    "duration_s": { "type": "number", "minimum": 1.0, "maximum": 380.0, "default": 5.0, "description": "Clip duration in seconds (1–120s small-sfx; 1–380s medium)" },
+                    "steps": { "type": "integer", "minimum": 1, "maximum": 100, "default": 8, "description": "Sampling steps (8 for post-trained, 50 for -base)" },
+                    "cfg_scale": { "type": "number", "minimum": 0.5, "maximum": 15.0, "default": 1.0, "description": "CFG scale (1.0 for post-trained, ~7.0 for -base)" },
+                    "n": { "type": "integer", "minimum": 1, "maximum": 8, "default": 1, "description": "Number of candidate variations (saved as library:{job_id}#0..#N)" },
+                    "seed": { "type": "integer", "description": "Optional reproducible base seed" },
+                    "init_audio": { "type": "string", "description": "Optional library:{job_id} or local path for Audio-to-Audio or inpainting/continuation" },
+                    "init_noise_level": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Audio-to-audio noise strength (0.0=preserve, 1.0=replace)" },
+                    "inpaint_start_s": { "type": "number", "minimum": 0.0, "description": "Optional inpaint mask start in seconds" },
+                    "inpaint_end_s": { "type": "number", "minimum": 0.0, "description": "Optional inpaint mask end in seconds" }
+                },
+                "required": ["prompt"]
+            }),
+        ),
+        tool(
             "imaginarium_analyze_audio",
             "3-Stage Hybrid Musical Engine: Stage 1 analyzes an audio/video track offline in pure Rust + ffmpeg ($0) for BPM, downbeats, RMS energy, structural sections, 50ms stereo Center/Side vocal-pause valleys (`vocal_pauses`), and beat-locked `suggested_shots`. Set `semantic=true` (~$0.02–$0.05 via your existing Google API key, default `gemini-4-neon` or `gemini-3.8-flash`) to run Stage 2 (Gemini Native-Audio Musical Director with strict MM:SS.t timecodes) + Stage 3 fusion, returning `semantic` (key, timbre, emotional peaks, per-section & per-phrase vocal delivery + facial expression cues) and unbroken sentence-aligned `lipsync_blocks` snapped to verified breath/section pauses so MiniMax H3 Lip-Sync never cuts mid-sentence.",
             json!({

@@ -13,6 +13,9 @@ pub enum ProviderId {
     Local,
     Fal,
     MinimaxOmni,
+    MinimaxMusic,
+    AceStep,
+    StableAudio,
 }
 
 impl ProviderId {
@@ -23,6 +26,9 @@ impl ProviderId {
             Self::Local => "local",
             Self::Fal => "fal",
             Self::MinimaxOmni => "minimax_omni",
+            Self::MinimaxMusic => "minimax_music",
+            Self::AceStep => "acestep",
+            Self::StableAudio => "stable_audio",
         }
     }
 }
@@ -74,6 +80,18 @@ pub enum ModelId {
     MinimaxH3Turbo,
     #[serde(rename = "minimax-h3-omni")]
     MinimaxH3Omni,
+    #[serde(rename = "minimax-music-3")]
+    MinimaxMusic3,
+    #[serde(rename = "acestep-1.5-xl")]
+    AceStep15Xl,
+    #[serde(rename = "acestep-1.5")]
+    AceStep15,
+    #[serde(rename = "stable-audio-3-medium")]
+    StableAudio3Medium,
+    #[serde(rename = "stable-audio-3-small-music")]
+    StableAudio3SmallMusic,
+    #[serde(rename = "stable-audio-3-small-sfx")]
+    StableAudio3SmallSfx,
 }
 
 impl ModelId {
@@ -98,6 +116,12 @@ impl ModelId {
             Self::MinimaxH3Lipsync => "minimax-h3-lipsync",
             Self::MinimaxH3Turbo => "minimax-h3-turbo",
             Self::MinimaxH3Omni => "minimax-h3-omni",
+            Self::MinimaxMusic3 => "minimax-music-3",
+            Self::AceStep15Xl => "acestep-1.5-xl",
+            Self::AceStep15 => "acestep-1.5",
+            Self::StableAudio3Medium => "stable-audio-3-medium",
+            Self::StableAudio3SmallMusic => "stable-audio-3-small-music",
+            Self::StableAudio3SmallSfx => "stable-audio-3-small-sfx",
         }
     }
 
@@ -120,6 +144,11 @@ impl ModelId {
             Self::LocalTts => ProviderId::Local,
             Self::MinimaxH3Max | Self::MinimaxH3Lipsync | Self::MinimaxH3Turbo => ProviderId::Fal,
             Self::MinimaxH3Omni => ProviderId::MinimaxOmni,
+            Self::MinimaxMusic3 => ProviderId::MinimaxMusic,
+            Self::AceStep15Xl | Self::AceStep15 => ProviderId::AceStep,
+            Self::StableAudio3Medium
+            | Self::StableAudio3SmallMusic
+            | Self::StableAudio3SmallSfx => ProviderId::StableAudio,
         }
     }
 
@@ -180,6 +209,21 @@ impl ModelId {
             "minimax-h3-turbo" | "h3-turbo" | "h3-max-turbo" => Ok(Self::MinimaxH3Turbo),
             "minimax-h3-omni" | "h3" | "h3-omni" | "h3-local" | "h3-ref2va" | "h3-fl2va"
             | "minimax-h3-ref2va" | "minimax-h3-fl2va" => Ok(Self::MinimaxH3Omni),
+            "minimax-music-3" | "minimax-music3" | "minimax-music" | "music3" | "music-3"
+            | "music" => Ok(Self::MinimaxMusic3),
+            "acestep-1.5-xl" | "ace-step-1.5-xl" | "acestep-xl" | "ace-xl" => Ok(Self::AceStep15Xl),
+            "acestep-1.5" | "ace-step-1.5" | "acestep" | "ace-step" | "ace" => Ok(Self::AceStep15),
+            "stable-audio-3-medium" | "sa3-medium" | "sa3" | "stable-audio-3" | "stable-audio" => {
+                Ok(Self::StableAudio3Medium)
+            }
+            "stable-audio-3-small-music" | "sa3-small-music" | "sa3-music" => {
+                Ok(Self::StableAudio3SmallMusic)
+            }
+            "stable-audio-3-small-sfx"
+            | "sa3-small-sfx"
+            | "sa3-sfx"
+            | "sfx"
+            | "stable-audio-sfx" => Ok(Self::StableAudio3SmallSfx),
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
     }
@@ -199,6 +243,21 @@ impl ModelId {
             self,
             Self::Gemini38FlashTts | Self::Gemini38FlashLiteTts | Self::GrokTts | Self::LocalTts
         )
+    }
+
+    pub fn is_music(self) -> bool {
+        matches!(
+            self,
+            Self::MinimaxMusic3
+                | Self::AceStep15Xl
+                | Self::AceStep15
+                | Self::StableAudio3Medium
+                | Self::StableAudio3SmallMusic
+        )
+    }
+
+    pub fn is_sfx(self) -> bool {
+        matches!(self, Self::StableAudio3SmallSfx | Self::StableAudio3Medium)
     }
 
     pub fn is_image(self) -> bool {
@@ -294,7 +353,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 19] = [
+static CATALOG: [ModelInfo; 25] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
@@ -1024,6 +1083,240 @@ static CATALOG: [ModelInfo; 19] = [
             native_audio_lipsync: true,
             supports_seed: true,
             pinned_frames: true,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "minimax-music-3",
+        provider: ProviderId::MinimaxMusic,
+        display: "MiniMax Music 3 (SGLang-Omni / Self-Hosted)",
+        kind: "music",
+        notes: "Open-weight full-song vocal & instrumental music generator (MiniMax Community License, free commercial <$20M/yr) via SGLang-Omni POST /v1/audio/speech (default http://127.0.0.1:8814). 32 kHz stereo WAV, up to 6 min (9,000 frames @ 25 Hz), Structured Captions (Global Metadata / Vocal Details / Arrangement) + tagged lyrics, deterministic seed, multi-take parallel sweep. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(360),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "acestep-1.5-xl",
+        provider: ProviderId::AceStep,
+        display: "ACE-Step 1.5 XL (MIT / Self-Hosted)",
+        kind: "music",
+        notes: "MIT-licensed 4B LM + 4B/5B DiT music foundation model via ACE-Step Python FastAPI (/release_task) or zero-Python acestep.cpp (/lm + /synth) at default http://127.0.0.1:8815. Up to 10 min stereo (48 kHz on acestep.cpp), 50+ languages, BPM/key/time-sig control, covers, repainting, continuation & LoRA adapters. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(600),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "acestep-1.5",
+        provider: ProviderId::AceStep,
+        display: "ACE-Step 1.5 Standard (MIT / Local Consumer GPU & CPU)",
+        kind: "music",
+        notes: "MIT-licensed lightweight 2B ACE-Step 1.5 (runs locally in <4 GB VRAM or ~7.7 GB GGUF Q8 via acestep.cpp on CPU/CUDA/Vulkan/Metal, default http://127.0.0.1:8815). Up to 10 min stereo, 8-step turbo, covers, repainting & LoRAs. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(600),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "stable-audio-3-medium",
+        provider: ProviderId::StableAudio,
+        display: "Stable Audio 3.0 Medium (Licensed-Data Scores & SFX)",
+        kind: "music",
+        notes: "Stability AI 1.4B licensed-data (Freesound/AudioSparx) music, isolated stems & SFX engine (free commercial <$1M/yr, default http://127.0.0.1:8816). 44.1 kHz stereo SAME-Large, up to 380s (~6.3 min) in ~1.3s on GPU (~6.5 GB VRAM, requires flash-attn), 8 steps, Audio-to-Audio, multi-region inpainting & stackable LoRAs. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(380),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "stable-audio-3-small-music",
+        provider: ProviderId::StableAudio,
+        display: "Stable Audio 3.0 Small-Music (CPU-Capable Scores)",
+        kind: "music",
+        notes: "433M CPU-capable instrumental & ambient score generator (~1.7–2.4 GB RAM, up to 120s, 44.1 kHz stereo, licensed Freesound/AudioSparx data, default http://127.0.0.1:8816). $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(120),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "stable-audio-3-small-sfx",
+        provider: ProviderId::StableAudio,
+        display: "Stable Audio 3.0 Small-SFX (CPU-Capable Foley & SFX)",
+        kind: "sfx",
+        notes: "433M CPU-capable sound effects, risers, impacts & foley generator (~1.7–2.4 GB RAM, 5s SFX in ~0.7s on CPU, up to 120s, 44.1 kHz stereo, licensed Freesound/AudioSparx data, default http://127.0.0.1:8816). $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "clip",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(120),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
             max_keyframes: None,
             quality_param: false,
             transparent_background: false,
@@ -2132,11 +2425,28 @@ mod tests {
             ModelId::MinimaxH3Lipsync,
             ModelId::MinimaxH3Turbo,
             ModelId::MinimaxH3Omni,
+            ModelId::MinimaxMusic3,
+            ModelId::AceStep15Xl,
+            ModelId::AceStep15,
+            ModelId::StableAudio3Medium,
+            ModelId::StableAudio3SmallMusic,
+            ModelId::StableAudio3SmallSfx,
         ] {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 19);
+        assert_eq!(catalog().len(), 25);
+        assert!(ModelId::MinimaxMusic3.is_music());
+        assert!(ModelId::AceStep15Xl.is_music());
+        assert!(ModelId::StableAudio3Medium.is_music());
+        assert!(ModelId::StableAudio3Medium.is_sfx());
+        assert!(ModelId::StableAudio3SmallSfx.is_sfx());
+        assert_eq!(ModelId::parse("music3").unwrap(), ModelId::MinimaxMusic3);
+        assert_eq!(ModelId::parse("acestep-xl").unwrap(), ModelId::AceStep15Xl);
+        assert_eq!(
+            ModelId::parse("sa3-sfx").unwrap(),
+            ModelId::StableAudio3SmallSfx
+        );
         assert!(ModelId::Gemini38FlashTts.is_speech());
         assert!(ModelId::GrokTts.is_speech());
         assert!(ModelId::LocalTts.is_speech());

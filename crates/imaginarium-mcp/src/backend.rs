@@ -50,6 +50,10 @@ pub trait Backend: Send + Sync {
     async fn import_media(&self, args: &Value) -> Result<Value>;
     /// Synthesize speech/narration audio into the media library.
     async fn speech_generate(&self, args: &Value) -> Result<Value>;
+    /// Generate open-weight vocal/instrumental music into the media library.
+    async fn music_generate(&self, args: &Value) -> Result<Value>;
+    /// Generate open-weight SFX/foley/risers into the media library.
+    async fn sfx_generate(&self, args: &Value) -> Result<Value>;
     /// Analyze audio BPM, downbeats, energy curve, sections, and beat-locked shots.
     async fn analyze_audio(&self, args: &Value) -> Result<Value>;
     /// Slice an exact audio window into the media library (for H3 Lip-Sync / Ref2VA).
@@ -715,6 +719,110 @@ impl Backend for LocalBackend {
         Ok(serde_json::to_value(res)?)
     }
 
+    async fn music_generate(&self, args: &Value) -> Result<Value> {
+        let style = args["style"]
+            .as_str()
+            .or_else(|| args["prompt"].as_str())
+            .or_else(|| args["caption"].as_str())
+            .ok_or_else(|| anyhow!("style required"))?
+            .to_string();
+        let model = parse_model(args["model"].as_str(), "minimax-music-3")?;
+        let reference_audio = match args["reference_audio"].as_str() {
+            Some(s) if !s.trim().is_empty() => {
+                let (p, _) = resolve_local_or_library_path(s, &self.library.root)?;
+                Some(imaginarium_core::MediaRef::Path {
+                    path: p.display().to_string(),
+                })
+            }
+            _ => None,
+        };
+        let jobs = self.jobs()?;
+        let res = self
+            .router
+            .music_generate(
+                imaginarium_core::MusicGenerateRequest {
+                    model,
+                    style,
+                    lyrics: args["lyrics"].as_str().map(str::to_string),
+                    instrumental: args["instrumental"].as_bool().unwrap_or(false),
+                    duration_s: args["duration_s"]
+                        .as_f64()
+                        .or_else(|| args["duration"].as_f64()),
+                    bpm: args["bpm"].as_u64().map(|v| v as u32),
+                    key_scale: args["key_scale"]
+                        .as_str()
+                        .or_else(|| args["key"].as_str())
+                        .map(str::to_string),
+                    time_signature: args["time_signature"].as_str().map(str::to_string),
+                    vocal_language: args["vocal_language"]
+                        .as_str()
+                        .or_else(|| args["language"].as_str())
+                        .map(str::to_string),
+                    n: args["n"].as_u64().map(|v| v as u32).unwrap_or(1),
+                    seed: args["seed"].as_u64(),
+                    steps: args["steps"].as_u64().map(|v| v as u32),
+                    thinking: args["thinking"].as_bool(),
+                    reference_audio,
+                    init_noise_level: args["init_noise_level"].as_f64().map(|v| v as f32),
+                    repaint_start_s: args["repaint_start_s"].as_f64(),
+                    repaint_end_s: args["repaint_end_s"].as_f64(),
+                    output_format: args["output_format"]
+                        .as_str()
+                        .or_else(|| args["format"].as_str())
+                        .map(str::to_string),
+                },
+                &self.library,
+                Some(&jobs),
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
+        Ok(serde_json::to_value(res)?)
+    }
+
+    async fn sfx_generate(&self, args: &Value) -> Result<Value> {
+        let prompt = args["prompt"]
+            .as_str()
+            .ok_or_else(|| anyhow!("prompt required"))?
+            .to_string();
+        let model = parse_model(args["model"].as_str(), "stable-audio-3-small-sfx")?;
+        let init_audio = match args["init_audio"].as_str() {
+            Some(s) if !s.trim().is_empty() => {
+                let (p, _) = resolve_local_or_library_path(s, &self.library.root)?;
+                Some(imaginarium_core::MediaRef::Path {
+                    path: p.display().to_string(),
+                })
+            }
+            _ => None,
+        };
+        let jobs = self.jobs()?;
+        let res = self
+            .router
+            .sfx_generate(
+                imaginarium_core::SfxGenerateRequest {
+                    model,
+                    prompt,
+                    negative_prompt: args["negative_prompt"].as_str().map(str::to_string),
+                    duration_s: args["duration_s"]
+                        .as_f64()
+                        .or_else(|| args["duration"].as_f64())
+                        .unwrap_or(5.0),
+                    steps: args["steps"].as_u64().map(|v| v as u32),
+                    cfg_scale: args["cfg_scale"].as_f64().map(|v| v as f32),
+                    n: args["n"].as_u64().map(|v| v as u32).unwrap_or(1),
+                    seed: args["seed"].as_u64(),
+                    init_audio,
+                    init_noise_level: args["init_noise_level"].as_f64().map(|v| v as f32),
+                    inpaint_start_s: args["inpaint_start_s"].as_f64(),
+                    inpaint_end_s: args["inpaint_end_s"].as_f64(),
+                },
+                &self.library,
+                Some(&jobs),
+            )
+            .await
+            .map_err(|e| anyhow!(e))?;
+        Ok(serde_json::to_value(res)?)
+    }
+
     async fn analyze_audio(&self, args: &Value) -> Result<Value> {
         let source = args["source"]
             .as_str()
@@ -1008,6 +1116,14 @@ impl Backend for ProxyBackend {
 
     async fn speech_generate(&self, args: &Value) -> Result<Value> {
         self.post("/v1/audio/speech", args.clone()).await
+    }
+
+    async fn music_generate(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio/music", args.clone()).await
+    }
+
+    async fn sfx_generate(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio/sfx", args.clone()).await
     }
 
     async fn analyze_audio(&self, args: &Value) -> Result<Value> {

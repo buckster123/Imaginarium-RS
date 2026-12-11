@@ -488,6 +488,97 @@ enum AudioCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Generate open-weight vocal/instrumental music (MiniMax-Music3, ACE-Step 1.5/XL, Stable Audio 3) into library:{job_id}
+    Music {
+        /// Style description or MiniMax-Music3 3-tier Structured Caption
+        #[arg(short, long)]
+        style: String,
+        /// Optional inline lyrics with [Verse]/[Chorus] tags on separate lines
+        #[arg(long)]
+        lyrics: Option<String>,
+        /// Optional path to a lyrics.txt file
+        #[arg(long)]
+        lyrics_file: Option<PathBuf>,
+        /// Model: minimax-music-3 (default), acestep-1.5-xl, acestep-1.5, sa3-medium, sa3-small-music
+        #[arg(long, default_value = "minimax-music-3")]
+        model: String,
+        /// Pure instrumental (no vocals)
+        #[arg(long)]
+        instrumental: bool,
+        /// Target duration in seconds
+        #[arg(long = "duration")]
+        duration_s: Option<f64>,
+        /// Explicit tempo in BPM (ACE-Step)
+        #[arg(long)]
+        bpm: Option<u32>,
+        /// Musical key/scale e.g. "C Major" or "Am" (ACE-Step)
+        #[arg(long)]
+        key: Option<String>,
+        /// Time signature e.g. "4/4" (ACE-Step)
+        #[arg(long)]
+        time_sig: Option<String>,
+        /// Vocal language code e.g. en, ja, zh (ACE-Step)
+        #[arg(long)]
+        lang: Option<String>,
+        /// Number of parallel candidate takes (1..=8, deterministic seed + i sweep)
+        #[arg(short = 'n', long, default_value_t = 1)]
+        takes: u32,
+        /// Optional reproducible base seed
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Optional DiT steps override
+        #[arg(long)]
+        steps: Option<u32>,
+        /// Optional reference audio (library:{job_id} or local path) for covers/repainting/continuation
+        #[arg(long = "ref")]
+        reference_audio: Option<String>,
+        /// Output format preference: wav (default), mp3, or flac
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate open-weight SFX, foley, risers & ambient beds (Stable Audio 3.0 Small-SFX / Medium) into library:{job_id}
+    Sfx {
+        /// Sound description (prefix "TrackType: SFX, " for best results)
+        #[arg(short, long)]
+        prompt: String,
+        /// Optional negative prompt (Stable Audio 3 -base checkpoints)
+        #[arg(long)]
+        negative: Option<String>,
+        /// Model: stable-audio-3-small-sfx (default) or stable-audio-3-medium
+        #[arg(long, default_value = "stable-audio-3-small-sfx")]
+        model: String,
+        /// Clip duration in seconds (default 5.0)
+        #[arg(long = "duration", default_value_t = 5.0)]
+        duration_s: f64,
+        /// Diffusion steps (default 8)
+        #[arg(long)]
+        steps: Option<u32>,
+        /// CFG scale (default 1.0 for post-trained)
+        #[arg(long)]
+        cfg_scale: Option<f32>,
+        /// Number of candidate variations (1..=8)
+        #[arg(short = 'n', long, default_value_t = 1)]
+        takes: u32,
+        /// Optional reproducible base seed
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Optional seed audio (library:{job_id} or local path) for Audio-to-Audio or inpainting
+        #[arg(long)]
+        init_audio: Option<String>,
+        /// Audio-to-audio noise level (0.0..=1.0)
+        #[arg(long)]
+        init_noise: Option<f32>,
+        /// Inpainting window start (seconds)
+        #[arg(long)]
+        inpaint_start: Option<f64>,
+        /// Inpainting window end (seconds)
+        #[arg(long)]
+        inpaint_end: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -1639,6 +1730,125 @@ async fn main() -> Result<()> {
                             println!("  [{i}] local={}", a.local_path.as_deref().unwrap_or("-"));
                         }
                     }
+                }
+                AudioCmd::Music {
+                    style,
+                    lyrics,
+                    lyrics_file,
+                    model,
+                    instrumental,
+                    duration_s,
+                    bpm,
+                    key,
+                    time_sig,
+                    lang,
+                    takes,
+                    seed,
+                    steps,
+                    reference_audio,
+                    format,
+                    json,
+                } => {
+                    let model = ModelId::parse(model)?;
+                    let lyrics_text = if let Some(path) = lyrics_file {
+                        Some(
+                            std::fs::read_to_string(path)
+                                .with_context(|| format!("read lyrics file {}", path.display()))?,
+                        )
+                    } else {
+                        lyrics.clone()
+                    };
+                    let ref_media = match reference_audio.as_deref() {
+                        Some(s) => {
+                            let (p, _) = resolve_cli_media_path(s, &cfg.library_dir())?;
+                            Some(MediaRef::Path {
+                                path: p.display().to_string(),
+                            })
+                        }
+                        None => None,
+                    };
+                    let client = ProviderRouter::from_config(cfg.clone());
+                    let library = Library::new(cfg.library_dir());
+                    let store = JobStore::open(&cfg.db_path())?;
+                    let result = client
+                        .music_generate(
+                            imaginarium_core::MusicGenerateRequest {
+                                model,
+                                style: style.clone(),
+                                lyrics: lyrics_text,
+                                instrumental: *instrumental,
+                                duration_s: *duration_s,
+                                bpm: *bpm,
+                                key_scale: key.clone(),
+                                time_signature: time_sig.clone(),
+                                vocal_language: lang.clone(),
+                                n: *takes,
+                                seed: *seed,
+                                steps: *steps,
+                                thinking: None,
+                                reference_audio: ref_media,
+                                init_noise_level: None,
+                                repaint_start_s: None,
+                                repaint_end_s: None,
+                                output_format: format.clone(),
+                            },
+                            &library,
+                            Some(&store),
+                        )
+                        .await
+                        .context("open-weight music generation failed")?;
+                    print_job_result(&result, *json)?;
+                }
+                AudioCmd::Sfx {
+                    prompt,
+                    negative,
+                    model,
+                    duration_s,
+                    steps,
+                    cfg_scale,
+                    takes,
+                    seed,
+                    init_audio,
+                    init_noise,
+                    inpaint_start,
+                    inpaint_end,
+                    json,
+                } => {
+                    let model = ModelId::parse(model)?;
+                    let init_media = match init_audio.as_deref() {
+                        Some(s) => {
+                            let (p, _) = resolve_cli_media_path(s, &cfg.library_dir())?;
+                            Some(MediaRef::Path {
+                                path: p.display().to_string(),
+                            })
+                        }
+                        None => None,
+                    };
+                    let client = ProviderRouter::from_config(cfg.clone());
+                    let library = Library::new(cfg.library_dir());
+                    let store = JobStore::open(&cfg.db_path())?;
+                    let result = client
+                        .sfx_generate(
+                            imaginarium_core::SfxGenerateRequest {
+                                model,
+                                prompt: prompt.clone(),
+                                negative_prompt: negative.clone(),
+                                duration_s: *duration_s,
+                                steps: *steps,
+                                cfg_scale: *cfg_scale,
+                                n: *takes,
+                                seed: *seed,
+                                init_audio: init_media,
+                                init_noise_level: *init_noise,
+                                inpaint_start_s: *inpaint_start,
+                                inpaint_end_s: *inpaint_end,
+                            },
+                            &library,
+                            Some(&store),
+                        )
+                        .await
+                        .context("SFX generation failed")?;
+                    print_job_result(&result, *json)?;
                 }
             }
         }
