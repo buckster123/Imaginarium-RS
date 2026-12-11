@@ -72,7 +72,12 @@
 
       <div class="insp-body">
         <div class="insp-preview">
-          <audio v-if="looksAudio(selected)" style="width: 100%" controls :src="src(selected)" />
+          <audio
+            v-if="looksAudio(selected)"
+            style="width: 100%"
+            controls
+            :src="src(selected, activeIdx)"
+          />
           <video v-else-if="looksVideo(selected)" class="insp-media" controls :src="src(selected)" />
           <img
             v-else
@@ -195,7 +200,13 @@ function assetExt(a) {
 function looksAudio(j) {
   const m = String(j.mode || '').toLowerCase()
   const a = j.assets?.[0]
-  return m.includes('speech') || a?.kind === 'audio' || /\.(wav|mp3|ogg|flac)$/i.test(a?.local_path || '')
+  return (
+    m.includes('speech') ||
+    m.includes('music') ||
+    m.includes('sfx') ||
+    a?.kind === 'audio' ||
+    /\.(wav|mp3|ogg|flac)$/i.test(a?.local_path || '')
+  )
 }
 function looksVideo(j) {
   const m = String(j.mode || '').toLowerCase()

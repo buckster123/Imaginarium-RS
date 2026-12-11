@@ -62,6 +62,10 @@ export const api = {
     request('/v1/videos/extensions', { method: 'POST', body: JSON.stringify(body) }),
   speechGen: (body) =>
     request('/v1/audio/speech', { method: 'POST', body: JSON.stringify(body) }),
+  musicGen: (body) =>
+    request('/v1/audio/music', { method: 'POST', body: JSON.stringify(body) }),
+  sfxGen: (body) =>
+    request('/v1/audio/sfx', { method: 'POST', body: JSON.stringify(body) }),
   audioAnalyze: (body) =>
     request('/v1/audio/analyze', { method: 'POST', body: JSON.stringify(body) }),
   audioSlice: (body) =>
