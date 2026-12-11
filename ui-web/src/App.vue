@@ -19,8 +19,16 @@
         >
           <span class="nav-ico" aria-hidden="true">{{ t.icon }}</span>
           {{ t.label }}
+          <span v-if="t.id === 'screening' && pendingReviews > 0" class="nav-badge">{{ pendingReviews }}</span>
         </button>
       </nav>
+      <div v-else-if="screeningOnly" class="seg nav-seg">
+        <span class="seg-btn active">
+          <span class="nav-ico" aria-hidden="true">🎬</span>
+          LAN Screening Room
+          <span v-if="pendingReviews > 0" class="nav-badge">{{ pendingReviews }}</span>
+        </span>
+      </div>
 
       <div class="top-right" v-if="authed">
         <span v-if="globalBusy" class="badge run pulse">● {{ busyLabel || 'working…' }}</span>
@@ -38,10 +46,20 @@
         <span class="badge mono hide-sm" title="Node health">{{ healthLabel }}</span>
         <button class="btn btn-sm btn-ghost" @click="logout" title="Clear session token">Lock</button>
       </div>
+      <div class="top-right" v-else-if="screeningOnly">
+        <span class="badge done hide-sm">Local LAN · View &amp; Feedback</span>
+        <span class="badge mono hide-sm" title="Node health">{{ healthLabel }}</span>
+        <button class="btn btn-sm btn-ghost" @click="showUnlockGate = true">Full Studio</button>
+      </div>
     </header>
 
     <main class="main" :class="{ padded: isPaddedTab }">
-      <TokenGate v-if="!authed" @unlocked="onUnlock" />
+      <TokenGate v-if="(!authed && !screeningOnly) || showUnlockGate" @unlocked="onUnlock" />
+      <ScreeningRoom
+        v-else-if="screeningOnly"
+        :initial-review-id="initialReviewId"
+        @pending-count="pendingReviews = $event"
+      />
       <template v-else>
         <ImageStudio
           v-show="tab === 'image'"
@@ -77,7 +95,12 @@
           @chain="handleChain"
           @chain-consumed="craftChain = null"
         />
-        <LibraryView v-if="tab === 'library'" />
+        <ScreeningRoom
+          v-if="tab === 'screening'"
+          :initial-review-id="initialReviewId"
+          @pending-count="pendingReviews = $event"
+        />
+        <LibraryView v-else-if="tab === 'library'" />
         <JobBoard v-else-if="tab === 'jobs'" :flash="flashJob" @select="selectedJob = $event" />
         <SettingsView v-else-if="tab === 'settings'" />
       </template>
@@ -97,6 +120,7 @@ import VideoStudio from './components/VideoStudio.vue'
 import VoiceStudio from './components/VoiceStudio.vue'
 import AudioStudio from './components/AudioStudio.vue'
 import CraftShell from './components/CraftShell.vue'
+import ScreeningRoom from './components/ScreeningRoom.vue'
 import JobBoard from './components/JobBoard.vue'
 import LibraryView from './components/LibraryView.vue'
 import SettingsView from './components/SettingsView.vue'
@@ -108,12 +132,17 @@ const tabs = [
   { id: 'voice', label: 'Voice', icon: '🎙' },
   { id: 'audio', label: 'Audio', icon: '🎵' },
   { id: 'craft', label: 'Craft', icon: '✎' },
+  { id: 'screening', label: 'Screening', icon: '🎬' },
   { id: 'library', label: 'Library', icon: '⊞' },
   { id: 'jobs', label: 'Jobs', icon: '≡' },
   { id: 'settings', label: 'Settings', icon: '⚙' },
 ]
 
 const authed = ref(false)
+const screeningOnly = ref(false)
+const showUnlockGate = ref(false)
+const pendingReviews = ref(0)
+const initialReviewId = ref('')
 const tab = ref('image')
 const healthLabel = ref('…')
 const providers = ref([])
@@ -127,7 +156,9 @@ const craftChain = ref(null)
 const imageRef = ref(null)
 const videoRef = ref(null)
 
-const isPaddedTab = computed(() => !authed.value || tab.value === 'settings')
+const isPaddedTab = computed(
+  () => ((!authed.value && !screeningOnly.value) || showUnlockGate.value) || tab.value === 'settings'
+)
 
 function providerLabel(id) {
   const map = {
@@ -162,21 +193,39 @@ async function fetchProviders() {
 }
 
 async function tryAuth() {
+  const hash = window.location.hash || ''
+  const match = hash.match(/^#\/screening(?:\/([A-Za-z0-9_-]+))?/)
+  if (match) {
+    tab.value = 'screening'
+    if (match[1]) initialReviewId.value = match[1]
+  }
   if (!getToken()) {
     try {
       const data = await api.models()
       providers.value = Array.isArray(data?.providers) ? data.providers : []
       authed.value = true
+      screeningOnly.value = false
       return
     } catch {
-      authed.value = false
-      return
+      // Probe LAN-only Screening Room access (strict RFC1918 view + feedback mode)
+      try {
+        await api.reviews(1)
+        screeningOnly.value = true
+        authed.value = false
+        tab.value = 'screening'
+        return
+      } catch {
+        authed.value = false
+        screeningOnly.value = false
+        return
+      }
     }
   }
   try {
     const data = await api.models()
     providers.value = Array.isArray(data?.providers) ? data.providers : []
     authed.value = true
+    screeningOnly.value = false
   } catch (e) {
     if (e.status === 401) {
       clearToken()
@@ -190,6 +239,8 @@ async function tryAuth() {
 
 async function onUnlock() {
   authed.value = true
+  screeningOnly.value = false
+  showUnlockGate.value = false
   toastOk('Studio unlocked')
   await Promise.all([probe(), fetchProviders()])
 }
@@ -362,6 +413,20 @@ onUnmounted(() => {
   font-size: 0.8em;
   margin-right: 0.22rem;
   opacity: 0.85;
+}
+.nav-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  margin-left: 0.32rem;
+  border-radius: 999px;
+  background: var(--gold);
+  color: #161005;
+  font-size: 0.7rem;
+  font-weight: 800;
 }
 
 .top-right {

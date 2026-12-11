@@ -113,6 +113,8 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
             let limit = crate::args::u32_or(args, "limit", 20)? as usize;
             backend.jobs_list(limit).await
         }
+        "imaginarium_review_create" => backend.review_create(args).await,
+        "imaginarium_review_wait" => backend.review_wait(args).await,
         other => Err(anyhow::anyhow!("unknown tool: {other}")),
     }
 }

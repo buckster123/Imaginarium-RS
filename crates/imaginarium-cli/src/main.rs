@@ -85,6 +85,9 @@ enum Commands {
     /// Local library helpers
     #[command(subcommand)]
     Library(LibraryCmd),
+    /// Local LAN Screening Room reviews (create, list, wait for comfy-chair verdict)
+    #[command(subcommand)]
+    Review(ReviewCmd),
     /// Run MCP server (Phase 4 stub)
     Mcp {
         /// Proxy all tools to a remote Imaginarium node
@@ -98,6 +101,62 @@ enum Commands {
         /// Allow unauthenticated requests only when bind is loopback
         #[arg(long)]
         allow_localhost_no_auth: bool,
+        /// Allow tokenless Screening Room viewing & feedback strictly from RFC1918 private LAN peers
+        #[arg(long)]
+        allow_lan_review_no_auth: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ReviewCmd {
+    /// Create a Screening Room review batch from a JSON spec file or inline --item entries
+    Create {
+        /// Path to a JSON CreateReviewRequest file (recommended for multi-item batches)
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Short title (required unless --spec provides it)
+        #[arg(long)]
+        title: Option<String>,
+        /// Optional question for the reviewer
+        #[arg(long)]
+        question: Option<String>,
+        /// Inline item in 'label|source' or 'id|label|source' format (repeatable)
+        #[arg(long = "item")]
+        items: Vec<String>,
+        /// Single-winner mode (default allows multiple picks)
+        #[arg(long)]
+        single_select: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List recent Screening Room batches
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a single review session and its verdict
+    Get { review_id: String },
+    /// Block until the reviewer submits a verdict in the Screening Room (or timeout)
+    Wait {
+        review_id: String,
+        /// Maximum seconds to wait (default 3600 = 1 hour)
+        #[arg(long, default_value_t = 3600)]
+        timeout: u64,
+    },
+    /// Submit a verdict from CLI (useful for testing or quick overrides)
+    Decide {
+        review_id: String,
+        /// approved | revise | rejected
+        #[arg(long)]
+        verdict: String,
+        /// Selected candidate item IDs (repeatable)
+        #[arg(long = "pick")]
+        picks: Vec<String>,
+        /// Optional feedback note
+        #[arg(long)]
+        note: Option<String>,
     },
 }
 
@@ -2127,13 +2186,166 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Review(ref rcmd) => {
+            let cfg = load_cfg(&cli)?;
+            let store = imaginarium_core::reviews::ReviewStore::open(&cfg.db_path())?;
+            match rcmd {
+                ReviewCmd::Create {
+                    spec,
+                    title,
+                    question,
+                    items,
+                    single_select,
+                    json,
+                } => {
+                    let req: imaginarium_core::reviews::CreateReviewRequest =
+                        if let Some(spec_path) = spec {
+                            let raw = std::fs::read_to_string(spec_path).with_context(|| {
+                                format!("reading review spec {}", spec_path.display())
+                            })?;
+                            serde_json::from_str(&raw).context("parsing review spec JSON")?
+                        } else {
+                            let title = title
+                                .clone()
+                                .ok_or_else(|| anyhow::anyhow!("--title or --spec is required"))?;
+                            let parsed_items: Vec<imaginarium_core::reviews::CreateReviewItem> =
+                                items
+                                    .iter()
+                                    .map(|s| {
+                                        let parts: Vec<&str> = s.splitn(3, '|').collect();
+                                        match parts.as_slice() {
+                                            [id, label, src] => {
+                                                imaginarium_core::reviews::CreateReviewItem {
+                                                    id: Some((*id).trim().to_string()),
+                                                    label: (*label).trim().to_string(),
+                                                    subtitle: None,
+                                                    group: None,
+                                                    kind: None,
+                                                    source: Some((*src).trim().to_string()),
+                                                    inline_text: None,
+                                                    notes: None,
+                                                }
+                                            }
+                                            [label, src] => {
+                                                imaginarium_core::reviews::CreateReviewItem {
+                                                    id: None,
+                                                    label: (*label).trim().to_string(),
+                                                    subtitle: None,
+                                                    group: None,
+                                                    kind: None,
+                                                    source: Some((*src).trim().to_string()),
+                                                    inline_text: None,
+                                                    notes: None,
+                                                }
+                                            }
+                                            _ => imaginarium_core::reviews::CreateReviewItem {
+                                                id: None,
+                                                label: s.trim().to_string(),
+                                                subtitle: None,
+                                                group: None,
+                                                kind: None,
+                                                source: Some(s.trim().to_string()),
+                                                inline_text: None,
+                                                notes: None,
+                                            },
+                                        }
+                                    })
+                                    .collect();
+                            imaginarium_core::reviews::CreateReviewRequest {
+                                title,
+                                question: question.clone(),
+                                allow_multi_select: !single_select,
+                                items: parsed_items,
+                            }
+                        };
+                    let rec = store.create(req, &cfg.library_dir())?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!("review_id: {}", rec.review_id);
+                        println!("title:     {}", rec.title);
+                        println!("items:     {}", rec.items.len());
+                        println!("screen:    /#/screening/{}", rec.review_id);
+                    }
+                }
+                ReviewCmd::List { limit, json } => {
+                    let list = store.list_recent(*limit)?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else if list.is_empty() {
+                        println!("(no reviews)");
+                    } else {
+                        for r in list {
+                            let picks = r
+                                .decision
+                                .as_ref()
+                                .map(|d| d.selected_ids.join(","))
+                                .unwrap_or_default();
+                            println!(
+                                "{}  {:8}  {} ({} items){}",
+                                r.review_id,
+                                r.status.as_str(),
+                                r.title,
+                                r.items.len(),
+                                if picks.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!("  picks=[{picks}]")
+                                }
+                            );
+                        }
+                    }
+                }
+                ReviewCmd::Get { review_id } => {
+                    let rec = store
+                        .get(review_id)?
+                        .ok_or_else(|| anyhow::anyhow!("review not found: {review_id}"))?;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+                ReviewCmd::Wait { review_id, timeout } => {
+                    let deadline =
+                        tokio::time::Instant::now() + std::time::Duration::from_secs(*timeout);
+                    loop {
+                        let rec = store
+                            .get(review_id)?
+                            .ok_or_else(|| anyhow::anyhow!("review not found: {review_id}"))?;
+                        if rec.status.is_decided() || tokio::time::Instant::now() >= deadline {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(
+                                    &imaginarium_core::reviews::redact_for_client(rec)
+                                )?
+                            );
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    }
+                }
+                ReviewCmd::Decide {
+                    review_id,
+                    verdict,
+                    picks,
+                    note,
+                } => {
+                    let v = imaginarium_core::reviews::ReviewStatus::parse_verdict(verdict)?;
+                    let rec = store.decide(review_id, v, picks.clone(), note.clone())?;
+                    println!("{}", serde_json::to_string_pretty(&rec)?);
+                }
+            }
+        }
         Commands::Serve {
             ref bind,
             allow_localhost_no_auth,
+            allow_lan_review_no_auth,
         } => {
             let cfg = load_cfg(&cli)?;
-            imaginarium_server::serve_from_config(cfg, Some(bind.clone()), allow_localhost_no_auth)
-                .await?;
+            imaginarium_server::serve_from_config(
+                cfg,
+                Some(bind.clone()),
+                allow_localhost_no_auth,
+                allow_lan_review_no_auth,
+            )
+            .await?;
         }
     }
 

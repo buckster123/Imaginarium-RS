@@ -2,11 +2,13 @@
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use futures_util::stream::Stream;
 use imaginarium_core::client::{
     ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest, ImageUpscaleRequest,
     ResponseFormat, VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
@@ -23,6 +25,8 @@ use imaginarium_core::tokens::TokenScope;
 use imaginarium_core::types::{JobId, JobMode, JobResult, JobStatus, MediaRef};
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::convert::Infallible;
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::auth::{health, require_auth};
 use crate::{job_content_path, AppState};
@@ -61,6 +65,14 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/craft/svg/render", post(craft_svg_render))
         .route("/v1/tokens", get(tokens_list).post(tokens_create))
         .route("/v1/tokens/{id}", delete(tokens_revoke))
+        .route("/v1/reviews", get(reviews_list).post(reviews_create))
+        .route("/v1/reviews/events", get(reviews_events))
+        .route("/v1/reviews/{id}", get(reviews_get).delete(reviews_delete))
+        .route("/v1/reviews/{id}/decide", post(reviews_decide))
+        .route(
+            "/v1/reviews/{id}/items/{index}/content",
+            get(reviews_item_content),
+        )
         .route_layer(axum::middleware::from_fn_with_state(
             state.clone(),
             require_auth,
@@ -1581,6 +1593,246 @@ async fn tokens_revoke(State(state): State<AppState>, Path(id): Path<String>) ->
     }
 }
 
+// ── Screening Room (/v1/reviews*) ──────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct ReviewsListQuery {
+    limit: Option<usize>,
+}
+
+async fn reviews_list(
+    State(state): State<AppState>,
+    Query(q): Query<ReviewsListQuery>,
+) -> Response {
+    let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
+        Ok(s) => s,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match store.list_recent(q.limit.unwrap_or(30)) {
+        Ok(list) => {
+            let redacted: Vec<_> = list
+                .into_iter()
+                .map(imaginarium_core::reviews::redact_for_client)
+                .collect();
+            Json(json!({ "ok": true, "reviews": redacted })).into_response()
+        }
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn reviews_create(
+    State(state): State<AppState>,
+    Json(body): Json<imaginarium_core::reviews::CreateReviewRequest>,
+) -> Response {
+    let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
+        Ok(s) => s,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match store.create(body, &state.cfg.library_dir()) {
+        Ok(rec) => {
+            let _ = state.review_tx.send(format!("created:{}", rec.review_id));
+            Json(json!({
+                "ok": true,
+                "review": imaginarium_core::reviews::redact_for_client(rec),
+            }))
+            .into_response()
+        }
+        Err(e) => client_err(e),
+    }
+}
+
+async fn reviews_get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
+        Ok(s) => s,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match store.get(&id) {
+        Ok(Some(rec)) => Json(json!({
+            "ok": true,
+            "review": imaginarium_core::reviews::redact_for_client(rec),
+        }))
+        .into_response(),
+        Ok(None) => err_response(StatusCode::NOT_FOUND, format!("review not found: {id}")),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn reviews_delete(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
+        Ok(s) => s,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match store.delete(&id) {
+        Ok(true) => {
+            let _ = state.review_tx.send(format!("deleted:{id}"));
+            Json(json!({ "ok": true, "deleted": id })).into_response()
+        }
+        Ok(false) => err_response(StatusCode::NOT_FOUND, format!("review not found: {id}")),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ReviewDecideBody {
+    verdict: String,
+    #[serde(default)]
+    selected_ids: Vec<String>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn reviews_decide(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ReviewDecideBody>,
+) -> Response {
+    let verdict = match imaginarium_core::reviews::ReviewStatus::parse_verdict(&body.verdict) {
+        Ok(v) => v,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
+        Ok(s) => s,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match store.decide(&id, verdict, body.selected_ids, body.note) {
+        Ok(rec) => {
+            let _ = state.review_tx.send(format!("decided:{id}"));
+            Json(json!({
+                "ok": true,
+                "review": imaginarium_core::reviews::redact_for_client(rec),
+            }))
+            .into_response()
+        }
+        Err(e) => client_err(e),
+    }
+}
+
+async fn reviews_item_content(
+    State(state): State<AppState>,
+    Path((id, index)): Path<(String, usize)>,
+    headers: HeaderMap,
+) -> Response {
+    let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
+        Ok(s) => s,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let rec = match store.get(&id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return err_response(StatusCode::NOT_FOUND, format!("review not found: {id}")),
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let Some(item) = rec.items.get(index) else {
+        return err_response(StatusCode::NOT_FOUND, "review item index out of range");
+    };
+    let Some(ref path_str) = item.file_path else {
+        return err_response(StatusCode::NOT_FOUND, "review item has no media file");
+    };
+    let path = std::path::Path::new(path_str);
+    let ct = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| imaginarium_core::library::mime_for_ext(&e.to_ascii_lowercase()))
+        .unwrap_or("application/octet-stream");
+    let range = headers.get(RANGE).and_then(|v| v.to_str().ok());
+    stream_file_range(path, ct, range).await
+}
+
+/// Stream a local file with optional HTTP `Range: bytes=start-end` (206 Partial Content)
+/// so audio and video scrubbing works smoothly in LAN browsers.
+async fn stream_file_range(
+    path: &std::path::Path,
+    content_type: &'static str,
+    range_header: Option<&str>,
+) -> Response {
+    let meta = match tokio::fs::metadata(path).await {
+        Ok(m) => m,
+        Err(e) => return err_response(StatusCode::NOT_FOUND, e),
+    };
+    let total = meta.len();
+    if let Some(range_str) = range_header {
+        if let Some((start, end)) = parse_byte_range(range_str, total) {
+            let len = end - start + 1;
+            let mut file = match tokio::fs::File::open(path).await {
+                Ok(f) => f,
+                Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+            };
+            if let Err(e) = file.seek(std::io::SeekFrom::Start(start)).await {
+                return err_response(StatusCode::INTERNAL_SERVER_ERROR, e);
+            }
+            let limited = file.take(len);
+            let mut res = Response::new(Body::from_stream(tokio_util::io::ReaderStream::new(
+                limited,
+            )));
+            *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+            res.headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            res.headers_mut()
+                .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
+                res.headers_mut().insert(CONTENT_LENGTH, v);
+            }
+            if let Ok(v) = HeaderValue::from_str(&format!("bytes {start}-{end}/{total}")) {
+                res.headers_mut().insert(CONTENT_RANGE, v);
+            }
+            return res;
+        }
+    }
+    let mut res = stream_file(path, content_type).await;
+    res.headers_mut()
+        .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    res
+}
+
+fn parse_byte_range(header: &str, total: u64) -> Option<(u64, u64)> {
+    if total == 0 {
+        return None;
+    }
+    let spec = header.trim().strip_prefix("bytes=")?;
+    let first = spec.split(',').next()?.trim();
+    let (start_s, end_s) = first.split_once('-')?;
+    if start_s.is_empty() {
+        let suffix: u64 = end_s.parse().ok()?;
+        if suffix == 0 {
+            return None;
+        }
+        let start = total.saturating_sub(suffix);
+        return Some((start, total - 1));
+    }
+    let start: u64 = start_s.parse().ok()?;
+    if start >= total {
+        return None;
+    }
+    let end = if end_s.is_empty() {
+        total - 1
+    } else {
+        end_s.parse::<u64>().ok()?.min(total - 1)
+    };
+    if end < start {
+        return None;
+    }
+    Some((start, end))
+}
+
+async fn reviews_events(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = std::result::Result<Event, Infallible>>> {
+    let rx = state.review_tx.subscribe();
+    let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+        match rx.recv().await {
+            Ok(msg) => Some((Ok(Event::default().event("review").data(msg)), rx)),
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                Some((Ok(Event::default().event("review").data("changed")), rx))
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
+        }
+    });
+    Sse::new(stream).keep_alive(
+        KeepAlive::new()
+            .interval(std::time::Duration::from_secs(15))
+            .text("ping"),
+    )
+}
+
 // end routes
 
 #[cfg(test)]
@@ -1604,5 +1856,23 @@ mod tests {
         );
         let got = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&got[..], &data[..]);
+    }
+
+    #[tokio::test]
+    async fn stream_file_range_serves_partial_content_for_media_scrubbing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("track.wav");
+        let data: Vec<u8> = (0u8..=255).cycle().take(4096).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let res = stream_file_range(&path, "audio/wav", Some("bytes=100-199")).await;
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(res.headers().get(CONTENT_LENGTH).unwrap(), "100");
+        assert_eq!(
+            res.headers().get(CONTENT_RANGE).unwrap(),
+            "bytes 100-199/4096"
+        );
+        let got = to_bytes(res.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(&got[..], &data[100..200]);
     }
 }

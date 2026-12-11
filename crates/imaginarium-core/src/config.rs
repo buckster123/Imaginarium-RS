@@ -405,6 +405,11 @@ pub struct ServerConfig {
     pub bind: String,
     #[serde(default)]
     pub allow_localhost_no_auth: bool,
+    /// Opt-in tokenless access for RFC1918 private LAN peers (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`, `127.x.x.x`)
+    /// strictly scoped to Screening Room viewing & feedback routes (`/v1/reviews*` read/decide/media only).
+    /// NEVER grants access to generation, craft, token, or paid API routes.
+    #[serde(default)]
+    pub allow_lan_review_no_auth: bool,
     /// Env var for shared node/admin token (ApexOS AGENTD_TOKEN analogue).
     #[serde(default = "default_node_token_env")]
     pub node_token_env: String,
@@ -511,6 +516,7 @@ impl Default for ServerConfig {
         Self {
             bind: default_bind(),
             allow_localhost_no_auth: false,
+            allow_lan_review_no_auth: false,
             node_token_env: default_node_token_env(),
         }
     }

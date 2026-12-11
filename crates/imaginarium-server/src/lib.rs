@@ -37,6 +37,11 @@ pub struct AppState {
     /// real peer IP (via `ConnectInfo`) to be loopback — never just the bind string —
     /// so an embedder that mounts `api_router` without connect-info fails closed.
     pub allow_localhost_no_auth: bool,
+    /// Explicit opt-in to allow tokenless Screening Room access (view & feedback ONLY)
+    /// for genuinely private RFC1918 LAN peers (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`, loopback).
+    pub allow_lan_review_no_auth: bool,
+    /// Broadcast channel notifying Screening Room SSE clients when reviews are added or decided.
+    pub review_tx: tokio::sync::broadcast::Sender<String>,
     /// Per-token bucket for paid upstream routes. `None` when `paid_rpm = 0`.
     pub rate_limiter: Option<RateLimiter>,
 }
@@ -44,6 +49,7 @@ pub struct AppState {
 pub struct ServeOptions {
     pub bind: String,
     pub allow_localhost_no_auth: bool,
+    pub allow_lan_review_no_auth: bool,
 }
 
 /// Build router + bind checks + listen.
@@ -51,11 +57,19 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     let loopback = is_loopback_bind(&opts.bind);
     let node_token = cfg.resolve_node_token();
     let tokens = TokenStore::open(&cfg.tokens_db_path(), node_token)?;
-    if !loopback && !tokens.has_any_auth()? {
+    if !loopback && !tokens.has_any_auth()? && !opts.allow_lan_review_no_auth {
         bail!(
-            "refusing non-loopback bind {} without auth — set IMAGINARIUM_TOKEN \
-             or run `imaginarium token create` first (ApexOS-compatible gate)",
+            "refusing non-loopback bind {} without auth — set IMAGINARIUM_TOKEN, \
+             run `imaginarium token create`, or pass --allow-lan-review-no-auth for \
+             screening-only LAN access",
             opts.bind
+        );
+    }
+    if !loopback && !tokens.has_any_auth()? && opts.allow_lan_review_no_auth {
+        tracing::warn!(
+            bind = %opts.bind,
+            "LAN Screening Room enabled without studio tokens: RFC1918 peers may view & decide \
+             reviews; all generation/craft/admin routes remain locked (401)"
         );
     }
     if loopback && !tokens.has_any_auth()? && !opts.allow_localhost_no_auth {
@@ -68,9 +82,10 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     let mut cfg = cfg;
     cfg.server.bind = opts.bind.clone();
     cfg.server.allow_localhost_no_auth = opts.allow_localhost_no_auth;
+    cfg.server.allow_lan_review_no_auth = opts.allow_lan_review_no_auth;
 
     let client = ProviderRouter::from_config(cfg.clone()).without_local_rate();
-    if !client.has_any_provider_credentials() {
+    if !client.has_any_provider_credentials() && !opts.allow_lan_review_no_auth {
         bail!(
             "at least one upstream provider credential is required for serve \
              (set XAI_API_KEY and/or GEMINI_API_KEY)"
@@ -78,14 +93,45 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     }
     let library = Library::new(cfg.library_dir());
     let rate_limiter = RateLimiter::from_limits(&cfg.limits);
+    let (review_tx, _) = tokio::sync::broadcast::channel::<String>(64);
+
+    // Lightweight cross-process watcher so reviews created via CLI or MCP trigger
+    // instant SSE updates in connected LAN Screening Room browsers.
+    {
+        let db_path = cfg.db_path();
+        let tx = review_tx.clone();
+        tokio::spawn(async move {
+            let mut last_stamp = imaginarium_core::reviews::ReviewStore::open(&db_path)
+                .ok()
+                .and_then(|s| s.change_stamp().ok());
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(600));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if tx.receiver_count() == 0 {
+                    continue;
+                }
+                let next = imaginarium_core::reviews::ReviewStore::open(&db_path)
+                    .ok()
+                    .and_then(|s| s.change_stamp().ok());
+                if next != last_stamp {
+                    last_stamp = next;
+                    let _ = tx.send("changed".into());
+                }
+            }
+        });
+    }
 
     let allow_localhost_no_auth = opts.allow_localhost_no_auth;
+    let allow_lan_review_no_auth = opts.allow_lan_review_no_auth;
     let state = AppState {
         cfg: Arc::new(cfg),
         client: Arc::new(client),
         library: Arc::new(library),
         tokens: Arc::new(Mutex::new(tokens)),
         allow_localhost_no_auth,
+        allow_lan_review_no_auth,
+        review_tx,
         rate_limiter,
     };
 
@@ -129,13 +175,16 @@ pub async fn serve_from_config(
     cfg: Config,
     bind: Option<String>,
     allow_localhost_no_auth: bool,
+    allow_lan_review_no_auth: bool,
 ) -> Result<()> {
     let bind = bind.unwrap_or_else(|| cfg.server.bind.clone());
+    let allow_lan_review = allow_lan_review_no_auth || cfg.server.allow_lan_review_no_auth;
     serve(
         cfg,
         ServeOptions {
             bind,
             allow_localhost_no_auth,
+            allow_lan_review_no_auth: allow_lan_review,
         },
     )
     .await

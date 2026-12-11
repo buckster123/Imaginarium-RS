@@ -60,6 +60,10 @@ pub trait Backend: Send + Sync {
     async fn slice_audio(&self, args: &Value) -> Result<Value>;
     /// Extract a lossless PNG frame (first/last/timestamp) into the media library.
     async fn extract_frame(&self, args: &Value) -> Result<Value>;
+    /// Publish a local LAN Screening Room batch.
+    async fn review_create(&self, args: &Value) -> Result<Value>;
+    /// Check or wait for a Screening Room verdict.
+    async fn review_wait(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -928,6 +932,49 @@ impl Backend for LocalBackend {
         .map_err(|e| anyhow!(e))?;
         Ok(job_json(r))
     }
+
+    async fn review_create(&self, args: &Value) -> Result<Value> {
+        let req: imaginarium_core::reviews::CreateReviewRequest =
+            serde_json::from_value(args.clone())
+                .context("invalid imaginarium_review_create payload")?;
+        let store = imaginarium_core::reviews::ReviewStore::open(&self.cfg.db_path())
+            .map_err(|e| anyhow!(e))?;
+        let rec = store
+            .create(req, &self.library.root)
+            .map_err(|e| anyhow!(e))?;
+        let review_id = rec.review_id.clone();
+        Ok(json!({
+            "ok": true,
+            "review_id": review_id,
+            "screening_path": format!("/#/screening/{review_id}"),
+            "review": imaginarium_core::reviews::redact_for_client(rec),
+        }))
+    }
+
+    async fn review_wait(&self, args: &Value) -> Result<Value> {
+        let review_id = args["review_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("review_id required"))?;
+        let no_wait = args["no_wait"].as_bool().unwrap_or(false);
+        let timeout_s = crate::args::u32_or(args, "timeout_s", 300)?.clamp(1, 7200) as u64;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_s);
+        loop {
+            let store = imaginarium_core::reviews::ReviewStore::open(&self.cfg.db_path())
+                .map_err(|e| anyhow!(e))?;
+            let rec = store
+                .get(review_id)
+                .map_err(|e| anyhow!(e))?
+                .ok_or_else(|| anyhow!("review not found: {review_id}"))?;
+            if no_wait || rec.status.is_decided() || tokio::time::Instant::now() >= deadline {
+                return Ok(json!({
+                    "ok": true,
+                    "decided": rec.status.is_decided(),
+                    "review": imaginarium_core::reviews::redact_for_client(rec),
+                }));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
+    }
 }
 
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
@@ -1136,6 +1183,36 @@ impl Backend for ProxyBackend {
 
     async fn extract_frame(&self, args: &Value) -> Result<Value> {
         self.post("/v1/videos/extract-frame", args.clone()).await
+    }
+
+    async fn review_create(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/reviews", args.clone()).await
+    }
+
+    async fn review_wait(&self, args: &Value) -> Result<Value> {
+        let review_id = args["review_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("review_id required"))?;
+        let no_wait = args["no_wait"].as_bool().unwrap_or(false);
+        let timeout_s = crate::args::u32_or(args, "timeout_s", 300)?.clamp(1, 7200) as u64;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_s);
+        let path = format!("/v1/reviews/{review_id}");
+        loop {
+            let doc = self.get(&path).await?;
+            let status = doc
+                .pointer("/review/status")
+                .and_then(Value::as_str)
+                .unwrap_or("pending");
+            let decided = status != "pending";
+            if no_wait || decided || tokio::time::Instant::now() >= deadline {
+                return Ok(json!({
+                    "ok": true,
+                    "decided": decided,
+                    "review": doc.get("review").cloned().unwrap_or(Value::Null),
+                }));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
     }
 }
 
