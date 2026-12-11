@@ -32,7 +32,7 @@
             :class="p.configured ? 'done' : ''"
           >
             <span class="dot" :class="{ on: p.configured }"></span>
-            {{ p.id === 'xai' ? 'xAI' : p.id === 'google' ? 'Google' : p.id }}
+            {{ providerLabel(p.id) }}
           </span>
         </div>
         <span class="badge mono hide-sm" title="Node health">{{ healthLabel }}</span>
@@ -64,6 +64,11 @@
           @done="onJob"
           @busy="onBusy"
         />
+        <AudioStudio
+          v-show="tab === 'audio'"
+          @done="onJob"
+          @busy="onBusy"
+        />
         <CraftShell
           v-show="tab === 'craft'"
           :chain-payload="craftChain"
@@ -90,6 +95,7 @@ import TokenGate from './components/TokenGate.vue'
 import ImageStudio from './components/ImageStudio.vue'
 import VideoStudio from './components/VideoStudio.vue'
 import VoiceStudio from './components/VoiceStudio.vue'
+import AudioStudio from './components/AudioStudio.vue'
 import CraftShell from './components/CraftShell.vue'
 import JobBoard from './components/JobBoard.vue'
 import LibraryView from './components/LibraryView.vue'
@@ -100,6 +106,7 @@ const tabs = [
   { id: 'image', label: 'Image', icon: '✦' },
   { id: 'video', label: 'Video', icon: '▶' },
   { id: 'voice', label: 'Voice', icon: '🎙' },
+  { id: 'audio', label: 'Audio', icon: '🎵' },
   { id: 'craft', label: 'Craft', icon: '✎' },
   { id: 'library', label: 'Library', icon: '⊞' },
   { id: 'jobs', label: 'Jobs', icon: '≡' },
@@ -121,6 +128,20 @@ const imageRef = ref(null)
 const videoRef = ref(null)
 
 const isPaddedTab = computed(() => !authed.value || tab.value === 'settings')
+
+function providerLabel(id) {
+  const map = {
+    xai: 'xAI',
+    google: 'Google',
+    fal: 'fal',
+    minimax_omni: 'H3',
+    minimax_music: 'Music3',
+    acestep: 'ACE',
+    stable_audio: 'SA3',
+    local: 'Local',
+  }
+  return map[id] || id
+}
 
 async function probe() {
   try {
