@@ -129,12 +129,21 @@ cmd_start() {
       > /tmp/acestep.log 2>&1 < /dev/null &
   )
 
-  echo "[audio-studio] Starting MiniMax-Music3 (:8814, mem_fraction_static=${MUSIC3_MEM_FRACTION})..."
-  CUDA_VISIBLE_DEVICES=0 \
+  local gpu_count
+  gpu_count="$(nvidia-smi --query-gpu=index --format=csv,noheader 2>/dev/null | wc -l | tr -d ' ')"
+  local music3_devs="${MUSIC3_CUDA_VISIBLE_DEVICES:-0}"
+  local music3_steps="${MUSIC3_DIT_STEPS:-30}"
+  if [[ -z "${MUSIC3_CUDA_VISIBLE_DEVICES:-}" && "${gpu_count:-1}" -ge 2 ]]; then
+    music3_devs="0,1"
+    music3_steps="${MUSIC3_DIT_STEPS:-45}"
+  fi
+  echo "[audio-studio] Starting MiniMax-Music3 (:8814, gpus=${music3_devs}, dit_steps=${music3_steps}, mem_fraction_static=${MUSIC3_MEM_FRACTION})..."
+  CUDA_VISIBLE_DEVICES="${music3_devs}" \
   nohup /opt/venvs/music3/bin/sgl-omni serve \
     --model-path "${MUSIC3_MODEL_DIR}" \
     --model-name MiniMaxAI/MiniMax-Music3 \
     --host 127.0.0.1 --port 8814 \
+    --dit_dav.factory.dit_steps "${music3_steps}" \
     --minimax_music3_ar.engine.mem_fraction_static "${MUSIC3_MEM_FRACTION}" \
     > /tmp/music3.log 2>&1 < /dev/null &
 

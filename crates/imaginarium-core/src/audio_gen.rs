@@ -163,13 +163,17 @@ pub fn lint_music3_prompt(instructions: &str, lyrics: Option<&str>) -> Vec<&'sta
     }
     if let Some(lyr) = lyrics {
         let has_inline_tag_text = lyr.lines().any(|line| {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix('[') {
-                if let Some(end) = rest.find(']') {
-                    return !rest[end + 1..].trim().is_empty();
+            let mut rest = line.trim();
+            let mut saw_tag = false;
+            while let Some(after_open) = rest.strip_prefix('[') {
+                if let Some(end) = after_open.find(']') {
+                    saw_tag = true;
+                    rest = after_open[end + 1..].trim_start();
+                } else {
+                    break;
                 }
             }
-            false
+            saw_tag && !rest.is_empty()
         });
         if has_inline_tag_text {
             warnings.push(

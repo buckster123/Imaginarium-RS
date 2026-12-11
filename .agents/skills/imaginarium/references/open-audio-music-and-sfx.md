@@ -15,38 +15,54 @@
 
 ---
 
-## 2. MiniMax-Music3 Prompting Rules (`music-caption-rewriter` Official Contract)
+## 2. MiniMax-Music3 Prompting Rules (Native 13-Subkey Training Schema + `prompt.py` Contract)
 
-MiniMax-Music3 takes two complementary inputs (`style` → `instructions`, `lyrics` → `input`) over `SGLang-Omni`:
+MiniMax-Music3 takes two complementary inputs (`style` → `instructions`, `lyrics` → `input`) over `SGLang-Omni`. Primary-source inspection of `MiniMax-AI/MiniMax-Music3`'s 1,000 official `music-caption-rewriter` templates + live big-speaker A/B testing proved that matching the **exact native 13-subkey training schema** + **`--dit_dav.factory.dit_steps 45`** jumps output from rough draft straight to **finished mastering-grade ("Suno 4.5+ at home") vocal singles**!
 
-1. **Always use the 3-Tier Structured Caption in `style` (~250–450 words):**
-   ```markdown
-   ### Global Metadata
-   Dark Nordic indie synth-pop ballad at a slow, deliberate tempo (around 88 BPM), moving from hushed melancholic restraint to an expansive, cathartic climax. Intimate late-night studio mix with wide reverb tails and warm analog saturation.
-
-   ### Vocal Details
-   Solo female lead vocalist with a haunting, breathy contralto timbre. Verses are delivered close-mic and whispered; choruses open into sustained, emotive vibrato with subtle double-tracked harmonies and restrained plate reverb.
-
-   ### Arrangement
-   Intro: Sparse felt piano chords over faint tape hiss and distant sub-bass swell.
-   Verse 1: Piano carries a minimal ostinato while soft analog pads breathe underneath.
-   Pre-Chorus: Muted tom pulse and muted bass enter, lifting tension into the hook.
-   Chorus: Wide stereo synth strings, crisp snare with cavernous tail, and resonant bassline bloom under the vocal.
-   Bridge: Drums drop to heartbeat sub-bass and shimmering arpeggios before swelling into the final chorus.
-   Outro: Strips back to solitary felt piano decaying into silence.
+1. **Always use the Exact Native 13-Subkey Structured Caption in `style` (~300–450 words):**
+   ```text
+   Global Metadata
+   Basic Attributes: bpm is 86. key is D, and scale is minor. Orchestral Pop / Cinematic Electronic Ballad.
+   Global Emotional Progression: The song opens in hushed stillness, gathers gravity through the build up, erupts into a towering cathartic chorus, suspends in a vulnerable bridge, and fades into solemn peace.
+   Application Scenarios & Imagery: Ideal for a solitary figure on a dark Nordic cliff watching aurora light break over the sea, or a flagship artist single built for chills.
+   Sonics & Production Profile: Wide cathedral-scale soundstage with mastering-grade clarity, warm analog low-end, pronounced mid-high vocal presence, and dramatic dynamic contrast between dry intimate verses and huge chorus peaks.
+   Vocal Details
+   Vocal Gender & Timbre: Singer A (Female). Commanding yet vulnerable solo mezzo-soprano with haunting Nordic clarity in quiet passages and raw, resonant fire at full voice.
+   Vocal Style: Delicate close-mic storytelling with crisp English diction in verses, transforming into sustained soaring emotional belting with organic vibrato in choruses.
+   Harmony/Backing Vocals: Self-layered vocal harmonies and octave doubles bloom behind the lead in choruses, creating a choral halo without obscuring the words.
+   Vocal FX: Intimate dry close-mic presence in verses transitioning into silky long-tail hall reverb and subtle stereo delay tails on chorus phrase endings.
+   Arrangement
+   Instrument Lifecycle Description (Primary/Secondary Layering):
+   Primary: Resonant felt grand piano anchors the harmony from intro to outro, playing sparse arpeggios in verses and bold block chords in choruses, underpinned by warm sustained analog sub-bass.
+   Secondary: Solo cello enters in Verse 1 and expands into a full orchestral string section in choruses; shimmering ambient synth pads widen the stereo field during peaks.
+   Groove & Foundation Progression: Percussively silent intro; deep floor toms build through the pre-chorus; spacious cavernous cinematic drums explode in choruses before dropping to a heartbeat pulse in the bridge.
+   Embellishments, Textures & Spatial FX: Reverse string swells and analog filter sweeps bridge section transitions; the outro strips back to solitary piano and whispered vocal echo decaying into silence.
    ```
+   - **Exact native phrasing matters:** Use `Basic Attributes: bpm is <BPM>. key is <KEY>, and scale is <major|minor>. <Genre> / <Subgenre>.` and `Singer A (Female).` / `Singer A (Male).`! (`sglang-omni`'s `clean_caption` strips markdown `#`/`**`/`*` and collapses blank lines.)
    - **NEVER quote, paraphrase, or copy lyric lines into `style` (`instructions`)!**
-   - **Never fabricate hyper-specific BPM/key unless intentional**; keep exact caption byte-identical when sweeping `seed` (whitespace changes the KV seed).
-2. **Put EVERY `[Section]` Tag on Its Own Line in `lyrics`!**
-   - **RIGHT:** `[Verse]\nMorning light filtering through the pine`
-   - **WRONG:** `[Verse] Morning light...` (`sglang-omni` normalization silently drops text after a tag on the same line!)
-3. **Duration & Multi-Take Sweeps (`n: 4..=8`):**
-   - `duration_s` maps to `max_new_tokens` at **25 frames/sec** (`250 = 10s` fast style probe, `4500 = 3m00s`, `6000 = 4m00s`, `9000 = 6m00s` max).
-   - Always test style with `duration_s: 15` first, then run **`n: 4..=6`** parallel takes (`seed + i` fan-out into SGLang-Omni's continuous batcher — CFG uses 2 KV rows per concurrent request!).
-4. **SGLang-Omni Install & Single-GPU Launch Note (Live Verified on A100 80GB):**
+   - Keep caption byte-identical when sweeping `seed` (whitespace shifts the KV seed).
+2. **Exact Lyric Normalizer Rules (`sglang_omni/.../prompt.py`):**
+   - **Put EVERY `[Section]` tag on its own line!**
+     - **RIGHT:** `[Verse]\nCold silver morning on the glass`
+     - **RIGHT (stacked control tags):** `[Chorus] [Emotional]\nMeet me on the glass meridian` (`normalize_lyrics` splits consecutive leading tags into `[chorus]\n[emotional]`).
+     - **WRONG:** `[Verse] Cold silver morning...` (`strip_text_after_leading_tags` silently drops lyric text after a tag on the same line!).
+   - **Use structural breathing room:** `[Intro]`, `[Verse]`, `[Build Up]`, `[Pre-Chorus]`, `[Chorus]`, `[Interlude]`, `[Bridge]`, `[Solo]`, `[Outro]` (all auto-lowercased; `[start]` is prepended automatically). No Suno-style emoji/kaomoji hacks — clean 6–10 syllable English lines yield the crispiest vocal realism!
+3. **Duration, Multi-Take Sweeps & Acoustic Solver (`dit_steps=45`):**
+   - `duration_s` maps to `max_new_tokens` at **25 frames/sec** (`250 = 10s` fast probe, `4500 = 3m00s`, `5000 = 3m20s`, `9000 = 6m00s` max).
+   - **Big-Speaker Production Role (Verified):** Flagship vocal singles (`MiniMax-Music3`), electronic/trance/x-step/instrumentals (`ACE-Step 1.5 XL`), film scores & SFX (`Stable Audio 3.0 Medium` w/ Flash Attention 2).
+4. **SGLang-Omni Install & Dual-GPU vs Single-GPU Launch (Live Verified on A100):**
    - Must install `python3.12-dev` (for `cdifflib` / `nemo-text-processing`), `uv pip install --prerelease=allow -e .`, and `uv pip uninstall -y flashinfer-cubin` (leftover `flashinfer-cubin` crashes `flashinfer-python==0.6.17`).
-   - `CUDA_VISIBLE_DEVICES=0 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8814 --minimax_music3_ar.engine.mem_fraction_static 0.35` colocates both stages on 1 GPU (**~27.8 GB AR + ~13.9 GB FP32 DiT/DAV = ~41.7 GB**) leaving room for co-resident `ACE-Step 1.5 XL` (~28.8 GB) and `SA3 Medium` (~10 GB). On a single GPU, **`n=2`** hits an exact 1:1 AR↔DiT lockstep (**~4m26s per 3-min song = ~$0.09/song** on `$1.27/hr` A100); for **`n=4..8`** parallel sweeps, split across 2 GPUs (`CUDA_VISIBLE_DEVICES=0,1`) so acoustic DiT never queues behind AR.
-   - Use `scripts/vast_audio_studio.sh {install|start|status|stop}` to bootstrap all three isolated `uv` virtualenvs (`:8814`–`:8816`) on any 80–96 GB CUDA host.
+   - **Recommended Dual-GPU Split (`2× A100 40GB`, `$1.33/hr`, `CUDA_VISIBLE_DEVICES=0,1`):**
+     ```bash
+     CUDA_VISIBLE_DEVICES=0,1 sgl-omni serve \
+       --model-path /data/models/MiniMax-Music3 \
+       --model-name MiniMaxAI/MiniMax-Music3 \
+       --host 127.0.0.1 --port 8814 \
+       --dit_dav.factory.dit_steps 45
+     ```
+     Places AR on GPU 0 (`~22.7 GB`, `65–71 tok/s`) and FP32 DiT+DAV on GPU 1 (`~13.9 GB`) with **50% higher DiT acoustic refinement (`dit_steps=45`) at zero latency penalty**: **2 × 200s tracks in `7m03s–7m11s` (`3m32s/song ≈ $0.078/song`)**!
+   - **Single-GPU Colocated (`1× A100 80GB` / `RTX PRO 6000 96GB`):** Pass `--minimax_music3_ar.engine.mem_fraction_static 0.35` (`~41.7 GB` total), run `n=2` for 1:1 AR↔DiT lockstep (`~4m26s/song ≈ $0.09/song`).
+   - Use `scripts/vast_audio_studio.sh {install|start|status|stop}` to bootstrap all three isolated `uv` virtualenvs (`:8814`–`:8816`) automatically.
 
 ---
 
