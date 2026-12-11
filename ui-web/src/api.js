@@ -89,6 +89,17 @@ export const api = {
   tokensList: () => request('/v1/tokens'),
   tokenCreate: (body) => request('/v1/tokens', { method: 'POST', body: JSON.stringify(body) }),
   tokenRevoke: (id) => request(`/v1/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  reviews: (limit = 30) => request(`/v1/reviews?limit=${limit}`),
+  review: (id) => request(`/v1/reviews/${encodeURIComponent(id)}`),
+  reviewDecide: (id, body) =>
+    request(`/v1/reviews/${encodeURIComponent(id)}/decide`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  reviewEventsUrl: () => {
+    const t = getToken()
+    return t ? `/v1/reviews/events?token=${encodeURIComponent(t)}` : '/v1/reviews/events'
+  },
 }
 
 /** Build an authenticated library content URL with optional multi-asset index. */
@@ -105,6 +116,14 @@ export function authedThumbUrl(id) {
   const t = getToken()
   if (!t) return base
   return base + `?token=${encodeURIComponent(t)}`
+}
+
+/** Build an authenticated URL for any review item media endpoint. */
+export function authedReviewUrl(contentUrl) {
+  if (!contentUrl) return ''
+  const t = getToken()
+  if (!t) return contentUrl
+  return contentUrl + (contentUrl.includes('?') ? '&' : '?') + `token=${encodeURIComponent(t)}`
 }
 
 /** Read a File as data URL for local API upload. */

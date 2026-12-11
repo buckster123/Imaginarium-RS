@@ -417,6 +417,50 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 }
             }),
         ),
+        tool(
+            "imaginarium_review_create",
+            "Publish a local LAN Screening Room batch (audio takes, videos, images, or markdown storyboards) so the user can audition/review from any device on the local subnet and send back selected winners + approve/revise/reject feedback.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "title": { "type": "string", "description": "Short title shown at top of the Screening Room batch" },
+                    "question": { "type": "string", "description": "Optional prompt/question for the reviewer" },
+                    "allow_multi_select": { "type": "boolean", "default": true, "description": "Allow picking multiple winning candidates (default true)" },
+                    "items": {
+                        "type": "array",
+                        "minItems": 1,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": { "type": "string", "description": "Optional candidate ID returned in selected_ids" },
+                                "label": { "type": "string", "description": "Display label on the screening card" },
+                                "subtitle": { "type": "string", "description": "Optional metadata line (e.g. '32 kHz · 3:00 · seed 200')" },
+                                "group": { "type": "string", "description": "Optional section header to group A/B comparisons" },
+                                "kind": { "type": "string", "enum": ["audio", "video", "image", "markdown", "text"] },
+                                "source": { "type": "string", "description": "library:{job_id}, library:{job_id}#N, or absolute local file path" },
+                                "inline_text": { "type": "string", "description": "Optional inline markdown/lyrics/text body" },
+                                "notes": { "type": "string", "description": "Optional collapsible lyrics/prompt/notes drawer on a media card" }
+                            },
+                            "required": ["label"]
+                        }
+                    }
+                },
+                "required": ["title", "items"]
+            }),
+        ),
+        tool(
+            "imaginarium_review_wait",
+            "Check or wait for a human Screening Room decision (approved/revise/rejected + selected_ids + optional note). Set no_wait=true for a one-shot status check.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "review_id": { "type": "string" },
+                    "timeout_s": { "type": "integer", "default": 300, "minimum": 1, "maximum": 7200 },
+                    "no_wait": { "type": "boolean", "default": false }
+                },
+                "required": ["review_id"]
+            }),
+        ),
     ]
 }
 

@@ -102,7 +102,58 @@ pub async fn require_auth(State(state): State<AppState>, mut req: Request, next:
         }
     }
 
+    // Optional private-LAN Screening Room bypass — explicit opt-in flag AND genuinely private
+    // RFC1918 / loopback peer IP AND strictly limited to view + feedback routes.
+    // Never grants access to generation, craft, library write, or admin endpoints.
+    if state.allow_lan_review_no_auth
+        && is_lan_review_route(req.uri().path(), req.method().as_str())
+    {
+        let peer_is_private_lan = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| imaginarium_core::reviews::is_private_lan_ip(ci.0.ip()))
+            .unwrap_or(false);
+        if peer_is_private_lan {
+            req.extensions_mut().insert(RequestAuth(AuthIdentity {
+                source: imaginarium_core::AuthSource::LocalhostBypass,
+                label: "lan-screening".into(),
+                scope: TokenScope::Read,
+                token_id: None,
+            }));
+            return next.run(req).await;
+        }
+    }
+
     (StatusCode::UNAUTHORIZED, "invalid or missing token").into_response()
+}
+
+/// Routes reachable without a token from RFC1918 private LAN peers when
+/// `--allow-lan-review-no-auth` is enabled. Strictly viewing & feedback only.
+pub(crate) fn is_lan_review_route(path: &str, method: &str) -> bool {
+    let is_get = method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD");
+    let is_post = method.eq_ignore_ascii_case("POST");
+    if path == "/v1/reviews" || path == "/v1/reviews/events" {
+        return is_get;
+    }
+    if let Some(rest) = path.strip_prefix("/v1/reviews/") {
+        if rest.is_empty() {
+            return false;
+        }
+        // GET /v1/reviews/{id}
+        if !rest.contains('/') {
+            return is_get;
+        }
+        // POST /v1/reviews/{id}/decide
+        if let Some(id_part) = rest.strip_suffix("/decide") {
+            return is_post && !id_part.is_empty() && !id_part.contains('/');
+        }
+        // GET /v1/reviews/{id}/items/{index}/content
+        let parts: Vec<&str> = rest.split('/').collect();
+        if parts.len() == 4 && parts[1] == "items" && parts[3] == "content" {
+            return is_get && !parts[0].is_empty() && parts[2].parse::<usize>().is_ok();
+        }
+    }
+    false
 }
 
 fn required_scope(path: &str, method: &str) -> TokenScope {
@@ -153,5 +204,26 @@ mod tests {
             TokenScope::Write
         );
         assert_eq!(required_scope("/v1/tokens", "POST"), TokenScope::Admin);
+    }
+
+    #[test]
+    fn lan_review_route_allowlist_is_strictly_view_and_decide_only() {
+        assert!(is_lan_review_route("/v1/reviews", "GET"));
+        assert!(is_lan_review_route("/v1/reviews/events", "GET"));
+        assert!(is_lan_review_route("/v1/reviews/01ABC", "GET"));
+        assert!(is_lan_review_route(
+            "/v1/reviews/01ABC/items/0/content",
+            "GET"
+        ));
+        assert!(is_lan_review_route("/v1/reviews/01ABC/decide", "POST"));
+
+        // Must NEVER bypass auth for mutations, generation, or admin routes
+        assert!(!is_lan_review_route("/v1/reviews", "POST"));
+        assert!(!is_lan_review_route("/v1/reviews/01ABC", "DELETE"));
+        assert!(!is_lan_review_route("/v1/images/generations", "POST"));
+        assert!(!is_lan_review_route("/v1/audio/music", "POST"));
+        assert!(!is_lan_review_route("/v1/tokens", "GET"));
+        assert!(!is_lan_review_route("/v1/models", "GET"));
+        assert!(!is_lan_review_route("/v1/library/01ABC/content", "GET"));
     }
 }

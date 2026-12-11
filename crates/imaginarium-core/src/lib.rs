@@ -18,6 +18,7 @@ pub mod models;
 pub mod paths;
 pub mod provider;
 pub mod rate_limit;
+pub mod reviews;
 pub mod speech;
 pub mod svg_render;
 pub mod tokens;
