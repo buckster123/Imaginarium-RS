@@ -606,7 +606,7 @@ fn default_minimax_music_model() -> String {
     "MiniMaxAI/MiniMax-Music3".into()
 }
 fn default_audio_gen_timeout_s() -> u64 {
-    600
+    1800
 }
 fn default_music_duration_s() -> f64 {
     180.0

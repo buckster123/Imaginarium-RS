@@ -713,12 +713,21 @@ async fn run_acestep_python(
     let query_url = format!("{base_url}/query_result");
 
     let file_urls: Vec<String> = loop {
-        let pr = client
+        let pr = match client
             .post(&query_url)
             .headers(headers.clone())
             .json(&json!({ "task_id_list": [task_id] }))
             .send()
-            .await?;
+            .await
+        {
+            Ok(resp) => resp,
+            Err(e) if tokio::time::Instant::now() < deadline => {
+                warn!("ACE-Step /query_result transient poll error (retrying): {e}");
+                tokio::time::sleep(poll_interval).await;
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
         let pcode = pr.status();
         let ptxt = pr.text().await.unwrap_or_default();
         if !pcode.is_success() {
