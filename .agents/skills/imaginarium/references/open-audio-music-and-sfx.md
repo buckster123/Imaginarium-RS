@@ -43,9 +43,10 @@ MiniMax-Music3 takes two complementary inputs (`style` → `instructions`, `lyri
 3. **Duration & Multi-Take Sweeps (`n: 4..=8`):**
    - `duration_s` maps to `max_new_tokens` at **25 frames/sec** (`250 = 10s` fast style probe, `4500 = 3m00s`, `6000 = 4m00s`, `9000 = 6m00s` max).
    - Always test style with `duration_s: 15` first, then run **`n: 4..=6`** parallel takes (`seed + i` fan-out into SGLang-Omni's continuous batcher — CFG uses 2 KV rows per concurrent request!).
-4. **SGLang-Omni Install & Single-GPU Launch Note:**
-   - Must run `uv pip uninstall -y flashinfer-cubin && uv pip install -e .` (leftover `flashinfer-cubin` crashes `flashinfer-python==0.6.17`).
-   - `CUDA_VISIBLE_DEVICES=0 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8814` automatically colocates both stages on 1 GPU with DiT+DAV in **FP32**; `CUDA_VISIBLE_DEVICES=0,1` splits AR on GPU 0 and DiT/DAV on GPU 1.
+4. **SGLang-Omni Install & Single-GPU Launch Note (Live Verified on A100 80GB):**
+   - Must install `python3.12-dev` (for `cdifflib` / `nemo-text-processing`), `uv pip install --prerelease=allow -e .`, and `uv pip uninstall -y flashinfer-cubin` (leftover `flashinfer-cubin` crashes `flashinfer-python==0.6.17`).
+   - `CUDA_VISIBLE_DEVICES=0 sgl-omni serve --model-path MiniMaxAI/MiniMax-Music3 --port 8814 --minimax_music3_ar.engine.mem_fraction_static 0.35` colocates both stages on 1 GPU (**~27.8 GB AR + ~13.9 GB FP32 DiT/DAV = ~41.7 GB**) leaving room for co-resident `ACE-Step 1.5 XL` (~28.8 GB) and `SA3 Medium` (~10 GB). On a single GPU, **`n=2`** hits an exact 1:1 AR↔DiT lockstep (**~4m26s per 3-min song = ~$0.09/song** on `$1.27/hr` A100); for **`n=4..8`** parallel sweeps, split across 2 GPUs (`CUDA_VISIBLE_DEVICES=0,1`) so acoustic DiT never queues behind AR.
+   - Use `scripts/vast_audio_studio.sh {install|start|status|stop}` to bootstrap all three isolated `uv` virtualenvs (`:8814`–`:8816`) on any 80–96 GB CUDA host.
 
 ---
 
@@ -54,9 +55,11 @@ MiniMax-Music3 takes two complementary inputs (`style` → `instructions`, `lyri
 `Imaginarium-RS` auto-detects **`acestep.cpp` (`./ace-server`)** via `GET /props` vs. Python **`acestep/api_server.py`** (`/release_task` + `/query_result`):
 
 - **Caption vs. Metadata:** Put genre, emotion, instruments, timbre, era, production style, and vocal character in `style` — **do NOT put BPM/key inside `style`** when setting explicit `bpm` / `key_scale` / `time_signature` parameters!
-- **Lyrics & Instrumental:** Pass **complete** lyrics (6–10 syllables/line; `UPPERCASE` = belted intensity; `(parentheses)` = backing vocals; concise tags like `[Chorus - anthemic]`). For pure instrumentals, set `instrumental: true` (sends `[inst]`).
+- **Lyrics & Instrumental:** Pass **complete** lyrics (6–10 syllables/line; `UPPERCASE` = belted intensity; `(parentheses)` = backing vocals; concise tags like `[Chorus - anthemic]`). For pure instrumentals, set `instrumental: true` (sends `[Instrumental]` on `acestep.cpp` and `[inst]` on Python API).
 - **Duration Rule of Thumb:** 2 verses + 2 choruses + bridge → `180–240s` (when in doubt, pad longer so vocals never rush).
-- **Local `acestep.cpp` Advantage:** Runs in **~7.7 GB GGUF Q8** (`4B LM + turbo DiT + BF16 VAE`) at **48 kHz stereo** on CPU/CUDA/Vulkan/Metal with zero Python and native PEFT/safetensors LoRAs!
+- **Local `acestep.cpp` Advantage:** Runs in **~5.3 GB GGUF Q8** (`1.7B LM + turbo DiT + BF16 VAE`, verified at **22s per 30s 48 kHz vocal song = 1.36× faster than real time** on AMD Radeon 840M Vulkan) or **~7.7 GB** (`4B LM`) on CPU/CUDA/Vulkan/Metal with zero Python and native PEFT/safetensors LoRAs! (`ace-server` uses async `GET /job?id=...&result=1` polling and `output_format: "wav16"`.)
+- **Cloud GPU `ACE-Step 1.5 XL` (`acestep-api`, Live Verified on A100 80GB):** `acestep-v15-xl-turbo` (4B DiT) + `acestep-5Hz-lm-4B` (`ACESTEP_LM_BACKEND=pt`, `ACESTEP_NO_INIT=false`) takes **~27.5–28.8 GB VRAM** and generates **2 × 165s 48 kHz stereo vocal songs in `1m42s` (`51s/song` ≈ `$0.018/song` on `$1.27/hr` A100)**!
+- **Cloud GPU `Stable Audio 3.0 Medium` (Live Verified on A100 80GB w/ `flash-attn==2.8.3`):** `~10 GB VRAM` (`medium` + `small-sfx` preloaded), generates **2 × 60s 44.1 kHz stereo film scores in `3.29s` (`36×` faster than real time!)** and **2 × 10s SFX in `0.70s` GPU / `1.25s` wall time**!
 
 ---
 
