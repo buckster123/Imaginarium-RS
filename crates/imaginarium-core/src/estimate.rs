@@ -207,6 +207,24 @@ pub fn estimate_speech(model: ModelId, char_count: usize) -> CostEstimate {
     }
 }
 
+/// Self-hosted open-weight music & SFX cost estimate ($0.00 marginal API spend).
+pub fn estimate_open_audio(model: ModelId, duration_s: f64, takes: u32) -> CostEstimate {
+    let info = models::get(model);
+    let n = takes.max(1);
+    let dur = duration_s.max(1.0);
+    CostEstimate {
+        model: model.as_str().into(),
+        unit: info.unit.into(),
+        units: f64::from(n),
+        estimated_usd: 0.0,
+        note: format!(
+            "self-hosted {} ({n} take(s) × {dur:.1}s) — $0.00 marginal API spend (local CPU/GPU or Vast.ai rental amortized separately)",
+            model.as_str()
+        ),
+        resolution: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

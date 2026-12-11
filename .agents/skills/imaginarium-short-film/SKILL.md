@@ -19,6 +19,7 @@ This runbook powers **both talking/lip-synced character cinema AND narrated / su
 > - Base tools, 19-model matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
 > - MiniMax H3 Lip-Sync / `Ref2VA` / Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting, `fully_copy` vs `reference` audio, multi-speaker lip-lock & camera grammar: [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
+> - Open-weight scores, foley & SFX (`Stable Audio 3.0 Small-SFX/Medium`, `ACE-Step 1.5`, `MiniMax-Music3` via `imaginarium_music_generate` / `imaginarium_sfx_generate`): [`imaginarium/references/open-audio-music-and-sfx.md`](../imaginarium/references/open-audio-music-and-sfx.md)
 > - Blender 5.2 3D & V2V rules: [`imaginarium/references/blender-3d-and-v2v.md`](../imaginarium/references/blender-3d-and-v2v.md)
 > - Copy-pasteable multi-track timelines, aspect presets & TTS cheat sheet: [references/short-film-cookbook.md](./references/short-film-cookbook.md)
 

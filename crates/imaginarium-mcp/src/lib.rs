@@ -158,7 +158,9 @@ mod tests {
         assert!(names.contains(&"imaginarium_analyze_audio"));
         assert!(names.contains(&"imaginarium_slice_audio"));
         assert!(names.contains(&"imaginarium_extract_frame"));
-        assert!(names.len() >= 19);
+        assert!(names.contains(&"imaginarium_music_generate"));
+        assert!(names.contains(&"imaginarium_sfx_generate"));
+        assert!(names.len() >= 21);
     }
 
     #[test]

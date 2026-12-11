@@ -18,6 +18,7 @@ This runbook captures the proven end-to-end pipeline for turning a song idea (or
 > - Base studio rules & 19-model matrix: **`imaginarium`** skill
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting (`fully_copy` 1:1 verbatim audio reuse, `<d>[English] ...</d>`, lip-lock & camera grammar): [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
+> - Open-weight vocal songs & scores (`MiniMax-Music3`, `ACE-Step 1.5/XL`, `Stable Audio 3.0` via `imaginarium_music_generate` straight into `library:{job_id}`): [`imaginarium/references/open-audio-music-and-sfx.md`](../imaginarium/references/open-audio-music-and-sfx.md)
 > - Local Blender 5.2 3D & V2V rules: [`imaginarium/references/blender-3d-and-v2v.md`](../imaginarium/references/blender-3d-and-v2v.md)
 > - Copy-pasteable timelines, pre-crop command, budget math & QC scripts: [references/timeline-cookbook.md](./references/timeline-cookbook.md)
 

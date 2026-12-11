@@ -21,6 +21,7 @@ Imaginarium-RS is a multi-provider Rust media studio spanning **xAI Grok Imagine
 > - Full 19-model & 19-tool catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & self-hosted Vast.ai batching: [references/minimax-h3-and-self-hosted.md](./references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting, `fully_copy` vs `reference` audio, multi-speaker lip-lock & camera grammar: [references/minimax-h3-prompt-mastery.md](./references/minimax-h3-prompt-mastery.md)
+> - Open-weight commercial Music & SFX stack (`MiniMax-Music3`, `ACE-Step 1.5/XL`, `Stable Audio 3.0`): [references/open-audio-music-and-sfx.md](./references/open-audio-music-and-sfx.md)
 > - Local Blender 5.2 3D (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) → `video_edit` V2V: [references/blender-3d-and-v2v.md](./references/blender-3d-and-v2v.md)
 
 ---
@@ -48,6 +49,8 @@ Imaginarium-RS is a multi-provider Rust media studio spanning **xAI Grok Imagine
 | **Free local 3D worlds, camera guides, audio visualizers, 3D logos** | `imaginarium_craft_blender` | Local (`$0`) | Headless Blender 5.2 LTS (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) |
 | **Free local animated SVG motion graphics, HUDs, stamps, kinetic lyrics** | `imaginarium_craft_svg` | Local (`$0`) | Offline headless Chromium CDP (`custom` / NB3 `--svg` + `lower_third`, `rubber_stamp`, `terminal_type`, `kinetic_lyrics`; `transparent: true` → VP9 alpha `.webm` for `craft_video` `image_overlays`!) |
 | **Expressive narration / voiceover** | `gemini-3.8-flash-tts` (`gemini-tts`), `grok-tts`, `local-tts` | Google / xAI / Local | Acting-directed `style` (Google), inline `[whisper]`/`[pause]` (xAI), or `$0` offline Kokoro/Pocket-TTS |
+| **Open-weight vocal songs & instrumental scores (`$0` API)** | `minimax-music-3` (`music3`), `acestep-1.5-xl` (`acestep-xl`), `stable-audio-3-medium` (`sa3-medium`) | Self-hosted (`:8814`–`:8816`) | `imaginarium_music_generate`: 3-tier Structured Captions (`Music3` <$20M/yr), MIT `ACE-Step 1.5/XL` (FastAPI or `acestep.cpp`), licensed-data `SA3` scores; `n=1..8` parallel seed sweeps straight into `library:{job_id}`! |
+| **Open-weight SFX, foley, risers & beds (`$0` API)** | `stable-audio-3-small-sfx` (`sa3-sfx`), `stable-audio-3-medium` | Local CPU / GPU (`:8816`) | `imaginarium_sfx_generate`: 433M CPU-capable `small-sfx` (~2 GB RAM, 5s in ~0.7s) & 1.4B `medium` trained on licensed Freesound/AudioSparx data |
 | **Deep musical/lyrical & lip-sync cut analysis** | `imaginarium_analyze_audio` (`semantic: true`) | Local DSP + `gemini-4-neon` | 3-Stage Hybrid Musical Engine: BPM + stereo vocal-pause VAD + unbroken stanza `lipsync_blocks` + facial acting cues |
 
 ---

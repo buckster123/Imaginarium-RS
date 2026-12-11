@@ -89,6 +89,10 @@ pub enum JobMode {
     VideoExtend,
     /// Speech / Text-to-Speech synthesis.
     SpeechGenerate,
+    /// Open-weight full-song / instrumental music generation.
+    MusicGenerate,
+    /// Open-weight sound effects, foley, risers & ambient beds.
+    SfxGenerate,
     /// Local craft export / library import (no upstream).
     CraftExport,
 }
@@ -102,6 +106,8 @@ impl JobMode {
             Self::VideoEdit => "video_edit",
             Self::VideoExtend => "video_extend",
             Self::SpeechGenerate => "speech_generate",
+            Self::MusicGenerate => "music_generate",
+            Self::SfxGenerate => "sfx_generate",
             Self::CraftExport => "craft_export",
         }
     }

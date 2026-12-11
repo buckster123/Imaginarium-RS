@@ -217,6 +217,30 @@ impl ProviderRouter {
                 ),
             },
             ProviderStatus {
+                id: ProviderId::MinimaxMusic,
+                configured: !self.cfg.resolve_minimax_music_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_MINIMAX_MUSIC_URL ({})",
+                    self.cfg.resolve_minimax_music_url()
+                ),
+            },
+            ProviderStatus {
+                id: ProviderId::AceStep,
+                configured: !self.cfg.resolve_acestep_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_ACESTEP_URL ({})",
+                    self.cfg.resolve_acestep_url()
+                ),
+            },
+            ProviderStatus {
+                id: ProviderId::StableAudio,
+                configured: !self.cfg.resolve_stable_audio_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_STABLE_AUDIO_URL ({})",
+                    self.cfg.resolve_stable_audio_url()
+                ),
+            },
+            ProviderStatus {
                 id: ProviderId::Local,
                 configured: true,
                 env_hint: format!(
@@ -291,6 +315,11 @@ impl ProviderRouter {
             ProviderId::Local => Err(Error::invalid_mode(
                 "local provider supports speech/TTS models only",
             )),
+            ProviderId::MinimaxMusic | ProviderId::AceStep | ProviderId::StableAudio => {
+                Err(Error::invalid_mode(
+                    "open-weight audio providers support music/SFX generation only",
+                ))
+            }
         }
     }
 
@@ -301,6 +330,24 @@ impl ProviderRouter {
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
         crate::speech::speech_generate(&self.cfg, req, library, store).await
+    }
+
+    pub async fn music_generate(
+        &self,
+        req: crate::audio_gen::MusicGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        crate::audio_gen::music_generate(&self.cfg, req, library, store).await
+    }
+
+    pub async fn sfx_generate(
+        &self,
+        req: crate::audio_gen::SfxGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        crate::audio_gen::sfx_generate(&self.cfg, req, library, store).await
     }
 
     pub async fn image_generate(

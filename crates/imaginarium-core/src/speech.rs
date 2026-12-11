@@ -407,7 +407,11 @@ pub async fn speech_generate(
             };
             (raw.to_vec(), ext)
         }
-        ProviderId::Fal | ProviderId::MinimaxOmni => {
+        ProviderId::Fal
+        | ProviderId::MinimaxOmni
+        | ProviderId::MinimaxMusic
+        | ProviderId::AceStep
+        | ProviderId::StableAudio => {
             return Err(Error::invalid_mode(format!(
                 "{} is not a speech/TTS model",
                 req.model.as_str()
