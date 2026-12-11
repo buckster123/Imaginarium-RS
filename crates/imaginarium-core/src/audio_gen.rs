@@ -305,23 +305,31 @@ pub fn build_acestep_cpp_lm_payload(
     default_steps: u32,
     seed: i64,
 ) -> Value {
+    // `acestep.cpp` DiT was trained on exact `"[Instrumental]"` as the no-vocal condition.
     let lyrics = if req.instrumental {
-        "[inst]".to_string()
+        "[Instrumental]".to_string()
     } else {
         req.lyrics
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("[inst]")
+            .unwrap_or("[Instrumental]")
             .to_string()
+    };
+    let steps = req.steps.unwrap_or(default_steps).max(1);
+    let cpp_fmt = match normalize_audio_format(req.output_format.as_deref(), "wav") {
+        "mp3" => "mp3",
+        _ => "wav16",
     };
     let mut body = json!({
         "caption": req.style.trim(),
         "lyrics": lyrics,
         "seed": seed,
-        "inference_steps": req.steps.unwrap_or(default_steps).max(1),
+        "inference_steps": steps,
+        "guidance_scale": 1.0,
+        "shift": 3.0,
         "vocal_language": req.vocal_language.as_deref().unwrap_or("en"),
-        "output_format": normalize_audio_format(req.output_format.as_deref(), "wav"),
+        "output_format": cpp_fmt,
     });
     if let Some(d) = req.duration_s {
         body["duration"] = json!(d.clamp(5.0, 600.0));
@@ -335,8 +343,11 @@ pub fn build_acestep_cpp_lm_payload(
         }
     }
     if let Some(ref ts) = req.time_signature {
-        if !ts.trim().is_empty() {
-            body["timesignature"] = json!(ts.trim());
+        let trimmed = ts.trim();
+        if !trimmed.is_empty() {
+            // `acestep.cpp` expects numerator string e.g. "4" rather than "4/4".
+            let num = trimmed.split('/').next().unwrap_or(trimmed).trim();
+            body["timesignature"] = json!(num);
         }
     }
     body
@@ -805,6 +816,90 @@ async fn run_acestep_python(
     Ok(takes)
 }
 
+/// Poll an `acestep.cpp` (`./ace-server`) async job via `GET /job?id=...` until `done`,
+/// then fetch `GET /job?id=...&result=1` and return `(content_type, raw_bytes)`.
+async fn poll_acestep_cpp_job(
+    client: &Client,
+    headers: &HeaderMap,
+    base_url: &str,
+    job_id: &str,
+    poll_interval: Duration,
+    deadline: tokio::time::Instant,
+) -> Result<(String, Vec<u8>)> {
+    let status_url = format!("{base_url}/job?id={job_id}");
+    loop {
+        let resp = client
+            .get(&status_url)
+            .headers(headers.clone())
+            .send()
+            .await?;
+        let code = resp.status();
+        let txt = resp.text().await.unwrap_or_default();
+        if !code.is_success() {
+            return Err(Error::Upstream {
+                status: code.as_u16(),
+                body: format!("acestep.cpp /job status error: {txt}"),
+            });
+        }
+        let doc: Value = serde_json::from_str(&txt)
+            .map_err(|e| Error::other(format!("acestep.cpp /job JSON: {e}")))?;
+        let st = doc
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("running")
+            .to_ascii_lowercase();
+        match st.as_str() {
+            "done" | "completed" | "succeeded" => break,
+            "failed" | "error" | "cancelled" => {
+                let err = doc
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("acestep.cpp job failed");
+                return Err(Error::Upstream {
+                    status: 500,
+                    body: format!("acestep.cpp job {job_id} {st}: {err}"),
+                });
+            }
+            _ => {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::other(format!(
+                        "acestep.cpp job {job_id} timed out waiting for completion"
+                    )));
+                }
+                tokio::time::sleep(poll_interval).await;
+            }
+        }
+    }
+
+    let result_url = format!("{base_url}/job?id={job_id}&result=1");
+    let rr = client
+        .get(&result_url)
+        .headers(headers.clone())
+        .send()
+        .await?;
+    let rcode = rr.status();
+    let ct = rr
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let bytes = rr.bytes().await?.to_vec();
+    if !rcode.is_success() {
+        return Err(Error::Upstream {
+            status: rcode.as_u16(),
+            body: format!(
+                "acestep.cpp /job?result=1 error: {}",
+                String::from_utf8_lossy(&bytes)
+                    .chars()
+                    .take(400)
+                    .collect::<String>()
+            ),
+        });
+    }
+    Ok((ct, bytes))
+}
+
 async fn run_acestep_cpp(
     client: &Client,
     headers: &HeaderMap,
@@ -817,12 +912,18 @@ async fn run_acestep_cpp(
     let mut takes = Vec::with_capacity(n as usize);
     let lm_url = format!("{base_url}/lm");
     let synth_url = format!("{base_url}/synth");
+    let poll_interval = Duration::from_millis(cfg.poll.interval_ms.clamp(100, 2000));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(cfg.acestep.timeout_s.max(60));
+    let wanted_fmt = match normalize_audio_format(req.output_format.as_deref(), "wav") {
+        "mp3" => "mp3",
+        _ => "wav16",
+    };
 
     for i in 0..n {
         let seed_u64 = base_seed.wrapping_add(u64::from(i)) & ((1u64 << 31) - 1);
         let lm_payload =
             build_acestep_cpp_lm_payload(req, cfg.acestep.default_steps, seed_u64 as i64);
-        let synth_payload: Value = if req.thinking.unwrap_or(true) {
+        let mut synth_payload: Value = if req.thinking.unwrap_or(true) {
             let lr = client
                 .post(&lm_url)
                 .headers(headers.clone())
@@ -838,11 +939,22 @@ async fn run_acestep_cpp(
                     body: format!("acestep.cpp /lm error: {txt}"),
                 });
             }
-            let lm_out: Value = lr
+            let mut lm_out: Value = lr
                 .json()
                 .await
                 .map_err(|e| Error::other(format!("acestep.cpp /lm JSON: {e}")))?;
-            // `/lm` may return a single object or an array `[obj]`; pass straight to `/synth`.
+            // Real `ace-server` returns async `{"id": "..."}` — poll `/job?id=...&result=1`.
+            if let Some(lm_id) = lm_out
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|_| lm_out.get("audio_codes").is_none() && lm_out.get("caption").is_none())
+            {
+                let (_, res_bytes) =
+                    poll_acestep_cpp_job(client, headers, base_url, lm_id, poll_interval, deadline)
+                        .await?;
+                lm_out = serde_json::from_slice(&res_bytes)
+                    .map_err(|e| Error::other(format!("acestep.cpp /lm result JSON: {e}")))?;
+            }
             match lm_out {
                 Value::Array(mut arr) if !arr.is_empty() => arr.remove(0),
                 other => other,
@@ -850,6 +962,10 @@ async fn run_acestep_cpp(
         } else {
             lm_payload
         };
+
+        if let Some(obj) = synth_payload.as_object_mut() {
+            obj.insert("output_format".to_string(), json!(wanted_fmt));
+        }
 
         let sr = client
             .post(&synth_url)
@@ -859,13 +975,13 @@ async fn run_acestep_cpp(
             .await
             .map_err(|e| Error::other(format!("acestep.cpp /synth failed: {e}")))?;
         let status = sr.status();
-        let ct = sr
+        let mut ct = sr
             .headers()
             .get(CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_string();
-        let raw = sr.bytes().await?.to_vec();
+        let mut raw = sr.bytes().await?.to_vec();
         if !status.is_success() {
             return Err(Error::Upstream {
                 status: status.as_u16(),
@@ -877,6 +993,24 @@ async fn run_acestep_cpp(
                         .collect::<String>()
                 ),
             });
+        }
+        // Real `ace-server` `/synth` returns async JSON `{"id": "..."}`; poll for audio bytes.
+        if ct.to_ascii_lowercase().contains("application/json") {
+            if let Ok(doc) = serde_json::from_slice::<Value>(&raw) {
+                if let Some(synth_id) = doc.get("id").and_then(Value::as_str) {
+                    let (res_ct, res_bytes) = poll_acestep_cpp_job(
+                        client,
+                        headers,
+                        base_url,
+                        synth_id,
+                        poll_interval,
+                        deadline,
+                    )
+                    .await?;
+                    ct = res_ct;
+                    raw = res_bytes;
+                }
+            }
         }
         let extracted = extract_audio_parts(&raw, &ct);
         if extracted.is_empty() {
@@ -1570,15 +1704,39 @@ mod tests {
                 (
                     "200 OK".into(),
                     "application/json".into(),
-                    json!({"caption": "synthwave", "audio_codes": "1,2,3"})
+                    json!({"id": "lm-job-1"}).to_string().into_bytes(),
+                )
+            } else if first.starts_with("GET /job?id=lm-job-1&result=1") {
+                (
+                    "200 OK".into(),
+                    "application/json".into(),
+                    json!([{"caption": "synthwave", "audio_codes": "1,2,3"}])
                         .to_string()
                         .into_bytes(),
+                )
+            } else if first.starts_with("GET /job?id=lm-job-1") {
+                (
+                    "200 OK".into(),
+                    "application/json".into(),
+                    json!({"status": "done"}).to_string().into_bytes(),
                 )
             } else if first.starts_with("POST /synth") {
                 (
                     "200 OK".into(),
+                    "application/json".into(),
+                    json!({"id": "synth-job-1"}).to_string().into_bytes(),
+                )
+            } else if first.starts_with("GET /job?id=synth-job-1&result=1") {
+                (
+                    "200 OK".into(),
                     "multipart/mixed; boundary=acebound".into(),
                     multipart.clone(),
+                )
+            } else if first.starts_with("GET /job?id=synth-job-1") {
+                (
+                    "200 OK".into(),
+                    "application/json".into(),
+                    json!({"status": "done"}).to_string().into_bytes(),
                 )
             } else {
                 ("404 Not Found".into(), "text/plain".into(), b"404".to_vec())
