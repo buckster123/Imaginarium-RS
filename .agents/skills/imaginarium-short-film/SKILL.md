@@ -28,7 +28,7 @@ This runbook powers **both talking/lip-synced character cinema AND narrated / su
 | Mode | Best For | Visual Engine | Audio Architecture | Typical Budget (60s) |
 |---|---|---|---|---|
 | **A. Narrated Transmission / Lore Short** | Voiceover monologues, poetic reels, sci-fi logs | NB3 anchor plates + Video `1.5` hero / `1.5-lite` atmospheric shots (`9:16`, `1:1`, `16:9`, `21:9`) | Acting-directed VO (`gemini-tts` / `grok-tts` / `local-tts`) + ducked Sonus `instrumental: true` score + `bg_box` subtitles | ~$2.50–$4.50 |
-| **B. Talking / Lip-Synced Character Short** | Direct-to-camera monologues, music-artist lore drops, dialogue scenes | NB3 **Emotional Expression Plate Kit** + `minimax-h3-lipsync` / `minimax-h3-max` `Ref2VA` (+ optional Blender camera guide!) or self-hosted `minimax-h3-omni` | Synthesized VO (`gemini-tts` / `grok-tts` / `local-tts`) fed directly into H3 Lip-Sync + ducked score (`-16 dB`) + subtitles | ~$3.50–$5.50 (`fal.ai`) or **~$0.50** (Vast.ai batch) |
+| **B. Talking / Lip-Synced Character Short** | Direct-to-camera monologues, music-artist lore drops, dialogue scenes | NB3 **Emotional Expression Plate Kit** + `minimax-h3-lipsync` / `minimax-h3-max` `Ref2VA` (+ optional Blender camera guide!) or self-hosted `minimax-h3-omni` (`FastH3-NVFP4` with `<d> "..." </d>`) | Synthesized VO (`gemini-tts` / `grok-tts` / `local-tts`) fed into H3 Lip-Sync (or ~5s voice timbre ref + `<d> "exact line" </d>` on self-hosted `Ref2VA`) + ducked score (`-16 dB`) + subtitles | ~$3.50–$5.50 (`fal.ai`) or **~$0.45–$0.90** (Vast.ai `FastH3`) |
 | **C. 2.5D / 3D Parallax Animation** | Graphic novels, illustrated lore, zero-artifact stylized animation | NB3 plates → `imaginarium_image_decompose` (`#0` BG + RGBA cutouts `#1..#N`) → `imaginarium_craft_blender(preset: "parallax_3d")` or `craft_video` `image_overlays` | Multi-track VO + ambient score + subtle SFX stingers | **~$0.60–$1.50** |
 | **D. Surreal Latent-Space ("Good Slop") + Blender V2V** | Viral hyperreal / psychedelic / non-Euclidean cinema | Blender 5.2 `motion_guide` / `audio_reactive` (≤8.4s, `$0`) → `imaginarium_video_edit(model: "video")` + Video `1.5` `image→last_frame` impossible morphs | Hypnotic VO or `omni` soundscape + weirdness-dialed Sonus score | ~$3.00–$5.50 |
 | **E. Ambient Foley Mini-Doc / Essay** | World-building, architectural/cosmic essays, grounded realism | NB3 `google_search: true` grounded plates + `gemini-omni-1.2-flash` (`omni`) clips with **live native foley** | VO cues (`0 dB`) + `omni` clip foley (`-10` to `-14 dB`) + score (`-18 dB`) | ~$4.00–$8.00 |
@@ -42,9 +42,9 @@ Stage 0: Concept, Mode & Aspect Ratio (9:16 Shorts · 1:1 square · 16:9 YT · 2
    └─ Stage 1: Script & Beat Sheet (broken into 5–12s spoken cues with natural pauses)
         └─ Stage 2: Voiceover Synthesis (imaginarium_speech_generate — lock exact audio durations FIRST!)
              └─ Stage 3: Film Score / Ambience (optional Sonus instrumental:true or local bed)
-                  └─ Stage 4: Visual Production (NB3 plates + Expression Kit + H3 Lip-Sync / Video 1.5 / Blender V2V)
-                       └─ Stage 5: Visual Contact-Sheet QC (catch artifacts, AR mismatch & I2V head pops)
-                            └─ Stage 6: Multi-Track Assembly & Subtitles (craft_video + style.default_transition)
+                  └─ Stage 4: Visual Production (NB3 plates + Expression Kit + H3 Lip-Sync / Ref2VA / Video 1.5 / Blender / SVG overlays)
+                       └─ Stage 5: Visual Contact-Sheet + Audio/Speech Intelligibility QC (catch artifacts, continuity drift & garbled speech on Clip #1!)
+                            └─ Stage 6: Multi-Track Assembly & Subtitles (craft_video + animated WebM SVG overlays + style.default_transition)
                                  └─ Stage 7: ffprobe Stream QC & Export
 ```
 
@@ -62,7 +62,9 @@ Stage 0: Concept, Mode & Aspect Ratio (9:16 Shorts · 1:1 square · 16:9 YT · 2
      Uses `IMAGINARIUM_LOCAL_TTS_URL` (ApexOS Kokoro-82M at `http://127.0.0.1:8770/synth`, or OpenAI-compatible Kyutai Pocket-TTS `/v1/audio/speech` for CPU voice cloning).
 3. **Measure exact duration of every VO take** from `meta.json` (`duration_s`) or `ffprobe`:
    - For **non-lipsync narrated shots:** size shot to `vo_duration_s + 1.2s..2.0s` (+1s slack for `in_s: 0.083`).
-   - For **talking-character `minimax-h3-lipsync` shots:** pad short VO takes (< 5.0s) with `0.4s` silence head/tail via `ffmpeg` so audio is `>= 5.2s`, pass directly to `minimax-h3-lipsync`, and place in `craft_video` with **`in_s: 0.0`** and zero-overlap transitions (`dip_black` / `flash_white` / `cut`)!
+   - For **talking-character `minimax-h3-lipsync` (`fal.ai`) shots:** pad short VO takes (< 5.0s) with `0.4s` silence head/tail via `ffmpeg` so audio is `>= 5.2s`, pass directly to `minimax-h3-lipsync`, and place in `craft_video` with **`in_s: 0.0`** and zero-overlap transitions (`dip_black` / `flash_white` / `cut`)!
+   - For **self-hosted `minimax-h3-omni` (`vLLM-Omni` `Ref2VA`) dialogue shots:** `<Audio 1>` is a **voice-timbre clone (`[2.0, 15.0]s`)**, NOT verbatim audio pass-through! Pass ONE ~5s clean voice sample per character as `<Audio 1>` **and ALWAYS wrap the exact spoken line in `<d> "exact spoken line" </d>` inside the prompt** — omitting `<d>...</d>` causes H3 to improvise garbled Simlish speech!
+   - **Mandatory Clip #1 Audio + Visual QC Gate:** Before launching a multi-clip batch on Vast.ai, render Clip #1 first, inspect its frames **AND** check its output audio track with Gemini Native-Audio (`imaginarium_analyze_audio` or multimodal transcription) to confirm crystal-clear English intelligibility, correct voice timbre, and plate continuity while the rig is warm.
 
 ---
 
