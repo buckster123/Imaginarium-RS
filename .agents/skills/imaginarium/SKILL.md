@@ -20,6 +20,7 @@ Imaginarium-RS is a multi-provider Rust media studio spanning **xAI Grok Imagine
 > **Deep reference manuals (load only the one you need):**
 > - Full 19-model & 19-tool catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & self-hosted Vast.ai batching: [references/minimax-h3-and-self-hosted.md](./references/minimax-h3-and-self-hosted.md)
+> - MiniMax H3 `H3-Context-IR` deep prompting, `fully_copy` vs `reference` audio, multi-speaker lip-lock & camera grammar: [references/minimax-h3-prompt-mastery.md](./references/minimax-h3-prompt-mastery.md)
 > - Local Blender 5.2 3D (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) → `video_edit` V2V: [references/blender-3d-and-v2v.md](./references/blender-3d-and-v2v.md)
 
 ---

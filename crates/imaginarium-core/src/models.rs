@@ -1868,9 +1868,14 @@ pub fn validate_h3_prompt_tags(
     Ok(())
 }
 
-/// Resolve `(width, height)` pixel dimensions for self-hosted `vLLM-Omni` MiniMax H3
-/// (all outputs multiples of 16, matching H3's native 480p / 768p / 1080p / 2K buckets).
+/// Resolve `(width, height)` pixel dimensions for self-hosted `vLLM-Omni` MiniMax H3.
+///
+/// Matches `vllm-omni`'s `resolve_minimax_h3_output_canvas` policy:
+/// - Every dimension is aligned to a multiple of **32** (`H3-VisualVAE` 16× × DiT 2×2 patch = 32×).
+/// - At the native `768p` tier, total pixel area is capped at `768 * 1344 = 1,032,192` px so
+///   `16:9` → `1344×768`, `9:16` → `768×1344`, `21:9` → `1536×672`, `4:3` → `1024×768`, `1:1` → `768×768`.
 pub fn h3_dimensions_for(resolution: Option<&str>, aspect_ratio: Option<&str>) -> (u32, u32) {
+    const H3_768P_MAX_PIXELS: f64 = 768.0 * 1344.0;
     let res = resolution
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_else(|| "768p".into());
@@ -1894,19 +1899,21 @@ pub fn h3_dimensions_for(resolution: Option<&str>, aspect_ratio: Option<&str>) -
         Some("5:2") => (5.0, 2.0),
         _ => (16.0, 9.0),
     };
-    let (raw_w, raw_h) = if rw >= rh {
-        let h = if res == "768p" && (rw / rh - 21.0 / 9.0).abs() < 0.05 {
-            // 21:9 cinema at 768p tier: 1344×576 keeps pixel area aligned with 1344×768
-            576.0
-        } else {
-            short_side
-        };
-        (h * (rw / rh), h)
+    let (mut raw_w, mut raw_h) = if rw >= rh {
+        (short_side * (rw / rh), short_side)
     } else {
         (short_side, short_side * (rh / rw))
     };
-    let round16 = |v: f64| (((v / 16.0).round() as u32).max(16)) * 16;
-    (round16(raw_w), round16(raw_h))
+    if (short_side - 768.0).abs() < f64::EPSILON {
+        let area = raw_w * raw_h;
+        if area > H3_768P_MAX_PIXELS {
+            let scale = (H3_768P_MAX_PIXELS / area).sqrt();
+            raw_w *= scale;
+            raw_h *= scale;
+        }
+    }
+    let round32 = |v: f64| (((v / 32.0).round() as u32).max(8)) * 32;
+    (round32(raw_w), round32(raw_h))
 }
 
 /// Validate a video generation request against the capability matrix (legacy
@@ -2718,8 +2725,11 @@ mod tests {
         assert!(validate_h3_prompt_tags(&norm, 3, 0, 1).is_err());
         assert!(validate_h3_prompt_tags(&norm, 3, 1, 0).is_err());
 
-        assert_eq!(h3_dimensions_for(Some("768p"), Some("16:9")), (1360, 768));
-        assert_eq!(h3_dimensions_for(Some("768p"), Some("21:9")), (1344, 576));
-        assert_eq!(h3_dimensions_for(Some("480p"), Some("16:9")), (848, 480));
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("16:9")), (1344, 768));
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("9:16")), (768, 1344));
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("21:9")), (1536, 672));
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("4:3")), (1024, 768));
+        assert_eq!(h3_dimensions_for(Some("768p"), Some("1:1")), (768, 768));
+        assert_eq!(h3_dimensions_for(Some("480p"), Some("16:9")), (864, 480));
     }
 }

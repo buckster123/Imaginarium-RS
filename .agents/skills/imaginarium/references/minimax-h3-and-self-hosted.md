@@ -2,6 +2,8 @@
 
 This manual captures every live-verified rule from real MiniMax H3 production runs across both serverless cloud (`fal.ai`) and self-hosted zero-ComfyUI `vLLM-Omni` (`ApexRouter-RS`).
 
+> **For complete official `H3-Context-IR` 6-section `Ref2VA` & 3-section `FL2VA`/`I2VA` prompt templates, multi-speaker / non-human lip-lock syntax, and camera grammar**, always load **[`minimax-h3-prompt-mastery.md`](./minimax-h3-prompt-mastery.md)** before writing H3 prompts!
+
 ---
 
 ## 1. Choosing Cloud (`fal.ai`) vs. Self-Hosted (`vLLM-Omni` on Vast.ai)
@@ -24,25 +26,26 @@ This manual captures every live-verified rule from real MiniMax H3 production ru
 
 ---
 
-## 1b. CRITICAL: `<Audio 1>` Timbre-Clone vs. `<d> "Exact Dialogue" </d>` Contract
+## 1b. CRITICAL: `H3-Context-IR` Audio Contract (`fully_copy` vs `reference` + `<d>[English] ...</d>`)
 
-> **FIELD DISCOVERY (Verified Quantitatively):** Open-weight self-hosted MiniMax H3 `Ref2VA` (`vLLM-Omni`) and `fal.ai` `minimax-h3-lipsync` treat input audio **fundamentally differently**!
+> **ARCHITECTURE DISCOVERY (`vllm-omni/preprocessing.py`):** In open-weight MiniMax H3 (`vLLM-Omni`), **`<Audio N>` waveforms NEVER enter the `Qwen3-VL-32B` text encoder!** Qwen only sees the label `<Audio 1>: ` plus your prompt text, while the audio waveform enters `H3-AudioVAE` directly. Your prompt **IS `H3-Context-IR`** — it must explicitly tell H3 what `<Audio 1>` is (`subject_definitions:`), whether to reuse it 1:1 or clone timbre (`retention_analysis:`), and the exact words inside `<d>[English] ...</d>`!
 
-| Endpoint / Mode | What `<Audio 1>` Does | How to Get Crystal-Clear Exact Speech |
+| Endpoint / Mode | `retention_analysis:` Role for `<Audio 1>` | How to Get Crystal-Clear Exact Speech |
 |---|---|---|
-| **`fal.ai` `minimax-h3-lipsync`** | **True verbatim audio-driven lip-sync** | Pass the exact spoken/sung WAV directly; H3 animates lips to match every phoneme verbatim (`±1 frame`). |
-| **Self-hosted `vLLM-Omni` `Ref2VA` (`MiniMax-H3` / `FastH3-NVFP4`)** | **Voice timbre & style clone ONLY** (NOT verbatim audio pass-through!) | Pass ONE ~5s character voice reference as `<Audio 1>` **AND ALWAYS put the exact spoken script inside `<d> "exact spoken line" </d>` in the prompt!** |
+| **`fal.ai` `minimax-h3-lipsync`** | Automatic verbatim audio-driven lip-sync | Pass the exact spoken/sung WAV directly; H3 animates lips to match every phoneme verbatim (`±1 frame`). |
+| **Self-hosted `vLLM-Omni` `Ref2VA` — Voice-Clone Dialogue** | **`<Audio 1>: reference`** *(voice timbre & delivery clone ONLY)* | Pass ONE ~5s character voice sample as `<Audio 1>`, write the official **6-section `H3-Context-IR`** prompt (`subject_definitions`, `summary`, `retention_analysis`, `detailed_description`, `overall_soundscape`, `non_diegetic_music: N/A`), bind `<Subject 1> (S1)`, and wrap exact words in **`<d>[English] ...</d>`** (no extra quotes)! |
+| **Self-hosted `vLLM-Omni` `Ref2VA` — Verbatim Song/VO Reuse** | **`<Audio 1>: fully_copy`** *(1:1 verbatim audio reuse!)* | Declare `[keyframe completion + reference generation + audio reuse]` in `summary:`, `<Audio 1>: fully_copy` in `retention_analysis:`, and exact verbatim lyrics/lines inside `<d>[English] ...</d>`! Unlocks self-hosted verbatim lip-sync at **`~$0.0073/sec`**! |
 
-- **What happens if you omit `<d> "..." </d>` in self-hosted `Ref2VA`?** H3 clones the voice timbre and ambient tone from `<Audio 1>` but **improvises Simlish / garbled pseudo-English vocalizations** while lip-syncing impeccably to its own gibberish (`speech-envelope correlation = 0.03–0.07`).
-- **Canonical Self-Hosted `Ref2VA` Dialogue Prompt Pattern:**
-  ```text
-  In the tactile claymation world of <Picture 1>, Detective Gump turns his desk lamp toward the suspect and speaks in the gravelly voice of <Audio 1>: <d> "You got a Tier-3 Creative License for that toaster prompt, pal?" </d> Warm tungsten practical light, subtle thumbprints on clay skin, no music.
-  ```
-- **Guardrails built into `Imaginarium-RS` (`minimax_omni.rs`):**
-  - Logs a loud warning if `task == "ref2va"` attaches `<Audio N>` without `<d>...</d>`.
-  - Enforces vLLM-Omni's strict **`[2.0, 15.0]` second** reference-audio duration window: fails fast on `> 15.05s` and **auto-pads `< 2.0s` clips with trailing silence to `2.5s`** via `ffmpeg` (preventing `HTTP 400` / `curl rc=22` retry loops).
-  - Auto-tunes `num_inference_steps` from `40 → 8` whenever `minimax_omni.model` contains `fasth3` and steps were left at the BF16 default.
-- **Verbatim Song / Master-VO Lip-Sync Rule:** For music videos where lips must match an existing Suno master track phoneme-for-phoneme, use **`fal.ai` `minimax-h3-lipsync`** (or pair self-hosted `<d> "exact lyric" </d>` with clean studio dubbing where slight comedic/dramatic lip-sync latitude is acceptable).
+- **What happens if you omit `retention_analysis:` and `<d>[English] ...</d>` in self-hosted `Ref2VA`?** Qwen never hears the words, so H3 clones the voice timbre and **improvises Simlish / garbled pseudo-English vocalizations** while lip-syncing impeccably to its own gibberish (`speech-envelope correlation = 0.03–0.07`).
+- **Multi-Character & Non-Human Speaker Lip-Lock (Fixing "Wrong Lips"):**
+  - Prefer a **solo close-up plate** whenever a non-human prop/AI (e.g., glowing orb) or single speaker talks.
+  - Only assign `(S1)`, `(S2)` to **actual speaking entities** — silent characters in frame NEVER get an `(Sx)` ID!
+  - In any 2-shot/group frame or voiceover, use H3's official trained lip-lock phrase: **`while [character]'s lips remain completely closed`**, and explicitly close lips at the end of every line (**`"Exactly as his voice stops, his lips close and his jaw ceases speaking motion."`**).
+- **Guardrails built into `Imaginarium-RS` (`minimax_omni.rs` + `models.rs`):**
+  - `lint_h3_prompt` emits actionable warnings for missing `<d>[Language] ...</d>`, missing `retention_analysis:`, missing `non_diegetic_music:`, and missing `I2VA`/`FL2VA` alignment headers.
+  - Pure-Rust RIFF/WAV duration guard (with `ffmpeg` fallback) enforces vLLM-Omni's strict **`[2.0, 15.0]`s** audio window: fails fast on `> 15.05s` and **auto-pads `< 2.0s` clips with trailing silence to `2.5s`**.
+  - Auto-tunes `num_inference_steps` from `40 → 8` for `FastH3` checkpoints and aligns all canvas dimensions to H3's exact **32-pixel DiT grid** (`16:9` → `1344×768`, `21:9` → `1536×672`, `4:3` → `1024×768`).
+- See **[`minimax-h3-prompt-mastery.md`](./minimax-h3-prompt-mastery.md)** for full copy-pasteable 6-section `Ref2VA` & 3-section `FL2VA` templates, `<scenetrans>`/`<cutoff>` tokens, and the 12-motion Camera Grammar table.
 
 ---
 
@@ -87,7 +90,7 @@ Because `FastH3-Omni-NVFP4-QAD` is only `65 GB` (~2–3 min pull on EU 5 Gbps LA
 ## 3. `minimax-h3-max` / `minimax-h3-omni` `Ref2VA` Rules (Blender Camera Transfer!)
 
 Combine up to **9 images + 3 videos + 3 audio clips** in one generation!
-- **Prompt Tags (1-based):** `<Picture 1>`, `<Picture 2>`, `<Video 1>`, `<Audio 1>`, `<Subject 1>`, and `<d> "spoken line" </d>` (shorthand `<IMAGE_1>` / `@Image1` is auto-normalized).
+- **Prompt Tags (1-based):** `<Picture 1>`, `<Picture 2>`, `<Video 1>`, `<Audio 1>`, `<Subject 1>`, speaker IDs `(S1)`/`(S2)`, and `<d>[English] spoken line.</d>` (shorthand `<IMAGE_1>` / `@Image1` is auto-normalized).
 - **Killer Showpiece Pattern (Blender Orbit / Corridor + Locked Character + Vocal Slice):**
   - `--ref library:<character_plate>` (`<Picture 1>`)
   - `--ref library:<environment_plate>` (`<Picture 2>`)

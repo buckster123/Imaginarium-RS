@@ -109,11 +109,13 @@ impl MinimaxOmniClient {
     }
 
     /// Returns `true` when an open-weight `Ref2VA` call attaches `<Audio N>` without a
-    /// `<d> "exact spoken dialogue" </d>` block.
+    /// `<d>[Language] exact spoken line</d>` block.
     ///
-    /// In self-hosted MiniMax H3 `Ref2VA`, `<Audio N>` is a **voice timbre/style clone**, NOT a
-    /// verbatim audio pass-through: omitting `<d> "..." </d>` causes H3 to improvise garbled
-    /// pseudo-speech while lip-syncing to its own gibberish.
+    /// In self-hosted MiniMax H3 (`vLLM-Omni`), `<Audio N>` waveforms enter `H3-AudioVAE` directly
+    /// and **never enter the `Qwen3-VL-32B` text encoder** — Qwen only sees `<Audio N>: ` plus the
+    /// prompt text. Without `<d>[English] ...</d>` (and `retention_analysis:` specifying
+    /// `fully_copy` vs `reference`), H3 improvises garbled pseudo-speech while lip-syncing to its
+    /// own gibberish.
     pub fn ref2va_audio_missing_dialogue_tag(
         task: &str,
         audio_count: usize,
@@ -122,6 +124,87 @@ impl MinimaxOmniClient {
         task == "ref2va"
             && audio_count > 0
             && !normalized_prompt.to_ascii_lowercase().contains("<d>")
+    }
+
+    /// Format the official MiniMax H3 `base-en.txt` keyframe-alignment header line for
+    /// `I2VA` (`has_first` only), `FL2VA` (`has_first && has_last`), or `L2VA` (`has_last` only).
+    /// Returns `None` for pure `T2VA` (no pinned keyframes).
+    pub fn format_h3_fl2va_header(
+        has_first: bool,
+        has_last: bool,
+        duration_s: f64,
+        final_shot: u32,
+    ) -> Option<String> {
+        let shot = final_shot.max(1);
+        match (has_first, has_last) {
+            (true, false) => Some(
+                "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
+                    .to_string(),
+            ),
+            (true, true) => Some(format!(
+                "How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot {shot}) aligns with the {duration_s:.2}-second mark of the target video."
+            )),
+            (false, true) => Some(format!(
+                "How the reference pictures align with the target video — <Picture 1> (from [Shot {shot}]) aligns with the {duration_s:.2}-second mark of the target video."
+            )),
+            (false, false) => None,
+        }
+    }
+
+    /// Inspect a normalized MiniMax H3 prompt against the official `MiniMax-AI/MiniMax-H3`
+    /// `H3-Context-IR` specification (`base-en.txt` + `ref-en.txt`) and return actionable,
+    /// non-blocking diagnostic warnings for common GPU-wasting traps.
+    pub fn lint_h3_prompt(
+        task: &str,
+        has_image: bool,
+        has_last_frame: bool,
+        audio_count: usize,
+        normalized_prompt: &str,
+    ) -> Vec<&'static str> {
+        let mut warnings = Vec::new();
+        let lower = normalized_prompt.to_ascii_lowercase();
+
+        if Self::ref2va_audio_missing_dialogue_tag(task, audio_count, normalized_prompt) {
+            warnings.push(
+                "Ref2VA prompt attaches <Audio N> without `<d>[English] exact spoken line</d>`: \
+                 Qwen3-VL never hears <Audio N> waveforms, so omitting `<d>[Language] ...</d>` \
+                 causes improvised gibberish speech",
+            );
+        } else if lower.contains("<d>") && !has_language_bracket_in_dialogue_tags(normalized_prompt)
+        {
+            warnings.push(
+                "H3 `<d>` dialogue tag is missing its official language bracket prefix \
+                 (use `<d>[English] exact words</d>` without extra quotes)",
+            );
+        }
+
+        if task == "ref2va" && audio_count > 0 && !lower.contains("retention_analysis:") {
+            warnings.push(
+                "Ref2VA prompt with <Audio N> is missing `retention_analysis:` — declare \
+                 `<Audio 1>: fully_copy` (1:1 verbatim reuse) or `<Audio 1>: reference` \
+                 (voice timbre clone only) so H3 knows whether to copy or re-synthesize audio",
+            );
+        }
+
+        if !lower.contains("non_diegetic_music:") {
+            warnings.push(
+                "H3 prompt omits `non_diegetic_music:` — add `non_diegetic_music: N/A` to prevent \
+                 H3 from inventing unwanted background music over dialogue or external scores",
+            );
+        }
+
+        if task == "fl2va"
+            && (has_image || has_last_frame)
+            && !lower.contains("0.00 seconds")
+            && !lower.contains("aligns with")
+        {
+            warnings.push(
+                "FL2VA/I2VA prompt omits the official alignment header line (e.g. \
+                 `For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.`)",
+            );
+        }
+
+        warnings
     }
 
     /// Resolve effective denoising steps: distilled `FastH3` checkpoints (e.g.
@@ -586,17 +669,18 @@ impl MediaProvider for MinimaxOmniClient {
         )?;
 
         let task = Self::select_task(&req);
-        if Self::ref2va_audio_missing_dialogue_tag(
+        for hint in Self::lint_h3_prompt(
             task,
+            req.image.is_some(),
+            req.last_frame.is_some(),
             req.reference_audios.len(),
             &normalized_prompt,
         ) {
             warn!(
                 model = %self.model_name,
+                task = task,
                 audio_refs = req.reference_audios.len(),
-                "MiniMax H3 Ref2VA prompt attaches <Audio N> without `<d> \"exact spoken line\" </d>`: \
-                 in open-weight Ref2VA, <Audio N> clones voice timbre/style rather than passing audio through verbatim; \
-                 include `<d> \"...\" </d>` to prevent improvised gibberish (or use fal.ai `minimax-h3-lipsync` for verbatim song/audio pass-through)"
+                "{hint}"
             );
         }
         let mut job = jobs::pending_job(
@@ -869,6 +953,23 @@ fn pad_short_audio_to_wav(src: &Path, target_s: f64) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Check whether every `<d>...</d>` tag in a MiniMax H3 prompt starts with an official
+/// `[Language]` tag (e.g. `<d>[English] Hello.</d>`).
+fn has_language_bracket_in_dialogue_tags(prompt: &str) -> bool {
+    let lower = prompt.to_ascii_lowercase();
+    let mut rest = lower.as_str();
+    let mut found_any = false;
+    while let Some(pos) = rest.find("<d>") {
+        found_any = true;
+        let after = rest[pos + 3..].trim_start();
+        if !after.starts_with('[') || !after.contains(']') {
+            return false;
+        }
+        rest = &rest[pos + 3..];
+    }
+    found_any
+}
+
 fn guess_mime<'a>(path: &Path, fallback: &'a str) -> &'a str {
     match path
         .extension()
@@ -1059,8 +1160,8 @@ mod tests {
         assert!(post_body.contains("PNG_DATA"));
         assert!(post_body.contains("MP4_GUIDE_DATA"));
         assert!(post_body.contains("WAV_VOCAL_DATA"));
-        assert!(post_body.contains("1344"));
-        assert!(post_body.contains("576"));
+        assert!(post_body.contains("1536"));
+        assert!(post_body.contains("672"));
     }
 
     fn write_silence_wav(path: &Path, sample_rate: u32, duration_s: f64) {
@@ -1255,6 +1356,91 @@ mod tests {
         assert!(
             post_body.contains("short_padded.wav"),
             "expected auto-padded WAV filename in multipart form"
+        );
+    }
+
+    #[test]
+    fn lint_h3_prompt_catches_missing_context_ir_clauses() {
+        // 1. Minimal Ref2VA prompt with audio triggers missing <d>, retention_analysis, and non_diegetic_music
+        let w = MinimaxOmniClient::lint_h3_prompt(
+            "ref2va",
+            false,
+            false,
+            1,
+            "<Picture 1> speaks with <Audio 1>",
+        );
+        assert_eq!(w.len(), 3);
+        assert!(w.iter().any(|m| m.contains("Qwen3-VL")));
+        assert!(w.iter().any(|m| m.contains("retention_analysis:")));
+        assert!(w.iter().any(|m| m.contains("non_diegetic_music:")));
+
+        // 2. Old `<d> "quoted" </d>` without `[English]` language bracket triggers language-tag lint
+        let w_lang = MinimaxOmniClient::lint_h3_prompt(
+            "ref2va",
+            false,
+            false,
+            1,
+            "retention_analysis:\n<Audio 1>: reference\ndetailed_description:\n<Subject 1> (S1) says <d> \"Hello\" </d>\nnon_diegetic_music: N/A",
+        );
+        assert_eq!(w_lang.len(), 1);
+        assert!(w_lang[0].contains("[English]"));
+
+        // 3. Complete official 6-section H3-Context-IR Ref2VA prompt produces ZERO warnings
+        let clean_ref2va = "\
+subject_definitions:\n\
+<Subject 1> is Arthur in <Picture 1>.\n\
+<Audio 1> is the voice-timbre reference for <Subject 1> (S1).\n\n\
+summary:\n\
+[reference generation + audio reference] Arthur speaks calmly.\n\n\
+retention_analysis:\n\
+<Subject 1> (appears in [Shot 1]): fully_preserved - Arthur keeps his look.\n\
+<Audio 1>: reference - clones Arthur's voice timbre.\n\n\
+detailed_description:\n\
+Claymation noir.\n\
+[Shot 1] <Subject 1> (S1) says: <d>[English] It's just a toaster.</d> He closes his lips.\n\n\
+overall_soundscape:\n\
+Quiet rainy kitchen room tone.\n\n\
+non_diegetic_music:\n\
+N/A";
+        assert!(
+            MinimaxOmniClient::lint_h3_prompt("ref2va", false, false, 1, clean_ref2va).is_empty()
+        );
+
+        // 4. FL2VA without alignment header warns; with official header + non_diegetic_music is clean
+        let w_fl = MinimaxOmniClient::lint_h3_prompt(
+            "fl2va",
+            true,
+            false,
+            0,
+            "integrated_multimodal_description: [Shot 1] Rain falls.\nnon_diegetic_music: N/A",
+        );
+        assert_eq!(w_fl.len(), 1);
+        assert!(w_fl[0].contains("alignment header"));
+
+        let hdr = MinimaxOmniClient::format_h3_fl2va_header(true, false, 8.0, 1).unwrap();
+        let clean_fl = format!(
+            "{hdr}\n\nintegrated_multimodal_description: [Shot 1] Rain falls.\nnon_diegetic_music: N/A"
+        );
+        assert!(MinimaxOmniClient::lint_h3_prompt("fl2va", true, false, 0, &clean_fl).is_empty());
+    }
+
+    #[test]
+    fn format_h3_fl2va_header_matches_official_base_en_spec() {
+        assert_eq!(
+            MinimaxOmniClient::format_h3_fl2va_header(false, false, 8.0, 1),
+            None
+        );
+        assert_eq!(
+            MinimaxOmniClient::format_h3_fl2va_header(true, false, 8.0, 1).as_deref(),
+            Some("For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced.")
+        );
+        assert_eq!(
+            MinimaxOmniClient::format_h3_fl2va_header(true, true, 8.0, 2).as_deref(),
+            Some("How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the 0.00-second mark of the target video; Picture 2 (from Shot 2) aligns with the 8.00-second mark of the target video.")
+        );
+        assert_eq!(
+            MinimaxOmniClient::format_h3_fl2va_header(false, true, 6.0, 1).as_deref(),
+            Some("How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 6.00-second mark of the target video.")
         );
     }
 }

@@ -17,6 +17,7 @@ This runbook captures the proven end-to-end pipeline for turning a song idea (or
 > **Companion references (load on demand):**
 > - Base studio rules & 19-model matrix: **`imaginarium`** skill
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
+> - MiniMax H3 `H3-Context-IR` deep prompting (`fully_copy` 1:1 verbatim audio reuse, `<d>[English] ...</d>`, lip-lock & camera grammar): [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
 > - Local Blender 5.2 3D & V2V rules: [`imaginarium/references/blender-3d-and-v2v.md`](../imaginarium/references/blender-3d-and-v2v.md)
 > - Copy-pasteable timelines, pre-crop command, budget math & QC scripts: [references/timeline-cookbook.md](./references/timeline-cookbook.md)
 
@@ -114,7 +115,7 @@ Inspect:
 ## Stage 3 — Hybrid Video Generation (H3 Lip-Sync + Blender V2V + Grok B-Roll)
 
 ### The Proven Hybrid Stack
-- **Singing-to-Camera Hero Takes (`minimax-h3-lipsync` @ `768p`, `$0.08/s` `fal.ai` — or `$0` API on self-hosted Vast.ai `minimax-h3-omni`):**
+- **Singing-to-Camera Hero Takes (`minimax-h3-lipsync` @ `768p`, `$0.08/s` `fal.ai` — or `~$0.0073/s` self-hosted Vast.ai `minimax-h3-omni` using 6-section `H3-Context-IR` with `<Audio 1>: fully_copy` + verbatim `<d>[English] lyrics</d>`):**
   - Slice exact `lipsync_blocks` windows via `imaginarium_slice_audio` (`>= 5.0s`, complete unbroken stanzas — never cut mid-sentence!).
   - Pass the **matching Emotional Expression Plate** (`21:9` works natively → `1536×672` @ 24fps!) + the block's `facial_expression_cue` in the prompt.
 - **Moving-Camera Showpieces (`minimax-h3-max` / `minimax-h3-omni` `Ref2VA`):**
