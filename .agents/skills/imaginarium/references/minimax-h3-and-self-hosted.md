@@ -9,7 +9,7 @@ This manual captures every live-verified rule from real MiniMax H3 production ru
 | Workload | Best Choice | Why |
 |---|---|---|
 | **Quick tests, 1–5 clips, interactive prototyping** | `fal.ai` (`h3-lipsync` / `h3-max` / `h3-turbo`) | Instant queue (~35–65s/clip), `$0.08/s` @ 768P, zero GPU spin-up wait |
-| **Full music video (150–200s of H3), multi-video batch, or weekly shorts pack** | **Self-hosted `minimax-h3-omni` (`vLLM-Omni`) on Vast.ai** | ~`$1.10–$1.80/hr` for `2× 48 GB 4090D` or `1× 80/96 GB` (`studio-h3-96gb` / `studio-h3-80gb`) — `$20` buys **12–18 hours of ~100% pinned GPU churn** vs ~250s on `fal.ai`, with zero per-second tax or rate limits! |
+| **Full music video (150–200s of H3), multi-video batch, or weekly shorts pack** | **Self-hosted `minimax-h3-omni` (`vLLM-Omni`) on Vast.ai** | ~`$1.55/hr` for a solo EU **RTX PRO 6000 Blackwell (`96 GB`)** running 8-step `FastVideo/FastH3-Omni-NVFP4-QAD` (`studio-h3-80gb`) → **`~$0.0073/sec` (~11× cheaper than `fal.ai`)** with zero per-second tax or rate limits! |
 
 ### The Offline Pre-Flight Batch Protocol (Maximum Vast.ai Efficiency)
 **NEVER rent a GPU before your storyboard, plates, guides, and audio slices are 100% ready!**
@@ -18,8 +18,53 @@ This manual captures every live-verified rule from real MiniMax H3 production ru
 3. **Generate & visually QC all NB3 Character + Emotional Expression Plates** (`neutral_intimate`, `aching_plea`, `belted_catharsis`, `whispered_fragile`).
 4. **Render all local `$0` Blender 5.2 camera guides** (`motion_guide`, `engine: "workbench"`, sequentially!).
 5. **Pre-slice every exact vocal window** via `imaginarium_slice_audio` into `library:{slice_id}` WAVs and save a batch manifest JSON.
-6. **ONLY NOW boot the GPU rig** (`apexrouter studio up --recipe studio-h3-96gb` → tunnels `vLLM-Omni` straight to `http://127.0.0.1:8813`).
-7. **Pin the GPU at ~100% utilization** running the pre-flighted batch straight through `minimax-h3-omni` (e.g. Single #6 + 5–7 daily X shorts in one session), verify outputs on a contact sheet, and **tear down the Vast.ai instance immediately**!
+6. **ONLY NOW boot the GPU rig** (`apexrouter studio up --recipe studio-h3-80gb` → tunnels `vLLM-Omni` straight to `http://127.0.0.1:8813`).
+7. **Run Clip #1 Speech & Visual QC Gate BEFORE churning the batch!** Render Clip #1 first, inspect its contact sheet **AND** transcribe its output audio via Gemini Native-Audio (`imaginarium_analyze_audio` or a quick Gemini multimodal check) to verify intelligible English speech, voice lock, and framing before burning GPU time on 40+ remaining clips!
+8. **Pin the GPU at ~100% utilization** running the pre-flighted batch straight through `minimax-h3-omni`, verify all outputs on contact sheets + audio QC while the rig is still warm (so any continuity re-roll takes ~80s / `$0.035`), and **tear down the Vast.ai instance immediately**!
+
+---
+
+## 1b. CRITICAL: `<Audio 1>` Timbre-Clone vs. `<d> "Exact Dialogue" </d>` Contract
+
+> **FIELD DISCOVERY (Verified Quantitatively):** Open-weight self-hosted MiniMax H3 `Ref2VA` (`vLLM-Omni`) and `fal.ai` `minimax-h3-lipsync` treat input audio **fundamentally differently**!
+
+| Endpoint / Mode | What `<Audio 1>` Does | How to Get Crystal-Clear Exact Speech |
+|---|---|---|
+| **`fal.ai` `minimax-h3-lipsync`** | **True verbatim audio-driven lip-sync** | Pass the exact spoken/sung WAV directly; H3 animates lips to match every phoneme verbatim (`±1 frame`). |
+| **Self-hosted `vLLM-Omni` `Ref2VA` (`MiniMax-H3` / `FastH3-NVFP4`)** | **Voice timbre & style clone ONLY** (NOT verbatim audio pass-through!) | Pass ONE ~5s character voice reference as `<Audio 1>` **AND ALWAYS put the exact spoken script inside `<d> "exact spoken line" </d>` in the prompt!** |
+
+- **What happens if you omit `<d> "..." </d>` in self-hosted `Ref2VA`?** H3 clones the voice timbre and ambient tone from `<Audio 1>` but **improvises Simlish / garbled pseudo-English vocalizations** while lip-syncing impeccably to its own gibberish (`speech-envelope correlation = 0.03–0.07`).
+- **Canonical Self-Hosted `Ref2VA` Dialogue Prompt Pattern:**
+  ```text
+  In the tactile claymation world of <Picture 1>, Detective Gump turns his desk lamp toward the suspect and speaks in the gravelly voice of <Audio 1>: <d> "You got a Tier-3 Creative License for that toaster prompt, pal?" </d> Warm tungsten practical light, subtle thumbprints on clay skin, no music.
+  ```
+- **Guardrails built into `Imaginarium-RS` (`minimax_omni.rs`):**
+  - Logs a loud warning if `task == "ref2va"` attaches `<Audio N>` without `<d>...</d>`.
+  - Enforces vLLM-Omni's strict **`[2.0, 15.0]` second** reference-audio duration window: fails fast on `> 15.05s` and **auto-pads `< 2.0s` clips with trailing silence to `2.5s`** via `ffmpeg` (preventing `HTTP 400` / `curl rc=22` retry loops).
+  - Auto-tunes `num_inference_steps` from `40 → 8` whenever `minimax_omni.model` contains `fasth3` and steps were left at the BF16 default.
+- **Verbatim Song / Master-VO Lip-Sync Rule:** For music videos where lips must match an existing Suno master track phoneme-for-phoneme, use **`fal.ai` `minimax-h3-lipsync`** (or pair self-hosted `<d> "exact lyric" </d>` with clean studio dubbing where slight comedic/dramatic lip-sync latitude is acceptable).
+
+---
+
+## 1c. Verified Solo RTX PRO 6000 Blackwell (`96 GB`) Field Recipe (`FastH3-Omni-NVFP4-QAD`)
+
+Battle-tested across a 54-clip (`458.9s`) 3-short anthology on a single EU RTX PRO 6000 WS Blackwell (`$1.55/hr`, `vllm/vllm-omni:v0.34.0-x86_64`, `torch 2.14.0+cu130`, `CUDA 13.0`, `fastvideo-kernel==0.3.5`):
+
+| Checkpoint | Weights on Disk | Idle / Peak VRAM (98 GB) | Speed @ `1344×768` (16:9) | Speed @ `1024×768` (4:3) | Cost / Video-Sec (`$1.55/hr`) | Visual Notes |
+|---|---|---|---|---|---|---|
+| **Native 40-step BF16** (`MiniMaxAI/MiniMax-H3`, `Ref2VA/*`) | ~110 GB | `75.8 GB` (needs `--enable-cpu-offload`) | ~`210× RT` (`18.6 min` / 5.3s) | ~`150× RT` | `~$0.090/s` | Tightest micro-texture & stepped stop-motion cadence, ~13× slower |
+| **8-step Blackwell NVFP4** (`FastVideo/FastH3-Omni-NVFP4-QAD`, exclude dup `transformer/*`) | **65 GB** (~2.5 min pull on EU 5 Gbps) | **`58.0 GB` idle / `93.5 GB` peak @ `14.4s` (ZERO CPU offload, 40 GB free!)** | **`~17× RT`** (`~80s` / 5s clip, `$0.035`) | **`~12× RT`** (`~58s` / 5s clip, `$0.025`) | **`~$0.0073/s` (~11× cheaper than `fal.ai`)** | Crisp identity lock, natural motion, zero OOM up to `14.4s` (`107k` tokens) |
+
+### Multi-Card Scaling Break-Even Math
+Because `FastH3-Omni-NVFP4-QAD` is only `65 GB` (~2–3 min pull on EU 5 Gbps LAN) and fits 100% GPU-resident on ONE `96 GB` card:
+- **1× RTX PRO 6000 (`$1.55/hr`):** Best for 10–30 clips (~30–90 min wall-clock, `~$0.80–$2.30`).
+- **2× RTX PRO 6000 (`~$3.10/hr`, 2 independent workers sharing 1 disk pull):** Linear `2×` speedup → a 55-clip 3-short anthology finishes in **~65 min** for the **exact same `~$3.60` compute cost** (pays off at `>= 25` clips!).
+- **4× RTX PRO 6000 (`~$6.20/hr`, 4 independent workers):** Finishes a 55-clip anthology in **~35 min** for `~$3.80–$4.20` (pays off at `>= 45` clips!).
+
+### Batch Script Resilience Rules
+- **Fail fast on HTTP `4xx` (`curl rc=22`):** Never retry `400 Bad Request` in a tunnel-reconnect loop (only retry transport errors like `rc=7`, `rc=52`, `rc=56`, `rc=28`).
+- **Kill only the server PID file (`/run/studio/h3-omni.pid`):** Never run `pkill -f "vllm serve"` over SSH (it matches your own SSH command string and exits `255`).
+- **Pre-validate every reference audio clip** to `[2.0, 15.0]s` (and clip duration to `4–15s`) before renting the GPU.
 
 ---
 

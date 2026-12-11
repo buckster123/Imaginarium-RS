@@ -18,7 +18,7 @@ use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
 use reqwest::multipart::{Form, Part};
 use reqwest::Client;
 use serde_json::{json, Value};
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::client::{
     ImageEditRequest, ImageGenerateRequest, VideoEditRequest, VideoExtendRequest,
@@ -39,6 +39,10 @@ use crate::types::{
 };
 
 const USER_AGENT_VALUE: &str = concat!("Imaginarium-RS/", env!("CARGO_PKG_VERSION"));
+/// `vLLM-Omni` MiniMax H3 enforces `[2.0, 15.0]` seconds on every attached reference audio clip.
+const VLLM_OMNI_MIN_AUDIO_S: f64 = 2.0;
+const VLLM_OMNI_MAX_AUDIO_S: f64 = 15.05;
+const VLLM_OMNI_PAD_TARGET_S: f64 = 2.5;
 
 #[derive(Clone)]
 pub struct MinimaxOmniClient {
@@ -102,6 +106,78 @@ impl MinimaxOmniClient {
         } else {
             "t2va"
         }
+    }
+
+    /// Returns `true` when an open-weight `Ref2VA` call attaches `<Audio N>` without a
+    /// `<d> "exact spoken dialogue" </d>` block.
+    ///
+    /// In self-hosted MiniMax H3 `Ref2VA`, `<Audio N>` is a **voice timbre/style clone**, NOT a
+    /// verbatim audio pass-through: omitting `<d> "..." </d>` causes H3 to improvise garbled
+    /// pseudo-speech while lip-syncing to its own gibberish.
+    pub fn ref2va_audio_missing_dialogue_tag(
+        task: &str,
+        audio_count: usize,
+        normalized_prompt: &str,
+    ) -> bool {
+        task == "ref2va"
+            && audio_count > 0
+            && !normalized_prompt.to_ascii_lowercase().contains("<d>")
+    }
+
+    /// Resolve effective denoising steps: distilled `FastH3` checkpoints (e.g.
+    /// `FastVideo/FastH3-Omni-NVFP4-QAD`) are calibrated for 8 steps, so auto-tune when the
+    /// caller left the default 40-step BF16 setting untouched.
+    pub fn effective_steps(model_name: &str, configured_steps: u32) -> u32 {
+        let clamped = configured_steps.max(1);
+        if model_name.to_ascii_lowercase().contains("fasth3") && clamped == 40 {
+            8
+        } else {
+            clamped
+        }
+    }
+
+    /// Attach a reference audio file while guarding against vLLM-Omni's strict `[2.0, 15.0]s`
+    /// duration check (`HTTP 400` otherwise):
+    /// - `> 15.05s`: fail fast with an actionable slice hint before hitting the GPU.
+    /// - `< 2.0s`: pad with trailing silence to `2.5s` via `ffmpeg` so short exclamations work
+    ///   seamlessly instead of crashing a batch.
+    async fn read_audio_part_with_duration_guard(
+        &self,
+        media: &MediaRef,
+        fallback_name: &str,
+    ) -> Result<Part> {
+        if let MediaRef::Path { path } = media {
+            let p = Path::new(path);
+            if let Ok(probe) = crate::craft_video::probe_media(p) {
+                if probe.duration_s > VLLM_OMNI_MAX_AUDIO_S {
+                    return Err(Error::invalid_mode(format!(
+                        "reference audio '{}' is {:.2}s, exceeding vLLM-Omni's 15.0s maximum \
+                         (slice into <= 14.5s segments with `imaginarium_slice_audio` first)",
+                        p.display(),
+                        probe.duration_s
+                    )));
+                }
+                if probe.duration_s > 0.0 && probe.duration_s < VLLM_OMNI_MIN_AUDIO_S {
+                    let padded = pad_short_audio_to_wav(p, VLLM_OMNI_PAD_TARGET_S)?;
+                    info!(
+                        path = %p.display(),
+                        orig_s = format_args!("{:.2}", probe.duration_s),
+                        padded_s = VLLM_OMNI_PAD_TARGET_S,
+                        "auto-padded short reference audio with trailing silence for vLLM-Omni [2.0, 15.0]s requirement"
+                    );
+                    let stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("audio_padded");
+                    return Part::bytes(padded)
+                        .file_name(format!("{stem}_padded.wav"))
+                        .mime_str("audio/wav")
+                        .map_err(|e| Error::other(format!("invalid MIME audio/wav: {e}")));
+                }
+            }
+        }
+        self.read_media_part(media, fallback_name, "audio/wav")
+            .await
     }
 
     async fn read_media_part(
@@ -183,13 +259,23 @@ impl MinimaxOmniClient {
             "audio_flow_shift": self.default_audio_flow_shift,
         });
 
+        let steps = Self::effective_steps(&self.model_name, self.default_steps);
+        if steps != self.default_steps {
+            debug!(
+                model = %self.model_name,
+                configured_steps = self.default_steps,
+                effective_steps = steps,
+                "auto-tuned FastH3 denoising steps from BF16 default"
+            );
+        }
+
         let mut form = Form::new()
             .text("model", self.model_name.clone())
             .text("prompt", normalized_prompt.to_string())
             .text("width", width.to_string())
             .text("height", height.to_string())
             .text("fps", "24")
-            .text("num_inference_steps", self.default_steps.to_string())
+            .text("num_inference_steps", steps.to_string())
             .text("flow_shift", format!("{:.2}", self.default_flow_shift))
             .text("extra_params", extra_params.to_string());
 
@@ -234,7 +320,7 @@ impl MinimaxOmniClient {
                     )
                 })?;
                 let part = self
-                    .read_media_part(m, &format!("audio_{}.wav", a_i + 1), "audio/wav")
+                    .read_audio_part_with_duration_guard(m, &format!("audio_{}.wav", a_i + 1))
                     .await?;
                 form = form.part("input_references", part);
             }
@@ -500,6 +586,19 @@ impl MediaProvider for MinimaxOmniClient {
         )?;
 
         let task = Self::select_task(&req);
+        if Self::ref2va_audio_missing_dialogue_tag(
+            task,
+            req.reference_audios.len(),
+            &normalized_prompt,
+        ) {
+            warn!(
+                model = %self.model_name,
+                audio_refs = req.reference_audios.len(),
+                "MiniMax H3 Ref2VA prompt attaches <Audio N> without `<d> \"exact spoken line\" </d>`: \
+                 in open-weight Ref2VA, <Audio N> clones voice timbre/style rather than passing audio through verbatim; \
+                 include `<d> \"...\" </d>` to prevent improvised gibberish (or use fal.ai `minimax-h3-lipsync` for verbatim song/audio pass-through)"
+            );
+        }
         let mut job = jobs::pending_job(
             JobMode::VideoGenerate,
             model.as_str(),
@@ -634,6 +733,45 @@ impl MediaProvider for MinimaxOmniClient {
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
         self.wait_inner(job, library, Some(store)).await
     }
+}
+
+fn pad_short_audio_to_wav(src: &Path, target_s: f64) -> Result<Vec<u8>> {
+    let unique = format!(
+        "imaginarium_h3_pad_{}_{}.wav",
+        std::process::id(),
+        AssetId::new()
+    );
+    let tmp_out = std::env::temp_dir().join(unique);
+    let filter = format!("apad=whole_dur={target_s:.3}");
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-y", "-i"])
+        .arg(src)
+        .args(["-af", &filter, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le"])
+        .arg(&tmp_out)
+        .output()
+        .map_err(|e| {
+            Error::invalid_mode(format!(
+                "reference audio '{}' is shorter than {VLLM_OMNI_MIN_AUDIO_S:.1}s (vLLM-Omni minimum) \
+                 and failed to spawn ffmpeg for auto-padding: {e}",
+                src.display()
+            ))
+        })?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp_out);
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::invalid_mode(format!(
+            "reference audio '{}' is shorter than {VLLM_OMNI_MIN_AUDIO_S:.1}s (vLLM-Omni minimum) \
+             and ffmpeg auto-padding failed: {}",
+            src.display(),
+            err.chars().take(240).collect::<String>()
+        )));
+    }
+    let bytes = std::fs::read(&tmp_out).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_out);
+        Error::other(format!("read auto-padded audio {}: {e}", tmp_out.display()))
+    })?;
+    let _ = std::fs::remove_file(&tmp_out);
+    Ok(bytes)
 }
 
 fn guess_mime<'a>(path: &Path, fallback: &'a str) -> &'a str {
@@ -828,5 +966,200 @@ mod tests {
         assert!(post_body.contains("WAV_VOCAL_DATA"));
         assert!(post_body.contains("1344"));
         assert!(post_body.contains("576"));
+    }
+
+    fn write_silence_wav(path: &Path, sample_rate: u32, duration_s: f64) {
+        let num_samples = (f64::from(sample_rate) * duration_s).round() as u32;
+        let data_bytes = num_samples * 2; // 16-bit mono PCM
+        let riff_size = 36 + data_bytes;
+        let mut buf = Vec::with_capacity((44 + data_bytes) as usize);
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16u32.to_le_bytes());
+        buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+        buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&(sample_rate * 2).to_le_bytes()); // byte rate
+        buf.extend_from_slice(&2u16.to_le_bytes()); // block align
+        buf.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_bytes.to_le_bytes());
+        buf.resize(44 + data_bytes as usize, 0);
+        std::fs::write(path, &buf).unwrap();
+    }
+
+    #[test]
+    fn ref2va_missing_dialogue_tag_detected() {
+        assert!(MinimaxOmniClient::ref2va_audio_missing_dialogue_tag(
+            "ref2va",
+            1,
+            "<Picture 1> speaks with voice of <Audio 1>"
+        ));
+        assert!(!MinimaxOmniClient::ref2va_audio_missing_dialogue_tag(
+            "ref2va",
+            1,
+            "<Picture 1> speaks in <Audio 1> voice: <d> \"Do you have a license for that prompt?\" </d>"
+        ));
+        assert!(!MinimaxOmniClient::ref2va_audio_missing_dialogue_tag(
+            "ref2va",
+            1,
+            "<Picture 1> says <D> \"Hello\" </D> in <Audio 1>"
+        ));
+        assert!(!MinimaxOmniClient::ref2va_audio_missing_dialogue_tag(
+            "ref2va",
+            0,
+            "<Picture 1> walks down a rain-slicked street"
+        ));
+        assert!(!MinimaxOmniClient::ref2va_audio_missing_dialogue_tag(
+            "fl2va",
+            1,
+            "<Picture 1> fades to <Picture 2>"
+        ));
+    }
+
+    #[tokio::test]
+    async fn fasth3_model_auto_tunes_default_40_steps_to_8() {
+        assert_eq!(
+            MinimaxOmniClient::effective_steps("FastVideo/FastH3-Omni-NVFP4-QAD", 40),
+            8
+        );
+        assert_eq!(
+            MinimaxOmniClient::effective_steps("FastVideo/FastH3-Omni-NVFP4-QAD", 12),
+            12
+        );
+        assert_eq!(
+            MinimaxOmniClient::effective_steps("MiniMaxAI/MiniMax-H3", 40),
+            40
+        );
+
+        let (base, captured) = spawn_mock_vllm_omni().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.minimax_omni.base_url = base;
+        cfg.minimax_omni.model = "FastVideo/FastH3-Omni-NVFP4-QAD".into();
+        cfg.poll.interval_ms = 500;
+        let client = MinimaxOmniClient::from_config(&cfg).unwrap();
+        let lib = Library::new(tmp.path().join("lib"));
+
+        let res = client
+            .video_generate(
+                VideoGenerateRequest {
+                    prompt: Some("Claymation detective inspects a toaster".into()),
+                    model: Some(ModelId::MinimaxH3Omni),
+                    explicit_model: true,
+                    image: None,
+                    last_frame: None,
+                    keyframes: vec![],
+                    reference_images: vec![],
+                    reference_videos: vec![],
+                    reference_audios: vec![],
+                    duration: Some(5),
+                    aspect_ratio: Some("16:9".into()),
+                    resolution: Some("768p".into()),
+                    seed: Some(7),
+                    enable_transcription: None,
+                },
+                &lib,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status, JobStatus::Done);
+        let post_body = captured.lock().unwrap().clone();
+        assert!(
+            post_body.contains("name=\"num_inference_steps\"\r\n\r\n8\r\n"),
+            "expected FastH3 to auto-tune num_inference_steps to 8, got:\n{post_body}"
+        );
+    }
+
+    #[tokio::test]
+    async fn ref_audio_duration_guard_rejects_over_15s_and_pads_under_2s() {
+        let (base, captured) = spawn_mock_vllm_omni().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let img = tmp.path().join("plate.png");
+        let short_wav = tmp.path().join("short.wav");
+        let long_wav = tmp.path().join("long.wav");
+        std::fs::write(&img, b"PNG_DATA").unwrap();
+        write_silence_wav(&short_wav, 8000, 0.8);
+        write_silence_wav(&long_wav, 8000, 16.0);
+
+        let mut cfg = Config::default();
+        cfg.minimax_omni.base_url = base;
+        cfg.poll.interval_ms = 500;
+        let client = MinimaxOmniClient::from_config(&cfg).unwrap();
+        let lib = Library::new(tmp.path().join("lib"));
+
+        // 1. > 15.0s reference audio must fail fast with actionable invalid_mode error.
+        let err = client
+            .video_generate(
+                VideoGenerateRequest {
+                    prompt: Some("<Picture 1> speaks in <Audio 1> <d> \"Long line.\" </d>".into()),
+                    model: Some(ModelId::MinimaxH3Omni),
+                    explicit_model: true,
+                    image: None,
+                    last_frame: None,
+                    keyframes: vec![],
+                    reference_images: vec![MediaRef::Path {
+                        path: img.display().to_string(),
+                    }],
+                    reference_videos: vec![],
+                    reference_audios: vec![AudioReference::Media(MediaRef::Path {
+                        path: long_wav.display().to_string(),
+                    })],
+                    duration: Some(15),
+                    aspect_ratio: Some("16:9".into()),
+                    resolution: Some("768p".into()),
+                    seed: None,
+                    enable_transcription: None,
+                },
+                &lib,
+                None,
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("15.0s maximum"),
+            "expected 15.0s max error, got: {err}"
+        );
+
+        // 2. < 2.0s reference audio is auto-padded with trailing silence to 2.5s and succeeds.
+        let res = client
+            .video_generate(
+                VideoGenerateRequest {
+                    prompt: Some("<Picture 1> shouts in <Audio 1> <d> \"Hold!\" </d>".into()),
+                    model: Some(ModelId::MinimaxH3Omni),
+                    explicit_model: true,
+                    image: None,
+                    last_frame: None,
+                    keyframes: vec![],
+                    reference_images: vec![MediaRef::Path {
+                        path: img.display().to_string(),
+                    }],
+                    reference_videos: vec![],
+                    reference_audios: vec![AudioReference::Media(MediaRef::Path {
+                        path: short_wav.display().to_string(),
+                    })],
+                    duration: Some(4),
+                    aspect_ratio: Some("16:9".into()),
+                    resolution: Some("768p".into()),
+                    seed: None,
+                    enable_transcription: None,
+                },
+                &lib,
+                None,
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status, JobStatus::Done);
+        let post_body = captured.lock().unwrap().clone();
+        assert!(
+            post_body.contains("short_padded.wav"),
+            "expected auto-padded WAV filename in multipart form"
+        );
     }
 }
