@@ -139,8 +139,8 @@ impl MinimaxOmniClient {
     /// Attach a reference audio file while guarding against vLLM-Omni's strict `[2.0, 15.0]s`
     /// duration check (`HTTP 400` otherwise):
     /// - `> 15.05s`: fail fast with an actionable slice hint before hitting the GPU.
-    /// - `< 2.0s`: pad with trailing silence to `2.5s` via `ffmpeg` so short exclamations work
-    ///   seamlessly instead of crashing a batch.
+    /// - `< 2.0s`: pad with trailing silence to `2.5s` (pure-Rust for PCM WAV, `ffmpeg` for other
+    ///   containers) so short exclamations work seamlessly instead of crashing a batch.
     async fn read_audio_part_with_duration_guard(
         &self,
         media: &MediaRef,
@@ -148,20 +148,20 @@ impl MinimaxOmniClient {
     ) -> Result<Part> {
         if let MediaRef::Path { path } = media {
             let p = Path::new(path);
-            if let Ok(probe) = crate::craft_video::probe_media(p) {
-                if probe.duration_s > VLLM_OMNI_MAX_AUDIO_S {
+            if let Some(duration_s) = probe_audio_duration_s(p) {
+                if duration_s > VLLM_OMNI_MAX_AUDIO_S {
                     return Err(Error::invalid_mode(format!(
                         "reference audio '{}' is {:.2}s, exceeding vLLM-Omni's 15.0s maximum \
                          (slice into <= 14.5s segments with `imaginarium_slice_audio` first)",
                         p.display(),
-                        probe.duration_s
+                        duration_s
                     )));
                 }
-                if probe.duration_s > 0.0 && probe.duration_s < VLLM_OMNI_MIN_AUDIO_S {
+                if duration_s > 0.0 && duration_s < VLLM_OMNI_MIN_AUDIO_S {
                     let padded = pad_short_audio_to_wav(p, VLLM_OMNI_PAD_TARGET_S)?;
                     info!(
                         path = %p.display(),
-                        orig_s = format_args!("{:.2}", probe.duration_s),
+                        orig_s = format_args!("{:.2}", duration_s),
                         padded_s = VLLM_OMNI_PAD_TARGET_S,
                         "auto-padded short reference audio with trailing silence for vLLM-Omni [2.0, 15.0]s requirement"
                     );
@@ -735,7 +735,102 @@ impl MediaProvider for MinimaxOmniClient {
     }
 }
 
+/// Fast pure-Rust RIFF/WAVE metadata (PCM format, byte rate, block align, and `data` chunk span).
+struct WavHeaderInfo {
+    audio_format: u16,
+    byte_rate: u32,
+    block_align: u16,
+    data_offset: usize,
+    data_len: usize,
+}
+
+fn parse_wav_header(bytes: &[u8]) -> Option<WavHeaderInfo> {
+    if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return None;
+    }
+    let mut pos = 12usize;
+    let mut audio_format = 0u16;
+    let mut byte_rate = 0u32;
+    let mut block_align = 0u16;
+    let mut got_fmt = false;
+
+    while pos + 8 <= bytes.len() {
+        let id = &bytes[pos..pos + 4];
+        let size = u32::from_le_bytes(bytes[pos + 4..pos + 8].try_into().ok()?) as usize;
+        let payload_start = pos + 8;
+        let payload_end = payload_start.saturating_add(size).min(bytes.len());
+        if id == b"fmt " && payload_end - payload_start >= 16 {
+            audio_format =
+                u16::from_le_bytes(bytes[payload_start..payload_start + 2].try_into().ok()?);
+            byte_rate = u32::from_le_bytes(
+                bytes[payload_start + 8..payload_start + 12]
+                    .try_into()
+                    .ok()?,
+            );
+            block_align = u16::from_le_bytes(
+                bytes[payload_start + 12..payload_start + 14]
+                    .try_into()
+                    .ok()?,
+            );
+            got_fmt = byte_rate > 0;
+        } else if id == b"data" && got_fmt {
+            return Some(WavHeaderInfo {
+                audio_format,
+                byte_rate,
+                block_align,
+                data_offset: payload_start,
+                data_len: payload_end - payload_start,
+            });
+        }
+        // Chunks in RIFF are word-aligned (padded by 1 byte when odd size).
+        pos = payload_start.saturating_add(size + (size & 1));
+    }
+    None
+}
+
+fn probe_audio_duration_s(path: &Path) -> Option<f64> {
+    if let Ok(bytes) = std::fs::read(path) {
+        if let Some(info) = parse_wav_header(&bytes) {
+            return Some(info.data_len as f64 / f64::from(info.byte_rate));
+        }
+    }
+    crate::craft_video::probe_media(path)
+        .ok()
+        .map(|p| p.duration_s)
+        .filter(|&d| d > 0.0)
+}
+
+/// Pure-Rust trailing-silence padder for uncompressed PCM WAV (`audio_format == 1`).
+fn try_pad_pcm_wav_in_memory(bytes: &[u8], target_s: f64) -> Option<Vec<u8>> {
+    let info = parse_wav_header(bytes)?;
+    if info.audio_format != 1 || info.block_align == 0 {
+        return None;
+    }
+    let align = usize::from(info.block_align);
+    let raw_target = (target_s * f64::from(info.byte_rate)).ceil() as usize;
+    let target_data_len = raw_target.div_ceil(align) * align;
+    if target_data_len <= info.data_len {
+        return Some(bytes.to_vec());
+    }
+    let extra_zeros = target_data_len - info.data_len;
+    let data_end = info.data_offset + info.data_len;
+    // Rewrite only up to data_end (dropping trailing non-audio metadata chunks cleanly) and pad zeros.
+    let mut out = Vec::with_capacity(data_end + extra_zeros);
+    out.extend_from_slice(&bytes[..data_end]);
+    out.resize(data_end + extra_zeros, 0u8);
+    let new_data_u32 = u32::try_from(target_data_len).ok()?;
+    let new_riff_u32 = u32::try_from(out.len().checked_sub(8)?).ok()?;
+    out[4..8].copy_from_slice(&new_riff_u32.to_le_bytes());
+    out[info.data_offset - 4..info.data_offset].copy_from_slice(&new_data_u32.to_le_bytes());
+    Some(out)
+}
+
 fn pad_short_audio_to_wav(src: &Path, target_s: f64) -> Result<Vec<u8>> {
+    if let Ok(raw) = std::fs::read(src) {
+        if let Some(padded) = try_pad_pcm_wav_in_memory(&raw, target_s) {
+            return Ok(padded);
+        }
+    }
     let unique = format!(
         "imaginarium_h3_pad_{}_{}.wav",
         std::process::id(),
