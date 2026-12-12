@@ -225,6 +225,14 @@ impl ProviderRouter {
                 ),
             },
             ProviderStatus {
+                id: ProviderId::AceMusicFlash,
+                configured: !self.cfg.resolve_ace_music_flash_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_ACE_MUSIC_FLASH_URL ({})",
+                    self.cfg.resolve_ace_music_flash_url()
+                ),
+            },
+            ProviderStatus {
                 id: ProviderId::AceStep,
                 configured: !self.cfg.resolve_acestep_url().is_empty(),
                 env_hint: format!(
@@ -315,11 +323,12 @@ impl ProviderRouter {
             ProviderId::Local => Err(Error::invalid_mode(
                 "local provider supports speech/TTS models only",
             )),
-            ProviderId::MinimaxMusic | ProviderId::AceStep | ProviderId::StableAudio => {
-                Err(Error::invalid_mode(
-                    "open-weight audio providers support music/SFX generation only",
-                ))
-            }
+            ProviderId::MinimaxMusic
+            | ProviderId::AceMusicFlash
+            | ProviderId::AceStep
+            | ProviderId::StableAudio => Err(Error::invalid_mode(
+                "open-weight audio providers support music/SFX generation only",
+            )),
         }
     }
 

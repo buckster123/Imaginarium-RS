@@ -167,6 +167,7 @@ function providerLabel(id) {
     fal: 'fal',
     minimax_omni: 'H3',
     minimax_music: 'Music3',
+    ace_music_flash: 'ACE Flash',
     acestep: 'ACE',
     stable_audio: 'SA3',
     local: 'Local',

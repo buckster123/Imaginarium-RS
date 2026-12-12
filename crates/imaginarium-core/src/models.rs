@@ -14,6 +14,7 @@ pub enum ProviderId {
     Fal,
     MinimaxOmni,
     MinimaxMusic,
+    AceMusicFlash,
     AceStep,
     StableAudio,
 }
@@ -27,6 +28,7 @@ impl ProviderId {
             Self::Fal => "fal",
             Self::MinimaxOmni => "minimax_omni",
             Self::MinimaxMusic => "minimax_music",
+            Self::AceMusicFlash => "ace_music_flash",
             Self::AceStep => "acestep",
             Self::StableAudio => "stable_audio",
         }
@@ -82,6 +84,8 @@ pub enum ModelId {
     MinimaxH3Omni,
     #[serde(rename = "minimax-music-3")]
     MinimaxMusic3,
+    #[serde(rename = "ace-music-v1-flash")]
+    AceMusicV1Flash,
     #[serde(rename = "acestep-1.5-xl")]
     AceStep15Xl,
     #[serde(rename = "acestep-1.5")]
@@ -117,6 +121,7 @@ impl ModelId {
             Self::MinimaxH3Turbo => "minimax-h3-turbo",
             Self::MinimaxH3Omni => "minimax-h3-omni",
             Self::MinimaxMusic3 => "minimax-music-3",
+            Self::AceMusicV1Flash => "ace-music-v1-flash",
             Self::AceStep15Xl => "acestep-1.5-xl",
             Self::AceStep15 => "acestep-1.5",
             Self::StableAudio3Medium => "stable-audio-3-medium",
@@ -145,6 +150,7 @@ impl ModelId {
             Self::MinimaxH3Max | Self::MinimaxH3Lipsync | Self::MinimaxH3Turbo => ProviderId::Fal,
             Self::MinimaxH3Omni => ProviderId::MinimaxOmni,
             Self::MinimaxMusic3 => ProviderId::MinimaxMusic,
+            Self::AceMusicV1Flash => ProviderId::AceMusicFlash,
             Self::AceStep15Xl | Self::AceStep15 => ProviderId::AceStep,
             Self::StableAudio3Medium
             | Self::StableAudio3SmallMusic
@@ -211,6 +217,8 @@ impl ModelId {
             | "minimax-h3-ref2va" | "minimax-h3-fl2va" => Ok(Self::MinimaxH3Omni),
             "minimax-music-3" | "minimax-music3" | "minimax-music" | "music3" | "music-3"
             | "music" => Ok(Self::MinimaxMusic3),
+            "ace-music-v1-flash" | "acemusic-v1-flash" | "acemusic-flash" | "ace-flash"
+            | "ace-v1-flash" | "acemusic" => Ok(Self::AceMusicV1Flash),
             "acestep-1.5-xl" | "ace-step-1.5-xl" | "acestep-xl" | "ace-xl" => Ok(Self::AceStep15Xl),
             "acestep-1.5" | "ace-step-1.5" | "acestep" | "ace-step" | "ace" => Ok(Self::AceStep15),
             "stable-audio-3-medium" | "sa3-medium" | "sa3" | "stable-audio-3" | "stable-audio" => {
@@ -249,6 +257,7 @@ impl ModelId {
         matches!(
             self,
             Self::MinimaxMusic3
+                | Self::AceMusicV1Flash
                 | Self::AceStep15Xl
                 | Self::AceStep15
                 | Self::StableAudio3Medium
@@ -353,7 +362,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 25] = [
+static CATALOG: [ModelInfo; 26] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
@@ -1114,6 +1123,45 @@ static CATALOG: [ModelInfo; 25] = [
             max_image_resolution: None,
             max_video_resolution: None,
             max_duration_s: Some(360),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "ace-music-v1-flash",
+        provider: ProviderId::AceMusicFlash,
+        display: "ACE Music v1 Flash (48 kHz · Looped 2B LM + DiT · Self-Hosted)",
+        kind: "music",
+        notes: "Next-gen ACE Music (https://acemusic.ai) open-weight looped Qwen3.5-2B LM + DiT + ear-VAE2 via local `acemusic` HTTP service (default http://127.0.0.1:23765). Generates up to 10 min of 48 kHz stereo WAV/FLAC (-16 LUFS) in 30 languages or structured instrumentals using `[Section - Arrangement Note]` tags, ABC notation score planning (`abc: true`), BPM/key/time-sig control, and fast ~48s/song BF16 inference on 24 GB GPUs (down to 8 GB VRAM / Apple Silicon MLX / Vulkan / CPU). Commercial community license (<$500k/yr; $0 marginal API spend).",
+        approx_usd_unit: 0.0,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(600),
             max_source_images: None,
             max_reference_images: None,
             max_reference_videos: None,
@@ -2426,6 +2474,7 @@ mod tests {
             ModelId::MinimaxH3Turbo,
             ModelId::MinimaxH3Omni,
             ModelId::MinimaxMusic3,
+            ModelId::AceMusicV1Flash,
             ModelId::AceStep15Xl,
             ModelId::AceStep15,
             ModelId::StableAudio3Medium,
@@ -2435,13 +2484,22 @@ mod tests {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 25);
+        assert_eq!(catalog().len(), 26);
         assert!(ModelId::MinimaxMusic3.is_music());
+        assert!(ModelId::AceMusicV1Flash.is_music());
         assert!(ModelId::AceStep15Xl.is_music());
         assert!(ModelId::StableAudio3Medium.is_music());
         assert!(ModelId::StableAudio3Medium.is_sfx());
         assert!(ModelId::StableAudio3SmallSfx.is_sfx());
         assert_eq!(ModelId::parse("music3").unwrap(), ModelId::MinimaxMusic3);
+        assert_eq!(
+            ModelId::parse("ace-flash").unwrap(),
+            ModelId::AceMusicV1Flash
+        );
+        assert_eq!(
+            ModelId::parse("acemusic").unwrap(),
+            ModelId::AceMusicV1Flash
+        );
         assert_eq!(ModelId::parse("acestep-xl").unwrap(), ModelId::AceStep15Xl);
         assert_eq!(
             ModelId::parse("sa3-sfx").unwrap(),

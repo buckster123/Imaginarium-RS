@@ -17,6 +17,8 @@ pub const DEFAULT_FAL_STORAGE_URL: &str = "https://rest.alpha.fal.ai/storage/upl
 pub const DEFAULT_MINIMAX_OMNI_URL: &str = "http://127.0.0.1:8813";
 /// Default local tunnel/sidecar port for self-hosted MiniMax-Music3 (`SGLang-Omni`).
 pub const DEFAULT_MINIMAX_MUSIC_URL: &str = "http://127.0.0.1:8814";
+/// Default local service/tunnel port for ACE Music v1 Flash (`acemusic service start`, https://acemusic.ai).
+pub const DEFAULT_ACE_MUSIC_FLASH_URL: &str = "http://127.0.0.1:23765";
 /// Default local tunnel/sidecar port for ACE-Step 1.5 / 1.5 XL (`api_server.py` or `acestep.cpp`).
 pub const DEFAULT_ACESTEP_URL: &str = "http://127.0.0.1:8815";
 /// Default local tunnel/sidecar port for Stable Audio 3.0 (`small-sfx` / `small-music` / `medium`).
@@ -35,6 +37,8 @@ pub struct Config {
     pub minimax_omni: MinimaxOmniConfig,
     #[serde(default)]
     pub minimax_music: MinimaxMusicConfig,
+    #[serde(default)]
+    pub ace_music_flash: AceMusicFlashConfig,
     #[serde(default)]
     pub acestep: AceStepConfig,
     #[serde(default)]
@@ -214,6 +218,40 @@ impl Default for MinimaxMusicConfig {
             model: default_minimax_music_model(),
             timeout_s: default_audio_gen_timeout_s(),
             default_duration_s: default_music_duration_s(),
+        }
+    }
+}
+
+/// Self-hosted ACE Music v1 Flash (`acemusic service start` HTTP API, https://acemusic.ai).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AceMusicFlashConfig {
+    /// Base URL (`IMAGINARIUM_ACE_MUSIC_FLASH_URL` overrides; default `http://127.0.0.1:23765`).
+    #[serde(default = "default_ace_music_flash_url")]
+    pub base_url: String,
+    #[serde(default = "default_ace_music_flash_token_env")]
+    pub api_key_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// HTTP generation timeout in seconds (default 600s; supports up to 10-min 48 kHz tracks).
+    #[serde(default = "default_ace_music_flash_timeout_s")]
+    pub timeout_s: u64,
+    /// Write editable ABC notation score before audio by default (`abc: true`).
+    #[serde(default = "default_true")]
+    pub default_abc: bool,
+    /// Optional default `sampling.music.temperature` override (default `None` uses server 1.0; 1.10-1.22 boosts novelty).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_music_temperature: Option<f32>,
+}
+
+impl Default for AceMusicFlashConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_ace_music_flash_url(),
+            api_key_env: default_ace_music_flash_token_env(),
+            api_key: None,
+            timeout_s: default_ace_music_flash_timeout_s(),
+            default_abc: true,
+            default_music_temperature: None,
         }
     }
 }
@@ -543,6 +581,7 @@ impl Default for Config {
             fal: FalConfig::default(),
             minimax_omni: MinimaxOmniConfig::default(),
             minimax_music: MinimaxMusicConfig::default(),
+            ace_music_flash: AceMusicFlashConfig::default(),
             acestep: AceStepConfig::default(),
             stable_audio: StableAudioConfig::default(),
             local_tts: LocalTtsConfig::default(),
@@ -616,6 +655,15 @@ fn default_audio_gen_timeout_s() -> u64 {
 }
 fn default_music_duration_s() -> f64 {
     180.0
+}
+fn default_ace_music_flash_url() -> String {
+    DEFAULT_ACE_MUSIC_FLASH_URL.into()
+}
+fn default_ace_music_flash_token_env() -> String {
+    "ACE_MUSIC_FLASH_TOKEN".into()
+}
+fn default_ace_music_flash_timeout_s() -> u64 {
+    600
 }
 fn default_acestep_url() -> String {
     DEFAULT_ACESTEP_URL.into()
@@ -761,6 +809,7 @@ impl Config {
             fal: self.fal.clone(),
             minimax_omni: self.minimax_omni.clone(),
             minimax_music: self.minimax_music.clone(),
+            ace_music_flash: self.ace_music_flash.clone(),
             acestep: self.acestep.clone(),
             stable_audio: self.stable_audio.clone(),
             local_tts: self.local_tts.clone(),
@@ -932,6 +981,33 @@ impl Config {
             })
     }
 
+    pub fn resolve_ace_music_flash_url(&self) -> String {
+        std::env::var("IMAGINARIUM_ACE_MUSIC_FLASH_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                self.ace_music_flash
+                    .base_url
+                    .trim_end_matches('/')
+                    .to_string()
+            })
+    }
+
+    pub fn resolve_ace_music_flash_token(&self) -> Option<String> {
+        self.ace_music_flash
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                std::env::var(&self.ace_music_flash.api_key_env)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+    }
+
     pub fn resolve_acestep_url(&self) -> String {
         std::env::var("IMAGINARIUM_ACESTEP_URL")
             .ok()
@@ -1049,6 +1125,8 @@ pub struct ConfigFile {
     pub minimax_omni: MinimaxOmniConfig,
     #[serde(default)]
     pub minimax_music: MinimaxMusicConfig,
+    #[serde(default)]
+    pub ace_music_flash: AceMusicFlashConfig,
     #[serde(default)]
     pub acestep: AceStepConfig,
     #[serde(default)]
