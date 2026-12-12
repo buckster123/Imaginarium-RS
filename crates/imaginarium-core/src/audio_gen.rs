@@ -425,7 +425,7 @@ pub async fn music_generate(
 ) -> Result<JobResult> {
     if !req.model.is_music() {
         return Err(Error::invalid_mode(format!(
-            "{} is not a music model (use minimax-music-3, acestep-1.5-xl, acestep-1.5, stable-audio-3-medium, or stable-audio-3-small-music)",
+            "{} is not a music model (use minimax-music-3, ace-music-v1-flash, acestep-1.5-xl, acestep-1.5, stable-audio-3-medium, or stable-audio-3-small-music)",
             req.model.as_str()
         )));
     }
@@ -446,6 +446,7 @@ pub async fn music_generate(
             }
             run_minimax_music3(cfg, &req, n, base_seed).await?
         }
+        ProviderId::AceMusicFlash => run_acemusic_flash(cfg, &req, n, base_seed).await?,
         ProviderId::AceStep => run_acestep(cfg, &req, n, base_seed).await?,
         ProviderId::StableAudio => {
             for hint in lint_sa3_prompt(req.model, style) {
@@ -632,6 +633,239 @@ async fn run_minimax_music3(
     }
     indexed.sort_by_key(|(idx, _)| *idx);
     Ok(indexed.into_iter().map(|(_, t)| t).collect())
+}
+
+/// Format lyrics for ACE Music v1 Flash (`POST /api/sessions`).
+///
+/// When `instrumental` is `true`, ACE Music v1 Flash still supports dynamic structural arcs
+/// via empty-line `[Section - Arrangement Note]` tags (e.g. `[Intro - Filtered Acid Pulse]`,
+/// `[Breakdown - Sub-Bass Only]`, `[Drop 2 - Chopped Breakcore Glitches]`). We preserve all
+/// bracketed section tags and strip any sung prose lines so instrumentals stay 100% wordless
+/// while keeping full dynamic evolution.
+pub fn format_acemusic_flash_lyrics(lyrics: Option<&str>, instrumental: bool) -> String {
+    let raw = lyrics.map(str::trim).unwrap_or("");
+    if !instrumental {
+        return raw.lines().map(str::trim).collect::<Vec<_>>().join("\n");
+    }
+    if raw.is_empty() {
+        return String::new();
+    }
+    let tags: Vec<&str> = raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('[') && line.ends_with(']') && line.len() >= 3)
+        .collect();
+    tags.join("\n\n")
+}
+
+/// Build the ACE Music v1 Flash (`https://acemusic.ai`) `POST /api/sessions` JSON payload.
+pub fn build_acemusic_flash_payload(
+    req: &MusicGenerateRequest,
+    cfg: &Config,
+    seed: i64,
+    batch_n: u32,
+) -> Value {
+    let lyrics = format_acemusic_flash_lyrics(req.lyrics.as_deref(), req.instrumental);
+    let abc = req.thinking.unwrap_or(cfg.ace_music_flash.default_abc);
+    let mut body = json!({
+        "caption": req.style.trim(),
+        "lyrics": lyrics,
+        "seed": seed,
+        "abc": abc,
+        "streaming": false,
+        "batch": batch_n.clamp(1, MAX_AUDIO_TAKES),
+    });
+    if let Some(dur) = req.duration_s {
+        body["duration"] = json!(dur.clamp(0.08, 600.0));
+    }
+    if let Some(bpm) = req.bpm {
+        body["bpm"] = json!(bpm.clamp(30, 300));
+    }
+    if let Some(ks) = req
+        .key_scale
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body["keyscale"] = json!(ks);
+    }
+    if let Some(ts) = req
+        .time_signature
+        .as_deref()
+        .and_then(|s| s.trim().split('/').next())
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .filter(|&n| n > 0)
+    {
+        body["timesignature"] = json!(ts);
+    }
+    if let Some(steps) = req.steps.filter(|&s| s > 0) {
+        body["steps"] = json!(steps);
+    }
+    if let Some(temp) = cfg.ace_music_flash.default_music_temperature {
+        body["sampling"] = json!({
+            "music": {
+                "temperature": temp.clamp(0.1, 2.0),
+            }
+        });
+    }
+    body
+}
+
+async fn run_acemusic_flash(
+    cfg: &Config,
+    req: &MusicGenerateRequest,
+    n: u32,
+    base_seed: u64,
+) -> Result<Vec<GeneratedTake>> {
+    let base_url = cfg.resolve_ace_music_flash_url();
+    let token = cfg.resolve_ace_music_flash_token();
+    let timeout_s = cfg.ace_music_flash.timeout_s.max(60);
+    let client = build_http_client(timeout_s)?;
+    let headers = auth_headers(token.as_deref())?;
+
+    let seed_i64 = (base_seed & ((1u64 << 31) - 1)) as i64;
+    let payload = build_acemusic_flash_payload(req, cfg, seed_i64, n);
+    let submit_url = format!("{base_url}/api/sessions");
+    debug!(url = %submit_url, batch = n, seed = seed_i64, "submitting ACE Music v1 Flash session");
+
+    let resp = client
+        .post(&submit_url)
+        .headers(headers.clone())
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|e| {
+            Error::other(format!(
+                "could not reach ACE Music v1 Flash service at {submit_url} ({e}) — start `acemusic service start` (https://acemusic.ai) or set IMAGINARIUM_ACE_MUSIC_FLASH_URL"
+            ))
+        })?;
+    let status = resp.status();
+    let text = resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(Error::Upstream {
+            status: status.as_u16(),
+            body: format!("ACE Music v1 Flash /api/sessions failed: {text}"),
+        });
+    }
+    let body: Value = serde_json::from_str(&text)
+        .map_err(|e| Error::other(format!("ACE Music v1 Flash submit JSON parse: {e}")))?;
+
+    let mut session_ids: Vec<String> = body
+        .get("batch")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if session_ids.is_empty() {
+        let single_id = body
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                Error::other(format!(
+                    "ACE Music v1 Flash response missing id/batch: {text}"
+                ))
+            })?
+            .to_string();
+        session_ids.push(single_id);
+    }
+
+    let ext: &'static str = match req
+        .output_format
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("flac") => "flac",
+        Some("mp3") => "mp3",
+        _ => "wav",
+    };
+
+    let poll_interval = Duration::from_millis(cfg.poll.interval_ms.clamp(100, 3000));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_s);
+    let mut takes = Vec::with_capacity(session_ids.len());
+
+    for (idx, sid) in session_ids.iter().enumerate() {
+        let status_url = format!("{base_url}/api/sessions/{sid}");
+        loop {
+            let pr = match client
+                .get(&status_url)
+                .headers(headers.clone())
+                .send()
+                .await
+            {
+                Ok(r) => r,
+                Err(e) if tokio::time::Instant::now() < deadline => {
+                    warn!(session = %sid, "ACE Music v1 Flash transient poll error (retrying): {e}");
+                    tokio::time::sleep(poll_interval).await;
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let pcode = pr.status();
+            let ptxt = pr.text().await.unwrap_or_default();
+            if !pcode.is_success() {
+                return Err(Error::Upstream {
+                    status: pcode.as_u16(),
+                    body: format!("ACE Music v1 Flash status poll failed for {sid}: {ptxt}"),
+                });
+            }
+            let pdoc: Value = serde_json::from_str(&ptxt)
+                .map_err(|e| Error::other(format!("ACE Music v1 Flash status JSON: {e}")))?;
+            let state = pdoc.get("status").and_then(Value::as_str).unwrap_or("");
+            match state {
+                "complete" => break,
+                "failed" | "stopped" => {
+                    let ev_url = format!("{base_url}/api/sessions/{sid}/events?since=0");
+                    let detail = match client.get(&ev_url).headers(headers.clone()).send().await {
+                        Ok(er) => er.text().await.unwrap_or_default(),
+                        Err(_) => ptxt,
+                    };
+                    return Err(Error::other(format!(
+                        "ACE Music v1 Flash session {sid} ended with status '{state}': {detail}"
+                    )));
+                }
+                _ => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(Error::other(format!(
+                            "ACE Music v1 Flash session {sid} timed out after {timeout_s}s (last status: '{state}')"
+                        )));
+                    }
+                    tokio::time::sleep(poll_interval).await;
+                }
+            }
+        }
+
+        let dl_url = format!("{base_url}/api/sessions/{sid}/{ext}");
+        let audio_resp = client.get(&dl_url).headers(headers.clone()).send().await?;
+        let dl_status = audio_resp.status();
+        let bytes = audio_resp.bytes().await?.to_vec();
+        if !dl_status.is_success() || bytes.is_empty() {
+            return Err(Error::Upstream {
+                status: dl_status.as_u16(),
+                body: format!(
+                    "ACE Music v1 Flash audio download failed ({dl_url}, {} bytes)",
+                    bytes.len()
+                ),
+            });
+        }
+        info!(
+            session = %sid,
+            bytes = bytes.len(),
+            format = ext,
+            "ACE Music v1 Flash track downloaded (48 kHz stereo)"
+        );
+        takes.push(GeneratedTake {
+            bytes,
+            ext,
+            seed: Some((seed_i64 as u64).saturating_add(idx as u64)),
+        });
+    }
+
+    Ok(takes)
 }
 
 async fn run_acestep(
@@ -1692,6 +1926,162 @@ mod tests {
 
         assert_eq!(res.status, JobStatus::Done);
         assert_eq!(res.assets.len(), 1);
+    }
+
+    #[test]
+    fn acemusic_flash_payload_and_instrumental_section_tags() {
+        let mut cfg = Config::default();
+        cfg.ace_music_flash.default_music_temperature = Some(1.15);
+
+        let inst_lyrics = "[Intro - Filtered Acid Pulse]\naccidental sung line\n\n[Breakdown - Sub-Bass Only]\n\n[Drop 2 - Chopped Breakcore Glitches]";
+        assert_eq!(
+            format_acemusic_flash_lyrics(Some(inst_lyrics), true),
+            "[Intro - Filtered Acid Pulse]\n\n[Breakdown - Sub-Bass Only]\n\n[Drop 2 - Chopped Breakcore Glitches]"
+        );
+        assert_eq!(format_acemusic_flash_lyrics(None, true), "");
+
+        let req = MusicGenerateRequest {
+            model: ModelId::AceMusicV1Flash,
+            style: "Dark industrial electro-techno instrumental, 128 BPM".into(),
+            lyrics: Some(inst_lyrics.into()),
+            instrumental: true,
+            duration_s: Some(150.0),
+            bpm: Some(128),
+            key_scale: Some("F minor".into()),
+            time_signature: Some("4/4".into()),
+            vocal_language: None,
+            n: 2,
+            seed: Some(101),
+            steps: None,
+            thinking: Some(true),
+            reference_audio: None,
+            init_noise_level: None,
+            repaint_start_s: None,
+            repaint_end_s: None,
+            output_format: Some("wav".into()),
+        };
+        let payload = build_acemusic_flash_payload(&req, &cfg, 101, 2);
+        assert_eq!(payload["bpm"], 128);
+        assert_eq!(payload["keyscale"], "F minor");
+        assert_eq!(payload["timesignature"], 4);
+        assert_eq!(payload["duration"], 150.0);
+        assert_eq!(payload["abc"], true);
+        assert_eq!(payload["batch"], 2);
+        assert_eq!(payload["streaming"], false);
+        assert!(payload["lyrics"]
+            .as_str()
+            .unwrap()
+            .contains("[Drop 2 - Chopped Breakcore Glitches]"));
+        assert!(!payload["lyrics"]
+            .as_str()
+            .unwrap()
+            .contains("accidental sung line"));
+        assert!(
+            (payload["sampling"]["music"]["temperature"]
+                .as_f64()
+                .unwrap()
+                - 1.15)
+                .abs()
+                < 1e-5
+        );
+    }
+
+    #[tokio::test]
+    async fn acemusic_flash_e2e_batch_mock_http() {
+        let wav = make_pcm_wav(48000, 0.25);
+        let poll_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let poll_count_cl = poll_count.clone();
+        let base = spawn_mock_http(move |first, body| {
+            if first.starts_with("POST /api/sessions") {
+                let v: Value = serde_json::from_str(&body).unwrap();
+                assert_eq!(v["batch"], 2);
+                assert_eq!(v["bpm"], 134);
+                (
+                    "200 OK".into(),
+                    "application/json".into(),
+                    json!({
+                        "id": "sess-1",
+                        "status": "running",
+                        "batch": ["sess-1", "sess-2"]
+                    })
+                    .to_string()
+                    .into_bytes(),
+                )
+            } else if first.starts_with("GET /api/sessions/sess-1/wav")
+                || first.starts_with("GET /api/sessions/sess-2/wav")
+            {
+                ("200 OK".into(), "audio/wav".into(), wav.clone())
+            } else if first.starts_with("GET /api/sessions/sess-1") {
+                let c = poll_count_cl.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let st = if c == 0 { "running" } else { "complete" };
+                (
+                    "200 OK".into(),
+                    "application/json".into(),
+                    json!({"id": "sess-1", "status": st})
+                        .to_string()
+                        .into_bytes(),
+                )
+            } else if first.starts_with("GET /api/sessions/sess-2") {
+                (
+                    "200 OK".into(),
+                    "application/json".into(),
+                    json!({"id": "sess-2", "status": "complete"})
+                        .to_string()
+                        .into_bytes(),
+                )
+            } else {
+                ("404 Not Found".into(), "text/plain".into(), b"404".to_vec())
+            }
+        })
+        .await;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.ace_music_flash.base_url = base;
+        cfg.poll.interval_ms = 100;
+        let lib = Library::new(tmp.path().join("lib"));
+
+        let res = music_generate(
+            &cfg,
+            MusicGenerateRequest {
+                model: ModelId::AceMusicV1Flash,
+                style: "Nocturnal UK future garage and glitch IDM, 134 BPM".into(),
+                lyrics: Some("[Intro - Rain Static]\n\n[Drop - Swung 2-Step]".into()),
+                instrumental: true,
+                duration_s: Some(150.0),
+                bpm: Some(134),
+                key_scale: Some("C minor".into()),
+                time_signature: Some("4/4".into()),
+                vocal_language: None,
+                n: 2,
+                seed: Some(202),
+                steps: None,
+                thinking: Some(true),
+                reference_audio: None,
+                init_noise_level: None,
+                repaint_start_s: None,
+                repaint_end_s: None,
+                output_format: Some("wav".into()),
+            },
+            &lib,
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(res.status, JobStatus::Done);
+        assert_eq!(res.model, "ace-music-v1-flash");
+        assert_eq!(res.assets.len(), 2);
+        assert!(res.assets[0]
+            .local_path
+            .as_deref()
+            .unwrap()
+            .ends_with("00.wav"));
+        assert!(res.assets[1]
+            .local_path
+            .as_deref()
+            .unwrap()
+            .ends_with("01.wav"));
     }
 
     #[tokio::test]

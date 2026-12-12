@@ -27,6 +27,7 @@ One Rust workspace — CLI · 19-tool MCP · LAN-token HTTP API · 3-Stage Hybri
 
 - **agents** — **19 granular MCP tools** (stdio or thin fat-node proxy) + LAN HTTP API + progressive-disclosure multi-file Agent Skills (compact enough for local 27B models on offline ApexOS nodes),
 - **humans** — CLI, zero-install Vue 3 Studio+ Obsidian &amp; Gold workstation (Image, Video, **Voice**, Craft/Mask + **3-Stage Hybrid Musical Engine** + optional **3D Scene Blender**, Visual Library Gallery, Jobs, Settings), or optional native Slint desktop/kiosk app,
+- **open-weight self-hosted Audio Studio &amp; LAN Screening Room** — zero-ComfyUI multi-engine music &amp; SFX generation (`minimax-music-3` on `:8814`, **[ACE Music](https://acemusic.ai) `ace-music-v1-flash`** 48 kHz lossless up to 10 min on `:23765`, `acestep-1.5-xl` / `acestep.cpp` on `:8815`, and `stable-audio-3` scores/foley on `:8816`) plus an optional zero-login RFC1918 LAN **Screening Room** (`--allow-lan-review-no-auth`) for instant big-speaker review &amp; feedback,
 - **MiniMax H3 lip-sync &amp; `Ref2VA` (cloud OR zero-ComfyUI self-hosted)** — frame-exact singing/talking lip-sync (`minimax-h3-lipsync`, 5s–15m, native `21:9` support) and multi-reference audio-video + Blender camera transfer (`minimax-h3-max` on `fal.ai`, or `$0` marginal API spend via **`minimax-h3-omni`** talking directly to self-hosted `vLLM-Omni` over an [`ApexRouter-RS`](https://github.com/buckster123/ApexRouter-RS) Vast.ai tunnel on `127.0.0.1:8813`),
 - **3-Stage Hybrid Musical Engine (HME)** — combines Stage-1 offline pure-Rust DSP (BPM, downbeats, RMS energy, and 50 ms stereo Center/Side vocal-pause VAD) with Stage-2 **Gemini Native-Audio Musical Director** (`gemini-4-neon` default / `gemini-3.8-flash` on your existing `GEMINI_API_KEY`) and Stage-3 deterministic pause-snapped fusion to emit unbroken stanza-locked `lipsync_blocks`, emotional peaks, facial/acting cues, and transition recommendations (never cutting mid-sentence!),
 - **optional local Blender 3D engine** — auto-detects Blender 4.2+ / 5.2 LTS (`$0` API spend, completely invisible when absent) for 4 declarative presets: `parallax_3d` (true 3D Z-planes from NB3 `decompose`), `motion_guide` (deterministic 3D camera choreography for `video_edit` V2V or MiniMax H3 `Ref2VA`), `audio_reactive` (beat/energy-driven Chladni grids, copper filaments, orbital rings), and `emblem_3d` (metallic 3D reveals from transparent PNG/SVG),
@@ -91,6 +92,12 @@ imaginarium video extract-frame library:<clip_id> --position last
 imaginarium audio speak -t "The copper line is humming again. <short pause>" --model gemini-tts --voice Despina --style "intimate midnight radio"
 imaginarium audio speak -t "Signal locked. [pause] Ready to transmit." --model grok-tts --voice eve --lang en
 imaginarium audio speak -t "Offline narration test." --model local-tts --voice af_sky
+
+# Open-Weight Self-Hosted Music & SFX ($0 marginal API spend; includes ACE Music — https://acemusic.ai)
+imaginarium audio music --model minimax-music-3 --style "Global Metadata..." --lyrics-file ./lyrics.txt --duration 180 -n 2
+imaginarium audio music --model ace-music-v1-flash --style "Nocturnal UK future garage, 134 BPM" --instrumental --bpm 134 --key-scale "C minor" --duration 150
+imaginarium audio music --model acestep-1.5-xl --style "1990s cyberpunk synthwave" --instrumental --bpm 118 --duration 120
+imaginarium audio sfx   --model stable-audio-3-small-sfx -p "TrackType: SFX, heavy steel vault slam, dead concrete chamber" --duration 4
 
 # Optional local Blender 3D engine (auto-detected Blender 4.2+ / 5.2 LTS — $0 API spend)
 imaginarium blender status

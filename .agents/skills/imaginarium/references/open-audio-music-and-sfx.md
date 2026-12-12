@@ -1,6 +1,6 @@
-# Open-Weight Commercial Audio Stack: MiniMax-Music3, ACE-Step 1.5/XL & Stable Audio 3.0
+# Open-Weight Commercial Audio Stack: MiniMax-Music3, ACE Music v1 Flash, ACE-Step 1.5/XL & Stable Audio 3.0
 
-> **Zero ComfyUI, $0 marginal API spend:** All three backends expose headless HTTP endpoints behind loopback ports (`:8814`–`:8816`, local CPU/GPU or `ApexRouter-RS` Vast.ai SSH tunnel) and save multi-take WAVs straight into `library:{job_id}#0..#N` ready for `imaginarium_analyze_audio` → `minimax-h3-omni` (`<Audio 1>: fully_copy`) → `craft_video`.
+> **Zero ComfyUI, $0 marginal API spend:** All four backends expose headless HTTP endpoints behind loopback ports (`:8814`–`:8816` & `:23765`, local CPU/GPU or `ApexRouter-RS` Vast.ai SSH tunnel) and save multi-take WAVs straight into `library:{job_id}#0..#N` ready for `imaginarium_analyze_audio` → `minimax-h3-omni` (`<Audio 1>: fully_copy`) → `craft_video`.
 
 ---
 
@@ -8,7 +8,8 @@
 
 | Tool & Model (aliases) | Default Port & Env | Commercial License | Best Fit | Footprint |
 |---|---|---|---|---|
-| `imaginarium_music_generate`<br>**`minimax-music-3`** (`music3`) | `:8814`<br>`IMAGINARIUM_MINIMAX_MUSIC_URL` | MiniMax Community License (**free < $20M/yr**, attribution) | Full vocal & instrumental songs up to 5–6 min (`32 kHz` stereo WAV) | ~23–29 GB VRAM (BF16 8B LM + FP32 DiT/Flow-VAE via `SGLang-Omni`) |
+| `imaginarium_music_generate`<br>**`minimax-music-3`** (`music3`) | `:8814`<br>`IMAGINARIUM_MINIMAX_MUSIC_URL` | MiniMax Community License (**free < $20M/yr**, attribution) | Flagship raw/haunting vocal singles up to 5–6 min (`32 kHz` stereo WAV) | ~23–29 GB VRAM (BF16 8B LM + FP32 DiT/Flow-VAE via `SGLang-Omni`) |
+| `imaginarium_music_generate`<br>**`ace-music-v1-flash`** (`ace-flash`, `acemusic`) | `:23765`<br>`IMAGINARIUM_ACE_MUSIC_FLASH_URL` | [ACE Music](https://acemusic.ai) v1 Flash Community License (**free < $500k/yr**, UI/docs link; outputs 100% yours) | **48 kHz lossless WAV/FLAC up to 10 min**, electronic/DJ sets, fast `$0.006/song` ideation, ABC score planning, 30 languages | **~16–22 GB BF16 on 24 GB RTX 4090 (`~48s/song`)**; scales down to 8 GB VRAM / Apple Silicon MLX / Vulkan / CPU |
 | `imaginarium_music_generate`<br>**`acestep-1.5-xl`** / **`acestep-1.5`** (`acestep-xl`, `acestep`) | `:8815`<br>`IMAGINARIUM_ACESTEP_URL` | **MIT License** (100% permissive) | Up to 10 min songs (50+ languages), covers, repainting, continuation, LoRAs | ~7.7 GB GGUF Q8 (`acestep.cpp` 48 kHz CPU/CUDA/Vulkan) or ~12–20 GB XL BF16 |
 | `imaginarium_music_generate` / `imaginarium_sfx_generate`<br>**`stable-audio-3-medium`** (`sa3-medium`) | `:8816`<br>`IMAGINARIUM_STABLE_AUDIO_URL` | Stability Community License (**free < $1M/yr**, licensed Freesound/AudioSparx data) | Film scores, isolated stems/duets & rich SFX up to 380s (`44.1 kHz` stereo) | ~5.1–6.5 GB VRAM (`0.6s` for 5s / `1.3s` for 380s; **requires `flash-attn`!**) |
 | `imaginarium_sfx_generate`<br>**`stable-audio-3-small-sfx`** (`sa3-sfx`, `sfx`) | `:8816`<br>`IMAGINARIUM_STABLE_AUDIO_URL` | Stability Community License (**free < $1M/yr**) | Instant local CPU SFX, risers, impacts, foley & ambient beds (up to 120s) | **~1.7–2.4 GB RAM on CPU** (`~0.7s` for 5s SFX, zero GPU needed!) |
@@ -63,6 +64,35 @@ MiniMax-Music3 takes two complementary inputs (`style` → `instructions`, `lyri
      Places AR on GPU 0 (`~22.7 GB`, `65–71 tok/s`) and FP32 DiT+DAV on GPU 1 (`~13.9 GB`) with **50% higher DiT acoustic refinement (`dit_steps=45`) at zero latency penalty**: **2 × 200s tracks in `7m03s–7m11s` (`3m32s/song ≈ $0.078/song`)**!
    - **Single-GPU Colocated (`1× A100 80GB` / `RTX PRO 6000 96GB`):** Pass `--minimax_music3_ar.engine.mem_fraction_static 0.35` (`~41.7 GB` total), run `n=2` for 1:1 AR↔DiT lockstep (`~4m26s/song ≈ $0.09/song`).
    - Use `scripts/vast_audio_studio.sh {install|start|status|stop}` to bootstrap all three isolated `uv` virtualenvs (`:8814`–`:8816`) automatically.
+
+---
+
+## 2b. ACE Music v1 Flash Prompting & Instrumental Arc Rules (`https://acemusic.ai`, `:23765`)
+
+Built on a **looped `Qwen3.5-2B` transformer + DiT + `εar-VAE2` 48 kHz stereo decoder** (loudness-matched to `-16 LUFS`). Live-verified on a single Swedish Vast.ai **RTX 4090 (`$0.427/hr`, BF16)**: `45–49s` for 150s instrumentals (`~$0.0055/song`) and `54.7s` for 185s vocal songs (`~$0.0065/song` — **~4× faster and ~12× cheaper than MiniMax-Music3**)!
+
+1. **CRITICAL — Dynamic Instrumental Structure via `[Section - Arrangement Note]` Tags:**
+   - **NEVER pass empty `lyrics: ""`** when you want an evolving electronic / DJ / cinematic instrumental (empty lyrics loop one monotonic groove!).
+   - Instead, pass `instrumental: true` **AND** structured empty-line section tags in `lyrics` (`Imaginarium-RS` preserves all `[...]` bracket lines while stripping any accidental sung words!):
+     ```text
+     [Intro - Rain Vinyl Static, Distant Sub-Bass Swell]
+
+     [Groove A - Swung 2-Step Rimshots, Warm Sub-Bass]
+
+     [Breakdown - Detuned Rhodes, Spectral Chopped Voices Only]
+
+     [Drop 2 - Polyrhythmic Glitch Snares, Distorted Acid 303]
+
+     [Outro - Beat Drops Out, Cavern Reverb Tail]
+     ```
+2. **Concrete Listener-First `style` Descriptions (~300–450 chars):**
+   - Describe what a listener hears (genre blend, instruments, vocal timbre, energy progression, mix texture). **Do NOT use artist names, Suno emoji/kaomoji hacks, or stage directions outside `[...]` brackets.**
+3. **Explicit Overrides & Experimental Knobs:**
+   - Set `bpm`, `key_scale` (`"F minor"`, `"B♭ major"`), `time_signature` (`"4/4"` → numerator `4`), `duration_s` (up to `600s` = 10 min!), and `thinking: true` (`abc: true`, writes editable ABC notation score before audio).
+   - For weirder, genre-bending experimental electronic novelty, set `ace_music_flash.default_music_temperature = 1.12` (range `1.05–1.22`; default `1.0`).
+   - For covers/remixes or mid-song fixes on the remote host: `acemusic retake <id> --at 45` keeps the first 45s and re-rolls the drop; `SheetSage2` transcribes reference audio to `score.abc` for style-transfer covers (`--score`).
+4. **Vast.ai Bootstrap Gotcha (`scripts/vast_ace_music_flash.sh`):**
+   - Bare `nvidia/cuda:12.8.1-runtime-ubuntu24.04` images lack `gcc`/`g++`, which breaks Triton kernel compilation inside vLLM! Always install `gcc g++` before `acemusic service start` (already baked into `scripts/vast_ace_music_flash.sh`).
 
 ---
 

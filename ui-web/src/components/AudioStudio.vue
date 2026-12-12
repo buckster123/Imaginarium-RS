@@ -28,8 +28,11 @@
           <div class="field">
             <label>Music Engine ($0 Self-Hosted)</label>
             <select v-model="musicModel">
-              <optgroup label="MiniMax-Music3 (SGLang-Omni :8814 · <$20M/yr)">
+              <optgroup label="MiniMax-Music3 (SGLang-Omni :8814 · &lt;$20M/yr)">
                 <option value="minimax-music-3">minimax-music-3 (flagship vocal · 32 kHz · up to 6m)</option>
+              </optgroup>
+              <optgroup label="ACE Music v1 Flash (acemusic.ai :23765 · &lt;$500k/yr)">
+                <option value="ace-music-v1-flash">ace-music-v1-flash (48 kHz lossless · looped 2B · up to 10m)</option>
               </optgroup>
               <optgroup label="ACE-Step 1.5 (MIT · FastAPI or acestep.cpp :8815)">
                 <option value="acestep-1.5-xl">acestep-1.5-xl (4B LM + 4B/5B DiT · up to 10m)</option>
@@ -91,12 +94,22 @@
             </div>
           </div>
 
-          <div v-if="!instrumental && !isSa3Music" class="field">
-            <label>Lyrics (put [Verse], [Chorus] on their own lines)</label>
+          <div v-if="(!instrumental || isAceFlash) && !isSa3Music" class="field">
+            <label>
+              {{
+                instrumental && isAceFlash
+                  ? 'Section Structure (Instrumental [Intro - ...] / [Drop - ...] tags)'
+                  : 'Lyrics (put [Verse], [Chorus] on their own lines)'
+              }}
+            </label>
             <textarea
               v-model="lyrics"
               class="lyrics-box"
-              placeholder="[Verse]&#10;Morning light filtering through the pine&#10;&#10;[Chorus]&#10;Softly the world begins to breathe"
+              :placeholder="
+                instrumental && isAceFlash
+                  ? '[Intro - Filtered Acid Pulse, Rain Static]\n\n[Groove A - Swung 2-Step Rimshots, Warm Sub-Bass]\n\n[Breakdown - Sub-Bass and Spectral Voices Only]\n\n[Drop 2 - Chopped Breakcore Glitches, Acid 303]\n\n[Outro - Beat Drops Out, Cavern Reverb Tail]'
+                  : '[Verse]\nMorning light filtering through the pine\n\n[Chorus]\nSoftly the world begins to breathe'
+              "
               @keydown="onKey"
             />
           </div>
@@ -106,24 +119,32 @@
             <div v-for="(w, idx) in liveWarnings" :key="idx" class="lint-item">⚠ {{ w }}</div>
           </div>
 
-          <!-- ACE-Step / Advanced Controls -->
-          <details class="adv-box" :open="isAceStep">
-            <summary>{{ isAceStep ? 'ACE-Step Controls (BPM · Key · Covers)' : 'Advanced / Reference Audio' }}</summary>
+          <!-- ACE Music / ACE-Step / Advanced Controls -->
+          <details class="adv-box" :open="isAceFamily">
+            <summary>
+              {{
+                isAceFlash
+                  ? 'ACE Music v1 Flash Controls (BPM · Key · ABC Score)'
+                  : isAceStep
+                    ? 'ACE-Step Controls (BPM · Key · Covers)'
+                    : 'Advanced / Reference Audio'
+              }}
+            </summary>
             <div class="adv-inner">
-              <div v-if="isAceStep" class="grid-2">
+              <div v-if="isAceFamily" class="grid-2">
                 <div class="field">
                   <label>BPM</label>
                   <input v-model="bpmStr" type="number" min="30" max="300" placeholder="auto" />
                 </div>
                 <div class="field">
                   <label>Key / Scale</label>
-                  <input v-model="keyScale" placeholder="e.g. Am, C Major" />
+                  <input v-model="keyScale" placeholder="e.g. F minor, C major" />
                 </div>
                 <div class="field">
                   <label>Time Sig</label>
                   <input v-model="timeSig" placeholder="4/4" />
                 </div>
-                <div class="field">
+                <div v-if="isAceStep" class="field">
                   <label>Vocal Lang</label>
                   <input v-model="vocalLang" placeholder="en" />
                 </div>
@@ -131,12 +152,12 @@
               <div class="grid-2">
                 <div class="field">
                   <label>Steps</label>
-                  <input v-model="stepsStr" type="number" min="1" max="100" placeholder="default (8)" />
+                  <input v-model="stepsStr" type="number" min="1" max="100" :placeholder="isAceFlash ? 'auto' : 'default (8)'" />
                 </div>
-                <div v-if="isAceStep" class="field">
+                <div v-if="isAceFamily" class="field">
                   <label class="check-label" style="margin-top: 1.45rem">
                     <input v-model="thinking" type="checkbox" />
-                    <span>5Hz LM Thinking</span>
+                    <span>{{ isAceFlash ? 'ABC Score First' : '5Hz LM Thinking' }}</span>
                   </label>
                 </div>
                 <div v-else class="field">
@@ -144,11 +165,11 @@
                   <input v-model="initNoiseStr" type="number" min="0" max="1" step="0.05" placeholder="0.6" />
                 </div>
               </div>
-              <div class="field">
+              <div v-if="!isAceFlash" class="field">
                 <label>Reference Audio (library:{job_id} — covers / repaint / A2A)</label>
                 <input v-model="refAudio" placeholder="optional library:01M9..." />
               </div>
-              <div v-if="refAudio.trim()" class="grid-2">
+              <div v-if="!isAceFlash && refAudio.trim()" class="grid-2">
                 <div class="field">
                   <label>Repaint Start (s)</label>
                   <input v-model="repaintStartStr" type="number" min="0" step="0.5" placeholder="optional" />
@@ -160,6 +181,12 @@
               </div>
             </div>
           </details>
+
+          <div class="ace-attribution">
+            Open-weight music includes
+            <a href="https://acemusic.ai" target="_blank" rel="noopener noreferrer">ACE Music</a>
+            (acemusic.ai)
+          </div>
         </template>
 
         <!-- SFX & FOLEY MODE -->
@@ -427,6 +454,17 @@ const musicPresets = [
       '### Global Metadata\nDark Nordic indie synth-pop ballad at a slow tempo (around 88 BPM), moving from hushed melancholic restraint to an expansive, cathartic climax. Intimate late-night studio mix with wide reverb tails and warm analog saturation.\n\n### Vocal Details\nSolo female lead vocalist with a haunting, breathy contralto timbre. Verses are delivered close-mic and whispered; choruses open into sustained emotive vibrato with subtle double-tracked harmonies.\n\n### Arrangement\nIntro: Sparse felt piano chords over faint tape hiss and distant sub-bass swell.\nVerse: Minimal piano ostinato with breathing analog pads.\nChorus: Wide stereo synth strings, crisp snare with cavernous tail, and resonant bassline bloom under the vocal.\nOutro: Strips back to solitary felt piano decaying into silence.',
   },
   {
+    label: 'Masked DJ Glitch Garage (ACE Flash)',
+    model: 'ace-music-v1-flash',
+    instrumental: true,
+    bpm: '134',
+    keyScale: 'C minor',
+    style:
+      'Nocturnal UK future garage and experimental glitch IDM instrumental, 134 BPM, swung vinyl-crackle two-step rimshot percussion, warm rolling sub-bass swells, spectral pitched wordless female vocal fragments in cavernous tunnel reverb, fractured polyrhythmic snare micro-edits, detuned Rhodes chords emerging from static',
+    lyrics:
+      '[Intro - Rain Vinyl Static, Distant Sub-Bass Swell]\n\n[Groove A - Swung 2-Step Rimshots, Warm Sub-Bass]\n\n[Breakdown - Detuned Rhodes, Spectral Chopped Voices Only]\n\n[Drop 2 - Polyrhythmic Glitch Snares, Heavy Rolling Sub]\n\n[Outro - Beat Drops Out, Rain Static Reverb Tail]',
+  },
+  {
     label: 'Cyberpunk Synthwave (ACE-Step)',
     model: 'acestep-1.5-xl',
     instrumental: true,
@@ -471,10 +509,12 @@ const sfxPresets = [
 
 const activeModel = computed(() => (mode.value === 'music' ? musicModel.value : sfxModel.value))
 const isMusic3 = computed(() => musicModel.value === 'minimax-music-3')
+const isAceFlash = computed(() => musicModel.value === 'ace-music-v1-flash')
 const isAceStep = computed(() => musicModel.value.startsWith('acestep'))
+const isAceFamily = computed(() => isAceFlash.value || isAceStep.value)
 const isSa3Music = computed(() => musicModel.value.startsWith('stable-audio-3'))
 const musicMaxDur = computed(() =>
-  isMusic3.value ? 360 : isAceStep.value ? 600 : musicModel.value === 'stable-audio-3-medium' ? 380 : 120
+  isMusic3.value ? 360 : isAceFamily.value ? 600 : musicModel.value === 'stable-audio-3-medium' ? 380 : 120
 )
 const sfxMaxDur = computed(() => (sfxModel.value === 'stable-audio-3-medium' ? 380 : 120))
 const music3Frames = computed(() =>
@@ -527,6 +567,9 @@ function applyMusicPreset(p) {
   musicModel.value = p.model
   instrumental.value = p.instrumental
   style.value = p.style
+  if (p.lyrics !== undefined) lyrics.value = p.lyrics
+  if (p.bpm !== undefined) bpmStr.value = p.bpm
+  if (p.keyScale !== undefined) keyScale.value = p.keyScale
 }
 
 function applySfxPreset(p) {
@@ -555,6 +598,7 @@ function parseOptionalFloat(v) {
 function shortModel(m) {
   const s = String(m || '')
   if (s.includes('music-3')) return 'music3'
+  if (s.includes('v1-flash')) return 'ace-flash'
   if (s.includes('acestep-1.5-xl')) return 'ace-xl'
   if (s.includes('acestep')) return 'ace-1.5'
   if (s.includes('small-sfx')) return 'sa3-sfx'
@@ -615,17 +659,17 @@ async function run() {
       out = await api.musicGen({
         model: musicModel.value,
         style: style.value.trim(),
-        lyrics: !instrumental.value && lyrics.value.trim() ? lyrics.value : undefined,
+        lyrics: (!instrumental.value || isAceFlash.value) && lyrics.value.trim() ? lyrics.value : undefined,
         instrumental: instrumental.value,
         duration_s: Number(musicDuration.value) || undefined,
-        bpm: isAceStep.value ? parseOptionalInt(bpmStr.value) : undefined,
-        key_scale: isAceStep.value && keyScale.value.trim() ? keyScale.value.trim() : undefined,
-        time_signature: isAceStep.value && timeSig.value.trim() ? timeSig.value.trim() : undefined,
+        bpm: isAceFamily.value ? parseOptionalInt(bpmStr.value) : undefined,
+        key_scale: isAceFamily.value && keyScale.value.trim() ? keyScale.value.trim() : undefined,
+        time_signature: isAceFamily.value && timeSig.value.trim() ? timeSig.value.trim() : undefined,
         vocal_language: isAceStep.value && vocalLang.value.trim() ? vocalLang.value.trim() : undefined,
         n,
         seed,
         steps: parseOptionalInt(stepsStr.value),
-        thinking: isAceStep.value ? thinking.value : undefined,
+        thinking: isAceFamily.value ? thinking.value : undefined,
         reference_audio: refAudio.value.trim() || undefined,
         init_noise_level: parseOptionalFloat(initNoiseStr.value),
         repaint_start_s: parseOptionalFloat(repaintStartStr.value),
@@ -892,5 +936,16 @@ onMounted(() => {
 .take-model {
   color: var(--gold);
   font-size: 0.72rem;
+}
+.ace-attribution {
+  margin-top: 0.35rem;
+  font-size: 0.78rem;
+  color: var(--text-muted, #9aa4b2);
+  line-height: 1.35;
+}
+.ace-attribution a {
+  color: var(--gold, #e5b869);
+  font-weight: 600;
+  text-decoration: underline;
 }
 </style>

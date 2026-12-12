@@ -558,7 +558,7 @@ enum AudioCmd {
         /// Optional path to a lyrics.txt file
         #[arg(long)]
         lyrics_file: Option<PathBuf>,
-        /// Model: minimax-music-3 (default), acestep-1.5-xl, acestep-1.5, sa3-medium, sa3-small-music
+        /// Model: minimax-music-3 (default), ace-music-v1-flash (ACE Music, https://acemusic.ai), acestep-1.5-xl, acestep-1.5, sa3-medium, sa3-small-music
         #[arg(long, default_value = "minimax-music-3")]
         model: String,
         /// Pure instrumental (no vocals)

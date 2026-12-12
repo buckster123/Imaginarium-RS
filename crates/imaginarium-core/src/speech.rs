@@ -410,6 +410,7 @@ pub async fn speech_generate(
         ProviderId::Fal
         | ProviderId::MinimaxOmni
         | ProviderId::MinimaxMusic
+        | ProviderId::AceMusicFlash
         | ProviderId::AceStep
         | ProviderId::StableAudio => {
             return Err(Error::invalid_mode(format!(
