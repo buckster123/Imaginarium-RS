@@ -11,7 +11,7 @@ This manual captures every live-verified rule from real MiniMax H3 production ru
 | Workload | Best Choice | Why |
 |---|---|---|
 | **Quick tests, 1–5 clips, interactive prototyping** | `fal.ai` (`h3-lipsync` / `h3-max` / `h3-turbo`) | Instant queue (~35–65s/clip), `$0.08/s` @ 768P, zero GPU spin-up wait |
-| **Full music video (150–200s of H3), multi-video batch, or weekly shorts pack** | **Self-hosted `minimax-h3-omni` (`vLLM-Omni`) on Vast.ai** | ~`$1.55/hr` for a solo EU **RTX PRO 6000 Blackwell (`96 GB`)** running 8-step `FastVideo/FastH3-Omni-NVFP4-QAD` (`studio-h3-80gb`) → **`~$0.0073/sec` (~11× cheaper than `fal.ai`)** with zero per-second tax or rate limits! |
+| **Full music video (150–200s of H3), multi-video batch, or weekly shorts pack** | **Self-hosted `minimax-h3-omni` (`vLLM-Omni`) on Vast.ai** | ~`$1.55/hr` for a solo EU **RTX PRO 6000 Blackwell (`96 GB`)** running 8-step `FastVideo/FastH3-Omni-NVFP4-QAD` (`studio-h3-96gb`) → **`~$0.0073/sec` (~11× cheaper than `fal.ai`)** with zero per-second tax or rate limits! |
 
 ### The Offline Pre-Flight Batch Protocol (Maximum Vast.ai Efficiency)
 **NEVER rent a GPU before your storyboard, plates, guides, and audio slices are 100% ready!**
@@ -20,7 +20,7 @@ This manual captures every live-verified rule from real MiniMax H3 production ru
 3. **Generate & visually QC all NB3 Character + Emotional Expression Plates** (`neutral_intimate`, `aching_plea`, `belted_catharsis`, `whispered_fragile`).
 4. **Render all local `$0` Blender 5.2 camera guides** (`motion_guide`, `engine: "workbench"`, sequentially!).
 5. **Pre-slice every exact vocal window** via `imaginarium_slice_audio` into `library:{slice_id}` WAVs and save a batch manifest JSON.
-6. **ONLY NOW boot the GPU rig** (`apexrouter studio up --recipe studio-h3-80gb` → tunnels `vLLM-Omni` straight to `http://127.0.0.1:8813`).
+6. **ONLY NOW boot the GPU rig** (`apexrouter studio up --recipe studio-h3-96gb` → tunnels `vLLM-Omni` straight to `http://127.0.0.1:8813`).
 7. **Run Clip #1 Speech & Visual QC Gate BEFORE churning the batch!** Render Clip #1 first, inspect its contact sheet **AND** transcribe its output audio via Gemini Native-Audio (`imaginarium_analyze_audio` or a quick Gemini multimodal check) to verify intelligible English speech, voice lock, and framing before burning GPU time on 40+ remaining clips!
 8. **Pin the GPU at ~100% utilization** running the pre-flighted batch straight through `minimax-h3-omni`, verify all outputs on contact sheets + audio QC while the rig is still warm (so any continuity re-roll takes ~80s / `$0.035`), and **tear down the Vast.ai instance immediately**!
 
@@ -64,10 +64,13 @@ Because `FastH3-Omni-NVFP4-QAD` is only `65 GB` (~2–3 min pull on EU 5 Gbps LA
 - **2× RTX PRO 6000 (`~$3.10/hr`, 2 independent workers sharing 1 disk pull):** Linear `2×` speedup → a 55-clip 3-short anthology finishes in **~65 min** for the **exact same `~$3.60` compute cost** (pays off at `>= 25` clips!).
 - **4× RTX PRO 6000 (`~$6.20/hr`, 4 independent workers):** Finishes a 55-clip anthology in **~35 min** for `~$3.80–$4.20` (pays off at `>= 45` clips!).
 
-### Batch Script Resilience Rules
+### Batch Script Resilience Rules & Solo `96 GB` Blackwell Launch Flags
+- **Mandatory `FastH3-Omni-NVFP4-QAD` flags:** Always launch with **`--trust-remote-code --diffusion-attention-backend FASTVIDEO_VSA`** and set **`PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`** (add `--no-diffusion-flashinfer-autotune` if FlashInfer AutoTuner stalls long runs).
+- **Submit with `--no-wait` + resilient polling:** Check `status in ("done", "succeeded", "completed")` so long Blackwell AutoTuner passes never trip client HTTP timeouts.
 - **Fail fast on HTTP `4xx` (`curl rc=22`):** Never retry `400 Bad Request` in a tunnel-reconnect loop (only retry transport errors like `rc=7`, `rc=52`, `rc=56`, `rc=28`).
 - **Kill only the server PID file (`/run/studio/h3-omni.pid`):** Never run `pkill -f "vllm serve"` over SSH (it matches your own SSH command string and exits `255`).
-- **Pre-validate every reference audio clip** to `[2.0, 15.0]s` (and clip duration to `4–15s`) before renting the GPU.
+- **Pre-validate every reference audio clip** to `[2.0, 15.0]s` (and clip duration to `4–15s`) before renting the GPU, and keep `req_dur` tightly matched to `slice_dur` (within `±0.25s`) so `FastH3` never stretches internal breath pauses!
+- **Run 1-second 50 Hz `H1/H2` audio-envelope cross-correlation QC BEFORE tearing down Vast.ai** (script in `timeline-cookbook.md`) so any internal pause-stretch clip gets re-rolled while the GPU is still warm.
 
 ---
 
@@ -87,18 +90,25 @@ Because `FastH3-Omni-NVFP4-QAD` is only `65 GB` (~2–3 min pull on EU 5 Gbps LA
 
 ---
 
-## 3. `minimax-h3-max` / `minimax-h3-omni` `Ref2VA` Rules (Blender Camera Transfer!)
+## 3. `minimax-h3-max` / `minimax-h3-omni` `Ref2VA` Rules (Decoupled Multi-Plate + Blender Motion Transfer)
 
-Combine up to **9 images + 3 videos + 3 audio clips** in one generation!
+Combine up to **9 images + 3 videos + 3 audio clips** — subject to **`vLLM-Omni`'s hard 12-file combined ceiling** (`images + videos + audios <= 12`, enforced preflight by `Imaginarium-RS`)!
 - **Prompt Tags (1-based):** `<Picture 1>`, `<Picture 2>`, `<Video 1>`, `<Audio 1>`, `<Subject 1>`, speaker IDs `(S1)`/`(S2)`, and `<d>[English] spoken line.</d>` (shorthand `<IMAGE_1>` / `@Image1` is auto-normalized).
-- **Killer Showpiece Pattern (Blender Orbit / Corridor + Locked Character + Vocal Slice):**
-  - `--ref library:<character_plate>` (`<Picture 1>`)
-  - `--ref library:<environment_plate>` (`<Picture 2>`)
-  - `--ref-video library:<blender_motion_guide>` (`<Video 1>`, rendered `16:9` @ `10.2s` `workbench`)
-  - `--ref-audio library:<audio_slice>` (`<Audio 1>`)
-  - Prompt: *"Follow the sweeping 180-degree orbital camera trajectory of `<Video 1>` around the woman from `<Picture 1>` inside `<Picture 2>`, keeping her face centered vertically in frame as she sings passionately in sync with `<Audio 1>`..."*
-- **`fal.ai` Aspect Ratio & Framing:** `fal.ai` `reference-to-video` outputs `16:9` (`1344×768` at `768P`). Always instruct *"keep her face centered vertically in frame"* so center-cropping `1344×768 → 1456×624` (`21:9`) keeps eyes and mouth dead-center with zero clipping!
-- **False-Positive Content Filter Guard:** On `fal.ai`, warm pink/flesh-toned abstract Blender `falling_shards` geometry can occasionally trigger a false-positive safety flag. Prefer neutral obsidian/slate-copper architectural guides (`cathedral_orbit`, `vortex_corridor`, `monolith_rise`) and clean cinema phrasing.
+- **Decoupled Multi-Plate Showpiece Pattern (Blender Orbit / Choreography + Locked Multi-Angle Identity + Verbatim Vocal):**
+  - `--ref library:<hero_face_gray>` (`<Picture 1>` — neutral `#808080` face plate)
+  - `--ref library:<hero_fullbody_gray>` (`<Picture 2>` — relaxed A-pose full-body plate)
+  - `--ref library:<hero_rear34_gray>` (`<Picture 3>` — **only** when camera orbits >90° or character spins/walks away!)
+  - `--ref library:<env_plate>` (`<Picture 4>` — scene-lit environment at target AR)
+  - `--ref-video library:<blender_motion_guide>` (`<Video 1>`, rendered `shaded`/`clay` via `workbench`)
+  - `--ref-audio library:<audio_slice>` (`<Audio 1>`, `[2.0, 15.0]s`)
+  - Write full 6-section **`H3-Context-IR` Template D** ([`minimax-h3-prompt-mastery.md`](./minimax-h3-prompt-mastery.md)): `[reference generation + audio reuse]` (NOT `keyframe completion` when identity plates are on studio gray!), `<Video 1>: attribute_transfer` (transfers camera trajectory + mannequin choreography while discarding Blender clay shading), `<Audio 1>: fully_copy` + verbatim `<d>[English] lyrics</d>`, and **omit written Section 6 camera moves** so text does not fight `<Video 1>`!
+- **Blackwell `96 GB` VRAM Discipline (Zero OOMs on `12–14.4s` Clips):**
+  - Solo `96 GB` Blackwell peaks at **`93.5 GB / 98 GB`** on `14.4s` clips. Keep long shots (`>= 12s`) to the **minimal effective kit (`2–4` image refs)** (see [`character-lock-and-refs.md`](./character-lock-and-refs.md)).
+  - **Downscale Blender `ref_video` to half-resolution (`768×336` for `21:9` or `672×384` for `16:9`)** before passing into `13–14s` `1536×672` `FastH3` jobs — cuts VisualVAE conditioning tokens by `4×` and saves `~3–5 GiB` VRAM with identical camera/motion transfer!
+  - **Scale-match & light-match `<Video 1>`:** Match Blender `workbench` key-light azimuth and focal length (`35mm`/`50mm`) to `env_plate`, and use `subject_proxy` framed inside the `21:9` safe zone (~middle 78% vertical band of `16:9`) so heads and feet survive `1344×768 → 1456×624` center-cropping!
+- **`fal.ai` Aspect Ratio & Safety Guards:**
+  - `fal.ai` `reference-to-video` outputs `16:9` (`1344×768` at `768P`). Always instruct *"keep her centered vertically in frame"* so center-cropping to `1456×624` (`21:9`) keeps eyes and mouth dead-center.
+  - Warm pink/flesh-toned abstract Blender `falling_shards` geometry can occasionally trigger a false-positive `fal.ai` safety flag. Prefer neutral obsidian/slate-copper `shaded`/`clay` guides (`cathedral_orbit`, `vortex_corridor`, `monolith_rise`) and clean cinema phrasing.
 
 ---
 

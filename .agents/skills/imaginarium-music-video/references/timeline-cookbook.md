@@ -6,11 +6,13 @@ Always run this BEFORE slicing audio or planning shots so lip-sync cuts **never 
 
 ```bash
 # CLI (uses existing [google] api_key; default gemini-4-neon ~$0.08-$0.15, or --model gemini-3.8-flash ~$0.02)
+# CRITICAL: Use 14.0 for self-hosted minimax-h3-omni / cloud minimax-h3-max Ref2VA (15.0s ceiling!).
+#           Use 24.0 ONLY for cloud fal.ai minimax-h3-lipsync (5-900s).
 imaginarium audio analyze library:<AUDIO_JOB_ID> \
   --semantic \
   --lyrics-file /abs/path/to/lyrics.txt \
   --style-context "dark Nordic noir — prefer dip_black on dark transitions, flash_white on bright climax drops" \
-  --lipsync-max-shot-s 24.0 \
+  --lipsync-max-shot-s 14.0 \
   --json > hme_analysis.json
 ```
 
@@ -108,8 +110,9 @@ imaginarium library import "$CROPPED_MP4" --json
 }
 ```
 
-> **Zero-Drift Lip-Sync Rule:**
+> **Zero-Drift Lip-Sync & Transition Rule:**
 > - `style.default_transition: { kind: "dip_black", dur_s: 0.22 }` and per-clip `"flash_white"` are **zero-overlap** (`0.000ms` clock drift!).
+> - For silky optical morphs (`hblur`, `fade`, `fadewhite`, `smoothleft`), extend the **preceding** clip's `out_s` by `+dur_s` (tail-padding so the overlap absorbs the added tail and the next lip-sync clip's `start_s` moves by `0.000ms`!). Avoid FFmpeg `dissolve` (grainy dithered noise pattern).
 > - Keep **`in_s: 0.0`** on every lip-sync & `Ref2VA` clip; use `in_s: 0.083` ONLY on Grok I2V B-roll clips.
 > - Snap every segment's `out_s - in_s` to exact `1/24s` frame multiples and verify `abs(cumulative_start - slice_start_s) < 0.040s` before mastering!
 
@@ -162,6 +165,44 @@ subprocess.run(
     ["-filter_complex", f"vstack=inputs={len(strips)}", "-q:v", "3", "/tmp/qc_sheet.jpg"],
     check=True
 )
+```
+
+### 5b. 1-Second 50 Hz `H1/H2` Audio-Envelope Lip-Sync QC (Run Before Destroying Vast.ai!)
+
+When self-hosting `FastH3-Omni` with `<Audio 1>: fully_copy`, check that BOTH the first half (`H1`) and second half (`H2`) of every singing clip align to the master vocal slice within `±0.08s` (catches internal breath-pause stretches before tearing down the GPU):
+
+```python
+import subprocess, numpy as np
+
+def env50(path):
+    raw = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-i", path, "-ac", "1", "-ar", "8000", "-f", "s16le", "-"
+    ])
+    x = np.frombuffer(raw, np.int16).astype(np.float32)
+    n = (len(x) // 160) * 160
+    e = np.sqrt(np.mean(x[:n].reshape(-1, 160) ** 2, axis=1))
+    return (e - e.mean()) / (e.std() + 1e-6)
+
+def best_lag_s(ref, gen, max_lag_s=1.5):
+    m = min(len(ref), len(gen))
+    max_k = int(max_lag_s * 50)
+    best_r, best_k = -1.0, 0
+    for k in range(-max_k, max_k + 1):
+        a = ref[max(0, -k):min(m, m - k)]
+        b = gen[max(0, k):min(m, m + k)]
+        if len(a) < 50: continue
+        r = float(np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-6))
+        if r > best_r: best_r, best_k = r, k
+    return best_k / 50.0, best_r
+
+# Compare first half (H1) and second half (H2) of each (slice_wav, generated_mp4):
+for label, wav, mp4 in [("s01", "/path/slice.wav", "/path/gen.mp4")]:
+    r, g = env50(wav), env50(mp4)
+    mid = min(len(r), len(g)) // 2
+    lag1, corr1 = best_lag_s(r[:mid], g[:mid])
+    lag2, corr2 = best_lag_s(r[mid:], g[mid:])
+    flag = " ⚠️ DRIFT!" if abs(lag2 - lag1) > 0.12 or min(corr1, corr2) < 0.70 else " OK"
+    print(f"{label}: H1 lag={lag1:+.2f}s (r={corr1:.2f}) | H2 lag={lag2:+.2f}s (r={corr2:.2f}){flag}")
 ```
 
 ---

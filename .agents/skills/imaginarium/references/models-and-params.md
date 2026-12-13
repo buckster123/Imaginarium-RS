@@ -1,6 +1,6 @@
 # Imaginarium-RS Reference: Models, MCP Tools & Timeline v1.1
 
-## 1. Full Model Catalog (19 Models)
+## 1. Full Model Catalog (26 Models)
 
 ### Image Models (7)
 
@@ -23,9 +23,9 @@
 | `grok-imagine-video` | `video` | xAI | 1–15s | `480p`, `720p` | Legacy; **required for `video_edit` (≤8.4s input!) & `video_extend` (2–10s)** | `$0.05`/`$0.07`/s; cannot mix `image` + `reference_images` |
 | `gemini-omni-1.2-flash` | `omni`, `omni-1.2`, `gemini-video`, `google-video` | Google | 3–15s | `360p`, `720p`, `1080p`, `4k` | ≤6 `reference_images`; `image`+`last_frame` interpolation (3–10s) | `$0.05`–`$0.25`/s; rich native ambient foley |
 | `minimax-h3-lipsync` | `h3-lipsync`, `lipsync` | `fal.ai` | **5–900s** | `480p`, `768p`, `1080p` | 1 portrait `image` (AR `0.4–2.5`, incl. native `21:9`!) + 1 audio slice | `$0.05`/`$0.08`/`$0.16`/s; `enable_transcription: true` default; 1-frame exact sync |
-| `minimax-h3-max` | `h3-max` | `fal.ai` | 5–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 `reference_images`, ≤3 `reference_videos`, ≤3 `reference_audios` (`Ref2VA`) | `$0.05`/`$0.08`/`$0.16`/s; audio refs free; native 32 kHz stereo |
+| `minimax-h3-max` | `h3-max` | `fal.ai` | 5–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 `reference_images`, ≤3 `reference_videos`, ≤3 `reference_audios` (`Ref2VA`, **max 12 combined**) | `$0.05`/`$0.08`/`$0.16`/s; audio refs free; native 32 kHz stereo |
 | `minimax-h3-turbo` | `h3-turbo` | `fal.ai` | 5–15s | `480p`, `768p` | Budget `T2VA` / `I2VA` | `$0.025`/`$0.04`/s |
-| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | Self-hosted (`vLLM-Omni`) | 4–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 images, ≤3 videos, ≤3 audios; auto-selects `t2va`/`fl2va`/`ref2va` | **`$0.00` marginal API spend** (`http://127.0.0.1:8813` via `ApexRouter-RS` Vast.ai tunnel) |
+| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | Self-hosted (`vLLM-Omni`) | 4–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 images, ≤3 videos, ≤3 audios (**max 12 combined**); auto-selects `t2va`/`fl2va`/`ref2va` | **`$0.00` marginal API spend** (`http://127.0.0.1:8813` via `ApexRouter-RS` Vast.ai tunnel) |
 
 *\*On xAI `1.5` and `1.5-lite`, `1080p` is solo T2V/I2V only. Any call using `reference_images`, `reference_audios`/`voice_id`, `last_frame`, or `keyframes` must use `720p` or `480p`.*
 
@@ -38,6 +38,18 @@
 | `grok-tts` | `xai-tts`, `grok-voice` | xAI | $0.015 / 1k chars | Voices `eve`, `ara`, `rex`, `sal`, `leo` + custom voice IDs + `[pause]`/`[whisper]`/`[sigh]` tags (`language` required) |
 | `local-tts` | `local`, `kokoro`, `pocket-tts` | Local | **$0.00** | `IMAGINARIUM_LOCAL_TTS_URL` (ApexOS Kokoro `:8770/synth` or OpenAI `/v1/audio/speech` Pocket-TTS) |
 
+### Open-Weight Music & SFX Models (7 — Self-Hosted `$0` API)
+
+| Canonical ID | Aliases | Provider / Port | Duration | Notes |
+|---|---|---|---|---|
+| `minimax-music-3` | `music3`, `music-3`, `h3-music` | Self-hosted `sgl-omni` (`:8814`) | 10–300s | Flagship open vocal + instrumental songs; 3-tier Structured Captions; commercial <$20M/yr |
+| `ace-music-v1-flash` | `ace-flash`, `acemusic`, `ace-music` | Self-hosted (`:23765`) | 10–600s | 48 kHz full songs & instrumentals up to 10 min on 8–24 GB VRAM (`[Section - Arrangement]` tags); requires `ACE Music` (`https://acemusic.ai`) attribution |
+| `acestep-1.5-xl` | `acestep-xl`, `ace-xl` | Self-hosted (`:8815`) | 10–300s | MIT-licensed 4B DiT vocal/instrumental music (FastAPI or `acestep.cpp`) |
+| `acestep-1.5` | `acestep`, `ace-turbo` | Self-hosted (`:8815`) | 10–300s | MIT-licensed ultra-fast turbo vocal/instrumental music (runs on CPU/laptops via `acestep.cpp`) |
+| `stable-audio-3-medium` | `sa3-medium`, `sa3`, `stable-audio` | Self-hosted (`:8816`) | 1–47s | 1.4B licensed-data instrumental scores, ambient beds, & rich SFX (`music_generate` + `sfx_generate`) |
+| `stable-audio-3-small-music` | `sa3-small-music`, `sa3-music` | Self-hosted (`:8816`) | 1–11s | Compact CPU-capable instrumental stems & loops |
+| `stable-audio-3-small-sfx` | `sa3-sfx`, `sfx` | Self-hosted (`:8816`) | 1–11s | 433M CPU-capable foley, risers & UI/cinema SFX (~2 GB RAM, 5s in ~0.7s) |
+
 ### Audio Semantic Analysis Models (`imaginarium_analyze_audio` with `semantic: true`)
 Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 - **`gemini-4-neon`** *(default flagship, ~$0.08–$0.15 / 5-min song)* — best musical turnaround detection, emotional peaks, and facial/acting cues.
@@ -46,11 +58,11 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 
 ---
 
-## 2. All 20 MCP Tools at a Glance
+## 2. All 24 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
-| `imaginarium_models` | Free | Sync | List 19 models, capabilities, active provider keys, Blender &amp; SVG status |
+| `imaginarium_models` | Free | Sync | List 26 models, capabilities, active provider keys, Blender &amp; SVG status |
 | `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating (resolution-aware up to `8k`) |
 | `imaginarium_image_generate` | Paid | Sync | T2I (NB3 `transparent`, `svg`, `thinking_level`, `google_search`, `continue_job`) |
 | `imaginarium_image_edit` | Paid | Sync | 1–14 ref edit / NB3 pixel-locked hard binary `mask` fill |
@@ -63,6 +75,8 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_craft_svg` | Free (`$0`) | Sync | Offline headless Chromium animated SVG → MP4 or VP9 `yuva420p` transparent alpha WebM (`custom`/NB3 `--svg`, `lower_third`, `rubber_stamp`, `terminal_type`, `kinetic_lyrics`) |
 | `imaginarium_import_media` | Free | Sync | Import local file (≤40 MB) or base64 into library |
 | `imaginarium_speech_generate` | Paid / Free | Sync | Synthesize VO into `library:{job_id}` (Google 3.8 TTS, Grok TTS, Local TTS) |
+| `imaginarium_music_generate` | Free (`$0` API) | Sync | Open-weight songs & scores (`minimax-music-3`, `ace-music-v1-flash`, `acestep-1.5/xl`, `stable-audio-3-medium`), `n=1..8` sweeps |
+| `imaginarium_sfx_generate` | Free (`$0` API) | Sync | Open-weight foley, risers & beds (`stable-audio-3-small-sfx` CPU-capable or `stable-audio-3-medium`) |
 | `imaginarium_analyze_audio` | Free / ~$0.02–$0.15 | Sync | Stage-1 DSP (BPM, downbeats, stereo `vocal_pauses`) + optional `semantic: true` Stage-2/3 (`lipsync_blocks`, `facial_expression_cue`, `emotional_peaks`) |
 | `imaginarium_slice_audio` | Free | Sync | Sample-accurate `ffmpeg` trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 |
 | `imaginarium_extract_frame` | Free | Sync | Extract `first`/`last`/`timestamp_s` lossless PNG into library |
@@ -70,6 +84,8 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_job_status` | Free | Sync (polls once) | Check job status & advance non-terminal remote video jobs |
 | `imaginarium_job_wait` | Free | Blocks until done | Wait for an async video job to finish |
 | `imaginarium_jobs_list` | Free | Sync | Recent library jobs (default 20, max 100) |
+| `imaginarium_review_create` | Free (`$0`) | Sync | Publish media candidates (audio, video, images, scripts) to the LAN Screening Room (`/review`) |
+| `imaginarium_review_wait` | Free (`$0`) | Blocks until user submits | Wait for user votes, star ratings, winner picks, and notes from the LAN Screening Room |
 
 ---
 

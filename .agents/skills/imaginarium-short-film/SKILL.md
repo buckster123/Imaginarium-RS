@@ -16,10 +16,11 @@ description: >-
 This runbook powers **both talking/lip-synced character cinema AND narrated / surreal / 2.5D–3D short films** — from 30–90s social transmissions for X/YouTube Shorts to 2–5 minute character shorts, motion comics, and mind-melting latent-space ("good slop") cinema.
 
 > **Companion references:**
-> - Base tools, 19-model matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
+> - Base tools, 26-model matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
+> - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & `character_manifest.json`: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync / `Ref2VA` / Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting, `fully_copy` vs `reference` audio, multi-speaker lip-lock & camera grammar: [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
-> - Open-weight scores, foley & SFX (`Stable Audio 3.0 Small-SFX/Medium`, `ACE-Step 1.5`, `MiniMax-Music3` via `imaginarium_music_generate` / `imaginarium_sfx_generate`): [`imaginarium/references/open-audio-music-and-sfx.md`](../imaginarium/references/open-audio-music-and-sfx.md)
+> - Open-weight scores, foley & SFX (`Stable Audio 3.0 Small-SFX/Medium`, `ACE Music v1 Flash`, `ACE-Step 1.5`, `MiniMax-Music3` via `imaginarium_music_generate` / `imaginarium_sfx_generate`): [`imaginarium/references/open-audio-music-and-sfx.md`](../imaginarium/references/open-audio-music-and-sfx.md)
 > - Blender 5.2 3D & V2V rules: [`imaginarium/references/blender-3d-and-v2v.md`](../imaginarium/references/blender-3d-and-v2v.md)
 > - Copy-pasteable multi-track timelines, aspect presets & TTS cheat sheet: [references/short-film-cookbook.md](./references/short-film-cookbook.md)
 
@@ -66,15 +67,16 @@ Stage 0: Concept, Mode & Aspect Ratio (9:16 Shorts · 1:1 square · 16:9 YT · 2
    - For **non-lipsync narrated shots:** size shot to `vo_duration_s + 1.2s..2.0s` (+1s slack for `in_s: 0.083`).
    - For **talking-character `minimax-h3-lipsync` (`fal.ai`) shots:** pad short VO takes (< 5.0s) with `0.4s` silence head/tail via `ffmpeg` so audio is `>= 5.2s`, pass directly to `minimax-h3-lipsync`, and place in `craft_video` with **`in_s: 0.0`** and zero-overlap transitions (`dip_black` / `flash_white` / `cut`)!
    - For **self-hosted `minimax-h3-omni` (`vLLM-Omni` `Ref2VA`) dialogue shots:** Qwen3-VL NEVER hears `<Audio 1>` waveforms — write the official **6-section `H3-Context-IR` prompt** (see [`minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)) with `retention_analysis:` declaring `<Audio 1>: reference` (voice timbre clone) OR `<Audio 1>: fully_copy` (1:1 verbatim reuse), exact words in **`<d>[English] ...</d>`**, `non_diegetic_music: N/A`, and explicit **`while [silent character]'s lips remain completely closed`** whenever multiple faces or a non-human speaker share a frame!
-   - **Character → Voice → Gender → Solo Plate Casting Table:** Lock every speaking character's voice ID, gender, and dedicated solo plate in Stage 2, and audit that every clip's `character` matches the prominent face on its plate before rendering (prevents wrong-speaker lips & gender swaps!).
+   - **Character Manifest (`character_manifest.json` — see [`character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)):** Lock every speaking character's `voice_id`, `gender`, `wardrobe_phrase`, Tier 1 `#808080` neutral-gray plates (`hero_face`, `hero_fullbody`, and **`hero_rear34`** for OTS dialogue reverse-shots & walk-aways!), and Tier 2 scene-matched solo `expression_plates_scene_ar` in Stage 2. Audit that every clip's speaking `character` matches the prominent face on its plate before rendering (prevents wrong-speaker lips & gender swaps!).
    - **Mandatory Clip #1 Audio + Visual QC Gate:** Before launching a multi-clip batch on Vast.ai, render Clip #1 first, inspect its frames **AND** check its output audio track with Gemini Native-Audio (`imaginarium_analyze_audio` or multimodal transcription) to confirm crystal-clear English intelligibility, correct speaker lips, voice gender lock, and plate continuity while the rig is warm.
 
 ---
 
 ## 4. Visual Consistency, Expression Kits & Surreal Recipes
 
-### Anti-"Botox Face" Expression Reference Kit (For Talking Characters)
-- Once your character look is locked in Nano Banana 3 (`nb3`), generate **3–4 emotional expression plates** via `imaginarium_image_edit` (`calm_reflective`, `intense_urgent`, `vulnerable_whisper`, `warm_smile` / `raw_plea`) at the exact target aspect ratio.
+### Anti-"Botox Face" Expression Kit & Action-Beat Start-End Pairs
+- Follow the **Two-Tier Reference Kit** ([`character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)): lock ONE `hero_face` on flat `#808080` gray in Nano Banana 3 (`nb3`), derive `hero_fullbody` + `hero_rear34` (OTS/walk-aways) for `Ref2VA`, and generate **3–4 scene-matched emotional expression plates** (`calm_reflective`, `intense_urgent`, `vulnerable_whisper`, `warm_smile` / `raw_plea`) at the exact target aspect ratio for `minimax-h3-lipsync` / I2V.
+- **Big Action Beats (`pose_start` + `pose_end`):** For decisive physical blocking (standing up, turning toward a doorway, grabbing a prop, landing a stunt), derive both `pose_start` and `pose_end` via `imaginarium_image_edit` from `hero_fullbody` + `env_plate`, then pass `image: "library:<pose_start>"` + `last_frame: "library:<pose_end>"` into `grok-1.5` (`720p`), `omni-1.2-flash`, or `h3-fl2va` to lock exact start and landing postures!
 - Match each spoken cue's emotion to the right starting plate before calling `minimax-h3-lipsync` or `Ref2VA` so brows, eyes, and posture match the voice!
 - Fix any distracting detail pixel-perfectly via `imaginarium_image_edit(..., mask: ...)` (opaque RGB base + lossless binary PNG mask).
 

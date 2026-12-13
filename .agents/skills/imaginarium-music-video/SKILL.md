@@ -15,10 +15,11 @@ description: >-
 This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a **phrase- & beat-locked, lip-synced, visually coherent, EBU R128-mastered cinema music video** using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
 
 > **Companion references (load on demand):**
-> - Base studio rules & 19-model matrix: **`imaginarium`** skill
+> - Base studio rules & 26-model matrix: **`imaginarium`** skill
+> - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & Minimal Slot-Packing: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
-> - MiniMax H3 `H3-Context-IR` deep prompting (`fully_copy` 1:1 verbatim audio reuse, `<d>[English] ...</d>`, lip-lock & camera grammar): [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
-> - Open-weight vocal songs & scores (`MiniMax-Music3`, `ACE-Step 1.5/XL`, `Stable Audio 3.0` via `imaginarium_music_generate` straight into `library:{job_id}`): [`imaginarium/references/open-audio-music-and-sfx.md`](../imaginarium/references/open-audio-music-and-sfx.md)
+> - MiniMax H3 `H3-Context-IR` deep prompting (`fully_copy` 1:1 verbatim audio reuse, Template D dance/orbit, `<d>[English] ...</d>`, lip-lock & camera grammar): [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
+> - Open-weight vocal songs & scores (`MiniMax-Music3`, `ACE Music v1 Flash`, `ACE-Step 1.5/XL`, `Stable Audio 3.0` via `imaginarium_music_generate` straight into `library:{job_id}`): [`imaginarium/references/open-audio-music-and-sfx.md`](../imaginarium/references/open-audio-music-and-sfx.md)
 > - Local Blender 5.2 3D & V2V rules: [`imaginarium/references/blender-3d-and-v2v.md`](../imaginarium/references/blender-3d-and-v2v.md)
 > - Copy-pasteable timelines, pre-crop command, budget math & QC scripts: [references/timeline-cookbook.md](./references/timeline-cookbook.md)
 
@@ -69,9 +70,13 @@ imaginarium_analyze_audio({
   "model": "gemini-4-neon",
   "lyrics": "<full lyrics.txt text>",
   "style_context": "dark Nordic noir — prefer dip_black on dark transitions, flash_white on bright drops",
-  "lipsync_max_shot_s": 24.0
+  "lipsync_max_shot_s": 14.0
 })
 ```
+
+> **CRITICAL `lipsync_max_shot_s` Branching Rule:**
+> - Set **`"lipsync_max_shot_s": 14.0`** whenever targeting **self-hosted `minimax-h3-omni` (`vLLM-Omni`)** or **cloud `minimax-h3-max` `Ref2VA`** (both enforce a hard **`15.0s`** audio/clip ceiling — leaving `24.0` produces un-renderable blocks!).
+> - Set **`"lipsync_max_shot_s": 24.0`** **ONLY** when targeting cloud `fal.ai` `minimax-h3-lipsync` (supports `5–900s`).
 
 Inspect:
 - `duration_s`, `bpm`, `downbeats_s`, and `vocal_pauses` (Stage-1 50ms stereo Center/Side breath/silence valleys).
@@ -93,20 +98,20 @@ Inspect:
    - `21:9` (`1456×624` @ 720p on xAI 1.5) — widescreen anamorphic cinema look (best for moody/sci-fi/narrative videos).
    - `16:9` (`1280×720`) — standard YouTube/social widescreen.
    - `9:16` — vertical Shorts/Reels/TikTok.
-2. **Generate 3–6 Hero Anchor Plates** with `gemini-nano-banana-3` (`nb3`, up to 14 refs, `1k`–`4k`) or `grok-imagine-image-2.0` (`2.0`, `resolution: "1.5k"`):
-   - **Protagonist / Hero Character Sheet** (consistent face, hair, silhouette, wardrobe, signature light).
-   - **2–4 Key Environments / Worlds** (same color temperature, film grain, lens language).
-   - *NB3 superpowers:* Use `imaginarium_image_edit(..., mask: ...)` for pixel-locked prop/wardrobe touch-ups without disturbing the face; use `background: "transparent"` or `output_format: "svg"` for crisp artist emblems/title marks; use `imaginarium_image_upscale` (`4k`/`8k`) for release cover art!
-3. **Build an Emotional Expression Reference Kit (Anti-"Botox Face" Rule for Lip-Sync!):**
-   - Never feed a single calm/neutral still portrait into `minimax-h3-lipsync` for an entire high-emotion song — the model preserves the calm brows/forehead of the starting plate while opening the mouth, making intense belted climaxes look stiff.
-   - Instead, once your character look is locked, derive **3–4 emotional expression plates** via `imaginarium_image_edit` (`nb3`, passing `images: ["library:<hero_plate_id>"]` + environment plate) matching the song's vocal registers:
-     1. **`neutral_intimate`** — calm, locked gaze, slight breath (Verse)
-     2. **`aching_plea`** — furrowed inner brows, glistening eyes, slightly lifted chin (Pre-Chorus / Bridge swell)
-     3. **`belted_catharsis`** — engaged brow/neck tension, raw open-throated passion or eyes half-shut mid-belt (Chorus / Final Climax)
-     4. **`whispered_fragile`** — shadowed ultra-close gaze, parted lips, softened shoulders (Whisper Bridge / Outro)
-   - Match each `lipsync_blocks` entry's `vocal_delivery` and `facial_expression_cue` to the corresponding expression plate!
-   - Visually inspect your anchor & expression plates on a contact sheet before moving to video!
-4. **Write a Phrase- & Beat-Locked Storyboard & Estimate Cost:**
+2. **Build a Two-Tier Hero Reference Kit (Zero Drift — see [`character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)):**
+   - **Tier 1 — Neutral `#808080` Studio-Gray Identity Kit** (for `Ref2VA` dance, full-body moves, orbits, and multi-ref shots): lock ONE `hero_face` in `nb3` (`2k`), then derive `hero_fullbody` (relaxed A-pose, arms 15° clear of torso, full shoes visible) and `hero_rear34` (135° rear turnaround for spins/orbits/OTS) via `imaginarium_image_edit` referencing `library:<hero_face_id>`. Save IDs and your short `wardrobe_phrase` in `character_manifest.json`.
+   - **2–4 Key Environments / Worlds** (`env_plate` at exact target AR, same color temperature, film grain, lens language).
+   - **Tier 2 — Scene-Matched Target-AR Expression Plates (Anti-"Botox Face" Rule for `h3-lipsync` / I2V):**
+     - Never feed a single calm/neutral still portrait into `minimax-h3-lipsync` for an entire high-emotion song — the model preserves the calm brows/forehead of the starting plate while opening the mouth, making intense belted climaxes look stiff.
+     - Derive **3–4 emotional expression plates** via `imaginarium_image_edit` (`nb3`, passing `images: ["library:<hero_face_id>", "library:<env_plate_id>"]` at target video AR, discarding the gray backdrop!) matching the song's vocal registers:
+       1. **`neutral_intimate`** — calm, locked gaze, slight breath (Verse)
+       2. **`aching_plea`** — furrowed inner brows, glistening eyes, slightly lifted chin (Pre-Chorus / Bridge swell)
+       3. **`belted_catharsis`** — engaged brow/neck tension, raw open-throated passion or eyes half-shut mid-belt (Chorus / Final Climax)
+       4. **`whispered_fragile`** — shadowed ultra-close gaze, parted lips, softened shoulders (Whisper Bridge / Outro)
+     - Match each `lipsync_blocks` entry's `vocal_delivery` and `facial_expression_cue` to the corresponding expression plate!
+     - *NB3 superpowers:* Use `imaginarium_image_edit(..., mask: ...)` for pixel-locked prop/wardrobe touch-ups without disturbing the face; use `background: "transparent"` or `output_format: "svg"` for crisp artist emblems/title marks; use `imaginarium_image_upscale` (`4k`/`8k`) for release cover art!
+     - Visually inspect your anchor & expression plates on a contact sheet before moving to video!
+3. **Write a Phrase- & Beat-Locked Storyboard & Estimate Cost:**
    - Map every `lipsync_blocks` stanza (or `suggested_shots` for non-lipsync) to exact `start_s → end_s` windows.
    - Set **`style.default_transition`** in `craft_video` (e.g. `{ kind: "dip_black", dur_s: 0.22 }` for dark/nocturnal music videos — zero-overlap symmetric fade, **0.000ms lip-sync drift**!) and override bright/climax drops with `transition: { kind: "flash_white", dur_s: 0.25 }` (or `{ kind: "cut" }` for deliberate snap-cuts).
    - Assign each shot a model tier (`minimax-h3-lipsync` / `minimax-h3-max` `Ref2VA` / `1.5` hero / `1.5-lite` B-roll / Blender V2V) and confirm the treatment + total USD estimate with the user before launching paid video batches.
@@ -119,8 +124,9 @@ Inspect:
 - **Singing-to-Camera Hero Takes (`minimax-h3-lipsync` @ `768p`, `$0.08/s` `fal.ai` — or `~$0.0073/s` self-hosted Vast.ai `minimax-h3-omni` using 6-section `H3-Context-IR` with `<Audio 1>: fully_copy` + verbatim `<d>[English] lyrics</d>`):**
   - Slice exact `lipsync_blocks` windows via `imaginarium_slice_audio` (`>= 5.0s`, complete unbroken stanzas — never cut mid-sentence!).
   - Pass the **matching Emotional Expression Plate** (`21:9` works natively → `1536×672` @ 24fps!) + the block's `facial_expression_cue` in the prompt.
-- **Moving-Camera Showpieces (`minimax-h3-max` / `minimax-h3-omni` `Ref2VA`):**
-  - Pair a local Blender 5.2 `motion_guide` (`16:9`, `10.2s`, `engine: "workbench"`) as `<Video 1>` + character plate `<Picture 1>` + environment plate `<Picture 2>` + sliced vocal audio `<Audio 1>`! Instruct *"keep face centered vertically"* for clean `21:9` center-cropping.
+- **Moving-Camera & Dance Showpieces (`minimax-h3-max` / `minimax-h3-omni` `Ref2VA`):**
+  - Use **Template D** ([`minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)): pair Tier 1 gray plates (`hero_face`, `hero_fullbody`, plus `hero_rear34` ONLY for orbits/spins) + `env_plate` + a local Blender 5.2 `shaded`/`clay` `motion_guide` (`<Video 1>: attribute_transfer`, half-res `768×336` on solo `96 GB` Blackwell for `13–14s` clips!) + sliced vocal `<Audio 1>: fully_copy`. Omit Section 6 text camera moves so prose never fights `<Video 1>`!
+  - Instruct *"keep her centered vertically in frame"* (and enable `safe_zone_21_9` on Blender guides) for clean `1344×768 → 1456×624` (`21:9`) center-cropping.
 - **Photorealistic 3D & Beat-Synced Worlds (Local Blender 5.2 `$0` → `imaginarium_video_edit` V2V `$0.42/8s`):**
   - Render local Blender `motion_guide` (`<= 8.4s`, `workbench`) and `audio_reactive` (`<= 8.4s`, `eevee`) **sequentially (one at a time!)**, then restyle via legacy **`imaginarium_video_edit(model: "video")`** so there is zero raw-CG mismatch next to photorealistic footage. Reuse a `$0` `emblem_3d` brushed-metal logo for the closing 6–8s!
 - **Narrative B-Roll (`grok-imagine-video-1.5` `$0.14/s` 720p & `1.5-lite` `$0.03/s` 720p):**
@@ -131,16 +137,19 @@ Inspect:
 1. **Pad non-lipsync clip durations by +1s** beyond their timeline slot for `in_s: 0.083` head trims; **NEVER pad or trim `in_s` on lip-sync / `Ref2VA` clips** (`in_s: 0.0`, exact `[start_s, end_s]` slice!).
 2. **Respect xAI's 720p cap with references:** Any `1.5` / `1.5-lite` call passing `reference_images`, `last_frame`, `keyframes`, or `reference_audios` must use `resolution: "720p"` (or `"480p"`).
 3. **Run cloud waves in parallel (`no_wait: true`, 4–5 concurrent), run local Blender strictly sequentially (`wait: true`, 1 at a time)!**
-4. **Write clean cinematic prompts:** 1–3 concrete sentences specifying **(a)** camera move, **(b)** expressive facial/subject action (copying HME's `facial_expression_cue`), and **(c)** lighting/atmosphere.
+4. **Write clean cinematic prompts (model-aware):**
+   - For **Grok `1.5` / `1.5-lite`, `omni`, `fal.ai` `h3-lipsync`, and `video_edit`:** 1–3 concrete sentences specifying **(a)** camera move, **(b)** observable physical/facial action (copying HME's `facial_expression_cue`), and **(c)** lighting/atmosphere.
+   - **EXCEPTION — Self-hosted `minimax-h3-omni` (`vLLM-Omni` `Ref2VA`):** NEVER use 1–3 casual sentences! Always write the full **6-section `H3-Context-IR`** format (Templates A–D in [`minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)) with explicit `retention_analysis:` (`<Audio 1>: fully_copy`, `<Video 1>: attribute_transfer`), studio-gray exclusion, `wardrobe_phrase`, and verbatim `<d>[English] ...</d>`.
 
 ---
 
 ## Stage 4 — Visual Contact-Sheet QC & Edge-to-Edge Pre-Crop (Before Assembly)
 
-Before rendering the final cut, visually inspect EVERY generated clip:
-1. Build a **contact sheet JPG** (first / mid / last frame of every shot with shot labels overlaid) using the script in [references/timeline-cookbook.md](./references/timeline-cookbook.md), then inspect it directly.
-2. Triage defects cleanly:
-   - **Severe artifact / face drift / wrong aspect ratio (pillarboxed `1:1` plate in `21:9`):** re-roll only that shot using a native-AR plate.
+Before rendering the final cut, visually AND acoustically inspect EVERY generated clip (ideally **before** tearing down Vast.ai!):
+1. Build a **contact sheet JPG** (first / mid / last frame of every shot with shot labels overlaid) using the script in [references/timeline-cookbook.md](./references/timeline-cookbook.md), then inspect it directly — checking **face lock, rear hair (on orbits/spins), wardrobe/footwear consistency, limb/hand anatomy, and edge-to-edge framing**.
+2. **Run the 1-second 50 Hz `H1/H2` Audio-Envelope Cross-Correlation QC Gate** (cookbook Section 5b) on every self-hosted `FastH3` singing clip to catch internal breath-pause stretching (where half 1 is at `0.00s` lag but half 2 lags by `+0.5–1.0s` when `req_dur > slice_dur + 0.5s`) — re-roll while Vast.ai is warm or splice cleanly at the breath gap!
+3. Triage defects cleanly:
+   - **Severe artifact / face, rear-hair, wardrobe, or limb drift / wrong aspect ratio (pillarboxed `1:1` plate in `21:9`):** re-roll only that shot using the matching native-AR or Tier 1 kit plate (`hero_rear34` for rear drift).
    - **Mixed aspect ratios (`1536×672` H3 lipsync or `1344×768` H3 `Ref2VA` on a `1456×624` `21:9` canvas):** pre-crop edge-to-edge to `1456×624` (`scale=1456:624:force_original_aspect_ratio=increase,crop=1456:624`) and re-import so `craft_video` never adds black side borders!
    - **1–2 frame I2V head pop on non-lipsync B-roll:** set `in_s: 0.083` (never on lip-sync clips!).
 
@@ -152,7 +161,8 @@ Assemble the full cut with `imaginarium_craft_video` (`VideoTimeline` v1.1):
 
 ### 1. Zero-Drift Lip-Sync & Beat-Lock Math (Critical!)
 - **Zero-overlap transitions (`cut`, `dip_black`, `flash_white`):** preserve exact master-clock alignment (`0.000ms` drift!). Always snap every clip's `(out_s - in_s)` to exact `24 fps` frame multiples and verify with a small Python check that every lip-sync clip starts within `±0.03s` (< 1 frame) of its exact sliced vocal timestamp!
-- **Overlapping `xfade` transitions (`dissolve`, `fade`, …):** shorten the master clock by `dur_s`. Use ONLY between non-lipsync B-roll pairs and extend the preceding clip by `+dur_s` to compensate.
+- **Zero-Drift Tail-Padded `xfade` Transitions (`hblur`, `fade`, `fadewhite`, `fadeblack`, `smoothleft`/`smoothright`):** When you want optical blur-morphs or cross-dissolves into a lip-sync shot **without shifting its `start_s`**, extend the **preceding** clip's `out_s` by `+dur_s` (using tail slack or `tpad=stop_mode=clone` when a clip hits its natural end) so the `xfade` overlap lands entirely on the preceding clip's tail!
+- **Avoid FFmpeg's `dissolve` for clean cinema:** FFmpeg's `dissolve` xfade uses a grainy dithered pixel-noise mask; prefer **`hblur`** (silky anamorphic lens-blur morph!), **`fade`** (true smooth alpha cross-dissolve), **`fadewhite`**, **`smoothleft`/`smoothright`**, or zero-overlap **`dip_black`/`flash_white`**!
 
 ### 2. Smooth Transition Defaults (`style.default_transition`)
 - For dark/moody/nocturnal music videos, set **`style.default_transition: { kind: "dip_black", dur_s: 0.22 }`** — smooth symmetric head/tail breath-dips between every cut with **zero lip-sync drift**!
