@@ -125,6 +125,8 @@ def setup_world(scene, bg_rgb, strength=0.8):
 def make_pbr_mat(name, base_color, metallic=0.0, roughness=0.45, emission=None, em_strength=0.0):
     m = bpy.data.materials.new(name)
     m.use_nodes = True
+    # Also populate viewport diffuse_color so BLENDER_WORKBENCH (color_type='MATERIAL') renders distinct shades
+    m.diffuse_color = (*base_color, 1.0)
     bsdf = m.node_tree.nodes.get("Principled BSDF")
     bsdf.inputs["Base Color"].default_value = (*base_color, 1.0)
     bsdf.inputs["Metallic"].default_value = metallic
@@ -133,6 +135,33 @@ def make_pbr_mat(name, base_color, metallic=0.0, roughness=0.45, emission=None, 
         bsdf.inputs["Emission Color"].default_value = (*emission, 1.0)
         bsdf.inputs["Emission Strength"].default_value = em_strength
     return m
+
+
+def sample_audio_curve(params, frame, fps):
+    """Return (energy_0_1, beat_pulse_0_1) at the given 1-based frame from DSP downbeats/RMS or BPM fallback."""
+    in_s = float(params.get("in_s", 0.0))
+    t = in_s + (frame - 1) / float(fps)
+    eps = params.get("energy_per_sec") or []
+    if eps:
+        idx = int(max(0, min(len(eps) - 1, math.floor(t))))
+        nxt = min(len(eps) - 1, idx + 1)
+        frac = max(0.0, min(1.0, t - math.floor(t)))
+        energy = float(eps[idx]) * (1.0 - frac) + float(eps[nxt]) * frac
+    else:
+        energy = 0.5 + 0.35 * math.sin(t * 2.4)
+
+    downbeats = params.get("downbeats_s") or []
+    pulse = 0.0
+    for db in downbeats:
+        dt = t - float(db)
+        if 0.0 <= dt < 0.35:
+            pulse = max(pulse, math.exp(-dt * 11.0))
+    if not downbeats:
+        bpm = float(params.get("bpm") or 110.0)
+        period = 60.0 / max(40.0, bpm)
+        phase = (t % period) / period
+        pulse = math.exp(-phase * 7.0)
+    return max(0.0, min(1.0, energy)), max(0.0, min(1.0, pulse))
 
 
 def add_light(scene, name, ltype, loc, energy, color, radius=1.5):

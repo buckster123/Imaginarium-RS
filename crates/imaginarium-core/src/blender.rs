@@ -82,6 +82,8 @@ pub struct BlenderPresetInfo {
     pub camera_moves: Vec<String>,
     pub styles: Vec<String>,
     pub materials: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choreo_motions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -177,6 +179,26 @@ pub struct BlenderRenderRequest {
     /// Stored as indexed multi-asset files (`#0` beauty, `#1` depth, `#2` normal).
     #[serde(default)]
     pub export_passes: Vec<String>,
+    /// Spawn a grounded 1.75m articulated clay/shaded humanoid mannequin at world origin (`z=0`)
+    /// in `motion_guide` for MiniMax H3 `Ref2VA` full-body dance, singing, and orbital guides.
+    #[serde(default)]
+    pub subject_proxy: bool,
+    /// Optional beat-synced procedural choreography for `motion_guide` (implies `subject_proxy: true`):
+    /// `stage_sway_sing` | `groove_step` | `spin_360` | `walk_forward` | `walk_away_ots` | `dj_deck_groove`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choreo_motion: Option<String>,
+    /// Optional directional key-light azimuth in degrees for `motion_guide`
+    /// (`-45.0` = camera-left, `45.0` = camera-right, `0.0` = frontal).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_light_azimuth_deg: Option<f32>,
+    /// Optional camera focal length in mm for `motion_guide` (default `35.0`, clamped `14.0..=135.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lens_mm: Option<f32>,
+    /// When `subject_proxy` is enabled on `motion_guide`, frame the full 1.75m mannequin inside
+    /// the middle ~78% vertical band of a `16:9` render so center-cropping to `21:9` (`1456x624`)
+    /// never clips head or boots.
+    #[serde(default)]
+    pub safe_zone_21_9: bool,
     /// Optional note / prompt label stored on the resulting library job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
@@ -213,11 +235,12 @@ pub fn presets_catalog() -> Vec<BlenderPresetInfo> {
             camera_moves: vec!["push_in".into(), "pull_back".into(), "arc_left".into(), "arc_right".into(), "crane_up".into(), "drift".into()],
             styles: vec![],
             materials: vec![],
+            choreo_motions: vec![],
         },
         BlenderPresetInfo {
             id: "motion_guide".into(),
-            label: "3D Motion Guide (for V2V Restyle)".into(),
-            description: "Renders deterministic full-viewport 3D camera choreography (with optional depth & normal passes) ready to feed straight into video_edit or open motion-ref models.".into(),
+            label: "3D Motion & Choreography Guide (for V2V / H3 Ref2VA)".into(),
+            description: "Renders deterministic full-viewport 3D camera choreography with optional articulated 1.75m humanoid subject_proxy, beat-synced choreo_motion (driven by audio_job_id), 21:9 safe-zone framing, and depth/normal passes.".into(),
             requires_source: false,
             requires_audio: false,
             scenes: vec![
@@ -231,6 +254,7 @@ pub fn presets_catalog() -> Vec<BlenderPresetInfo> {
             camera_moves: vec![],
             styles: vec!["shaded".into(), "clay".into(), "wireframe".into(), "silhouette".into()],
             materials: vec![],
+            choreo_motions: CHOREO_MOTIONS.iter().map(|s| (*s).into()).collect(),
         },
         BlenderPresetInfo {
             id: "audio_reactive".into(),
@@ -248,6 +272,7 @@ pub fn presets_catalog() -> Vec<BlenderPresetInfo> {
             camera_moves: vec![],
             styles: vec![],
             materials: vec![],
+            choreo_motions: vec![],
         },
         BlenderPresetInfo {
             id: "emblem_3d".into(),
@@ -259,6 +284,7 @@ pub fn presets_catalog() -> Vec<BlenderPresetInfo> {
             camera_moves: vec!["reveal_orbit".into(), "slow_push".into(), "tilt_rise".into()],
             styles: vec![],
             materials: vec!["brushed_copper".into(), "obsidian_glass".into(), "chrome".into(), "matte_gold".into()],
+            choreo_motions: vec![],
         },
     ]
 }
@@ -359,6 +385,31 @@ fn clean_lib_ref(raw: &str) -> Result<(String, u32)> {
     Ok((bare.to_string(), 0))
 }
 
+pub const CHOREO_MOTIONS: &[&str] = &[
+    "stage_sway_sing",
+    "groove_step",
+    "spin_360",
+    "walk_forward",
+    "walk_away_ots",
+    "dj_deck_groove",
+];
+
+/// Validate optional `choreo_motion` preset name for `motion_guide`.
+pub fn validate_choreo_motion(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let norm = s.to_ascii_lowercase();
+    if CHOREO_MOTIONS.contains(&norm.as_str()) {
+        Ok(Some(norm))
+    } else {
+        Err(Error::other(format!(
+            "unknown choreo_motion '{s}'; allowed: {}",
+            CHOREO_MOTIONS.join(", ")
+        )))
+    }
+}
+
 fn validate_passes(passes: &[String]) -> Result<Vec<String>> {
     let mut out = Vec::new();
     for p in passes {
@@ -417,6 +468,20 @@ pub fn render_to_library(
         cfg.blender.max_resolution,
     );
     let extra_passes = validate_passes(&req.export_passes)?;
+    let choreo_motion = validate_choreo_motion(req.choreo_motion.as_deref())?;
+    let subject_proxy = req.subject_proxy || choreo_motion.is_some();
+    if let Some(az) = req.key_light_azimuth_deg {
+        if !az.is_finite() {
+            return Err(Error::other("key_light_azimuth_deg must be finite"));
+        }
+    }
+    let lens_mm = match req.lens_mm {
+        Some(mm) if !mm.is_finite() => {
+            return Err(Error::other("lens_mm must be finite"));
+        }
+        Some(mm) => Some(mm.clamp(14.0, 135.0)),
+        None => None,
+    };
 
     let library_root = &library.root;
     let mut layer_paths: Vec<String> = Vec::new();
@@ -463,7 +528,7 @@ pub fn render_to_library(
                 .ok_or_else(|| Error::other(format!("no local image/SVG asset found for {raw}")))?;
             source_path = Some(p.display().to_string());
         }
-        BlenderPreset::AudioReactive => {
+        BlenderPreset::AudioReactive | BlenderPreset::MotionGuide => {
             if let Some(raw) = req.audio_job_id.as_deref().filter(|s| !s.trim().is_empty()) {
                 let (jid, idx) = clean_lib_ref(raw)?;
                 source_job_id_clean = Some(jid.clone());
@@ -478,7 +543,6 @@ pub fn render_to_library(
                 bpm = analysis.bpm;
             }
         }
-        BlenderPreset::MotionGuide => {}
     }
 
     let work = std::env::temp_dir().join(format!("imaginarium-blender-{}", ulid::Ulid::new()));
@@ -530,6 +594,11 @@ pub fn render_to_library(
             "bpm": bpm,
             "beauty_dir": beauty_dir.display().to_string(),
             "export_passes": extra_passes,
+            "subject_proxy": subject_proxy,
+            "choreo_motion": choreo_motion,
+            "key_light_azimuth_deg": req.key_light_azimuth_deg,
+            "lens_mm": lens_mm,
+            "safe_zone_21_9": req.safe_zone_21_9,
         });
         if req.samples > 0 {
             params["samples"] = serde_json::json!(req.samples.clamp(4, 128));
@@ -833,5 +902,58 @@ mod tests {
             ("01M9CCJVD17RVBA8519KAA8QX2".into(), 2)
         );
         assert!(clean_lib_ref("../../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn choreo_motion_validation_and_backwards_compatible_serde() {
+        for name in CHOREO_MOTIONS {
+            assert_eq!(
+                validate_choreo_motion(Some(name)).unwrap().as_deref(),
+                Some(*name)
+            );
+        }
+        assert_eq!(
+            validate_choreo_motion(Some("  DJ_DECK_GROOVE "))
+                .unwrap()
+                .as_deref(),
+            Some("dj_deck_groove")
+        );
+        assert_eq!(validate_choreo_motion(None).unwrap(), None);
+        assert_eq!(validate_choreo_motion(Some("   ")).unwrap(), None);
+        assert!(validate_choreo_motion(Some("arbitrary_mocap.fbx")).is_err());
+
+        // Legacy minimal JSON without new fields deserializes cleanly with safe defaults
+        let legacy: BlenderRenderRequest =
+            serde_json::from_value(serde_json::json!({ "preset": "motion_guide" })).unwrap();
+        assert!(!legacy.subject_proxy);
+        assert!(legacy.choreo_motion.is_none());
+        assert!(legacy.key_light_azimuth_deg.is_none());
+        assert!(legacy.lens_mm.is_none());
+        assert!(!legacy.safe_zone_21_9);
+
+        // New fields roundtrip cleanly
+        let upgraded: BlenderRenderRequest = serde_json::from_value(serde_json::json!({
+            "preset": "motion_guide",
+            "scene": "cathedral_orbit",
+            "style": "clay",
+            "subject_proxy": true,
+            "choreo_motion": "groove_step",
+            "key_light_azimuth_deg": -45.0,
+            "lens_mm": 35.0,
+            "safe_zone_21_9": true
+        }))
+        .unwrap();
+        assert!(upgraded.subject_proxy);
+        assert_eq!(upgraded.choreo_motion.as_deref(), Some("groove_step"));
+        assert_eq!(upgraded.key_light_azimuth_deg, Some(-45.0));
+        assert_eq!(upgraded.lens_mm, Some(35.0));
+        assert!(upgraded.safe_zone_21_9);
+
+        let mg = presets_catalog()
+            .into_iter()
+            .find(|p| p.id == "motion_guide")
+            .unwrap();
+        assert!(mg.choreo_motions.contains(&"dj_deck_groove".to_string()));
+        assert_eq!(mg.choreo_motions.len(), CHOREO_MOTIONS.len());
     }
 }
