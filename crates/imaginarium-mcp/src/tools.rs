@@ -191,7 +191,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
             "Render a local 3D / procedural clip via optional headless Blender (free, $0 API spend — requires Blender 4.2+/5.2 LTS on PATH or config.blender.binary). Outputs normalized H.264 yuv420p MP4 straight into library:{job_id} so it chains directly into imaginarium_video_edit (V2V restyle of exact 3D choreography!) or imaginarium_craft_video. \
              Presets: \
              - parallax_3d: projects NB3 image decompose layers (source_job_id) onto real 3D Z-planes with a 35mm camera move (push_in|pull_back|arc_left|arc_right|crane_up|drift), optional dof_fstop, and 3D particles (none|embers|dust|snow). \
-             - motion_guide: renders deterministic full-viewport 3D camera choreography (scenes: vortex_corridor|cathedral_orbit|monolith_rise|orbital_spheres|falling_shards|wave_horizon; styles: shaded|clay|wireframe|silhouette) with optional export_passes: ['depth','normal'] for video_edit / future motion-ref models. \
+             - motion_guide: renders deterministic full-viewport 3D camera choreography (scenes: vortex_corridor|cathedral_orbit|monolith_rise|orbital_spheres|falling_shards|wave_horizon; styles: shaded|clay|wireframe|silhouette) with optional grounded 1.75m articulated humanoid subject_proxy, beat-synced choreo_motion (stage_sway_sing|groove_step|spin_360|walk_forward|walk_away_ots|dj_deck_groove driven by optional audio_job_id), key_light_azimuth_deg, lens_mm, safe_zone_21_9 framing, and export_passes: ['depth','normal'] for video_edit / MiniMax H3 Ref2VA. \
              - audio_reactive: drives 3D procedural visualizers (chladni_grid|copper_filaments|orbital_rings|obsidian_monolith|star_tunnel) from an analyzed library audio_job_id's downbeats & energy curves. \
              - emblem_3d: extrudes/embosses a transparent RGBA PNG or SVG (source_job_id) into metallic 3D geometry (brushed_copper|obsidian_glass|chrome|matte_gold) with sweeping tungsten rim light (camera_move: reveal_orbit|slow_push|tilt_rise).",
             json!({
@@ -199,7 +199,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "properties": {
                     "preset": { "type": "string", "enum": ["parallax_3d", "motion_guide", "audio_reactive", "emblem_3d"] },
                     "source_job_id": { "type": "string", "description": "library:{job_id} for parallax_3d (NB3 decompose) or emblem_3d (transparent PNG/SVG)" },
-                    "audio_job_id": { "type": "string", "description": "library:{job_id} audio track for audio_reactive" },
+                    "audio_job_id": { "type": "string", "description": "library:{job_id} audio track for audio_reactive or beat-synced motion_guide choreo_motion" },
                     "scene": { "type": "string", "description": "Scene name for motion_guide or audio_reactive" },
                     "camera_move": { "type": "string", "description": "Camera motion preset for parallax_3d or emblem_3d" },
                     "style": { "type": "string", "enum": ["shaded", "clay", "wireframe", "silhouette"], "description": "Shading style for motion_guide" },
@@ -223,6 +223,11 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "seed": { "type": "integer", "default": 42 },
                     "samples": { "type": "integer", "default": 0 },
                     "export_passes": { "type": "array", "items": { "type": "string", "enum": ["beauty", "depth", "normal"] } },
+                    "subject_proxy": { "type": "boolean", "default": false, "description": "Spawn a grounded 1.75m articulated clay/shaded humanoid mannequin at world origin (z=0) for motion_guide / MiniMax H3 Ref2VA" },
+                    "choreo_motion": { "type": "string", "enum": ["stage_sway_sing", "groove_step", "spin_360", "walk_forward", "walk_away_ots", "dj_deck_groove"], "description": "Beat-synced procedural choreography for motion_guide (implies subject_proxy=true; optionally supply audio_job_id + in_s for DSP downbeat lock)" },
+                    "key_light_azimuth_deg": { "type": "number", "description": "Directional key-light azimuth in degrees for motion_guide (-45=camera-left, 45=camera-right, 0=frontal)" },
+                    "lens_mm": { "type": "number", "minimum": 14.0, "maximum": 135.0, "description": "Camera focal length in mm for motion_guide (default 35.0)" },
+                    "safe_zone_21_9": { "type": "boolean", "default": false, "description": "Frame subject_proxy inside the middle ~78% vertical band of 16:9 output for 1344x768 -> 1456x624 (21:9) center-crop safety" },
                     "note": { "type": "string" },
                     "wait": { "type": "boolean", "default": false }
                 },

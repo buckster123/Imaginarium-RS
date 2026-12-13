@@ -836,6 +836,21 @@ struct BlenderRenderArgs {
     /// Optional extra passes (repeatable: --pass depth --pass normal)
     #[arg(long = "pass")]
     export_passes: Vec<String>,
+    /// Spawn a grounded 1.75m articulated humanoid mannequin at world origin for motion_guide / H3 Ref2VA
+    #[arg(long)]
+    subject_proxy: bool,
+    /// Beat-synced procedural choreography for motion_guide (stage_sway_sing|groove_step|spin_360|walk_forward|walk_away_ots|dj_deck_groove)
+    #[arg(long)]
+    choreo_motion: Option<String>,
+    /// Directional key-light azimuth in degrees for motion_guide (-45=camera-left, 45=camera-right)
+    #[arg(long, allow_hyphen_values = true)]
+    key_light_azimuth_deg: Option<f32>,
+    /// Camera focal length in mm for motion_guide (default 35.0)
+    #[arg(long)]
+    lens_mm: Option<f32>,
+    /// Frame subject_proxy inside the middle ~78% vertical band of 16:9 output for 21:9 crop safety
+    #[arg(long)]
+    safe_zone_21_9: bool,
     #[arg(long)]
     note: Option<String>,
     #[arg(long)]
@@ -2076,6 +2091,11 @@ async fn main() -> Result<()> {
                         seed: args.seed,
                         samples: args.samples,
                         export_passes: args.export_passes.clone(),
+                        subject_proxy: args.subject_proxy,
+                        choreo_motion: args.choreo_motion.clone(),
+                        key_light_azimuth_deg: args.key_light_azimuth_deg,
+                        lens_mm: args.lens_mm,
+                        safe_zone_21_9: args.safe_zone_21_9,
                         note: args.note.clone(),
                     };
                     let lib = Library::new(cfg.library_dir());
