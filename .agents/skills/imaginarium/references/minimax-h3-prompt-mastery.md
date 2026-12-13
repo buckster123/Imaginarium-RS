@@ -121,6 +121,36 @@ non_diegetic_music:
      ```
 4. **Always close lips explicitly at the end of EVERY spoken line** (`"Exactly as his voice stops, his lips close and his jaw ceases speaking motion."`) — prevents trailing phantom lip-flap / gibberish syllables!
 
+### Template D: Decoupled Multi-Plate Dance / Orbit `Ref2VA` (`<Video 1>: attribute_transfer`)
+*Use when combining neutral-gray Tier 1 identity plates (`hero_face`, `hero_fullbody`, optional `hero_rear34` for spins/orbits) + an environment plate + a Blender `motion_guide` (`<Video 1>`) + verbatim audio (`<Audio 1>`). Notice **`[reference generation + audio reuse]`** — NEVER write `keyframe completion` when identity plates sit on studio gray!*
+
+```text
+subject_definitions:
+<Subject 1> is Castor across <Picture 1> (face identity), <Picture 2> (full-body silhouette and outfit), and <Picture 3> (3/4 rear silhouette and hair), wearing a matte black cropped leather jacket, pleated dark charcoal cargo trousers, and heavy black combat boots.
+<Picture 4> is the rain-slick dark basalt stone cathedral stage lit by warm copper key light from camera-left.
+<Video 1> is a clay-shaded Blender camera and choreography reference guide establishing the orbital camera trajectory and full-body movement timing.
+<Audio 1> is the complete studio vocal-and-music recording to be reused verbatim as the target soundtrack for <Subject 1> (S1).
+
+summary:
+[reference generation + audio reuse] Inside the cathedral setting of <Picture 4>, <Subject 1> performs a full-body rhythmic groove and 180-degree turn guided by the motion and camera orbit of <Video 1>, singing in exact synchronization with <Audio 1>.
+
+retention_analysis:
+<Subject 1> (appears in [Shot 1]): fully_preserved - face from <Picture 1>, full-body proportions and matte black cropped leather jacket, pleated dark charcoal cargo trousers, and heavy black combat boots from <Picture 2>, and rear hairstyle and jacket back from <Picture 3> are retained; discard the flat neutral gray studio backgrounds of <Picture 1>, <Picture 2>, and <Picture 3>.
+<Picture 4> (environment): partially_preserved - provides the basalt cathedral architecture, wet stone reflections, and warm copper key-light direction from camera-left.
+<Video 1>: attribute_transfer - transfers the camera orbital trajectory, full-body framing, and beat-locked choreography timing while discarding the untextured clay mannequin shading.
+<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's complete final audio track.
+
+detailed_description:
+The target video is in photorealistic 35mm anamorphic music-video cinema style with wet basalt floor reflections, floating atmospheric dust, and warm copper rim highlights matching <Picture 4>.
+[Shot 1] Following the exact orbital motion and vertical framing of <Video 1>, <Subject 1> (S1) stands grounded on the wet stone floor of <Picture 4>, kept centered vertically in frame from head to boots. Her weight shifts cleanly onto her left boot on the downbeat, shoulders dropping and lifting as she pivots smoothly through a 180-degree turn revealing the back of her matte black cropped leather jacket before turning back toward the lens to sing in exact lip-sync to <Audio 1>: <d>[English] Every signal fades between the copper and the rain.</d> Her boots remain planted cleanly against the reflective stone floor with zero foot sliding, and when the phrase finishes her lips soften and close gently.
+
+overall_soundscape:
+The complete studio audio from <Audio 1> continues uninterrupted throughout the shot.
+
+non_diegetic_music:
+<Audio 1> is directly reused as the complete soundtrack.
+```
+
 ---
 
 ## 4. Official 3-Section Base Format (`T2VA` / `I2VA` / `FL2VA` / `L2VA` — `base-en.txt`)
@@ -178,6 +208,8 @@ Write camera motion as **natural English action** inside the shot (never stacked
 - **Dynamic / Hold:** `Arc Shot` · `Tracking Shot` · `Static Shot` · `Shake Slightly / Shake Strongly` · `POV` · `Roll Clockwise / Roll Counterclockwise`
 
 *Example:* `"The camera pushes in with small amplitude at slow speed toward the folded letter in her hands."`
+
+> **Camera-Grammar Mutex (CRITICAL with `<Video 1>`):** Whenever `<Video 1>` carries a Blender `motion_guide` or choreography reference (`retention_analysis:` → `<Video 1>: attribute_transfer`), **OMIT all Section 6 written camera moves** (`Push In`, `Arc Shot`, `Pan Left`, etc.) from `detailed_description:`! Writing conflicting camera prose causes the text encoder to fight the visual motion tokens and produces jittery or half-executed orbits.
 
 ---
 

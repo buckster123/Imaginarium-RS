@@ -152,25 +152,24 @@ impl MinimaxOmniClient {
     }
 
     /// Inspect a normalized MiniMax H3 prompt against the official `MiniMax-AI/MiniMax-H3`
-    /// `H3-Context-IR` specification (`base-en.txt` + `ref-en.txt`) and return actionable,
-    /// non-blocking diagnostic warnings for common GPU-wasting traps.
-    pub fn lint_h3_prompt(
-        task: &str,
-        has_image: bool,
-        has_last_frame: bool,
-        audio_count: usize,
-        normalized_prompt: &str,
-    ) -> Vec<&'static str> {
+    /// `H3-Context-IR` specification (`base-en.txt` + `ref-en.txt`) and live Blackwell 96 GB
+    /// production invariants, returning actionable, non-blocking diagnostic warnings.
+    pub fn lint_h3_prompt(input: &H3PromptLintInput<'_>) -> Vec<&'static str> {
         let mut warnings = Vec::new();
-        let lower = normalized_prompt.to_ascii_lowercase();
+        let lower = input.normalized_prompt.to_ascii_lowercase();
 
-        if Self::ref2va_audio_missing_dialogue_tag(task, audio_count, normalized_prompt) {
+        if Self::ref2va_audio_missing_dialogue_tag(
+            input.task,
+            input.audio_count,
+            input.normalized_prompt,
+        ) {
             warnings.push(
                 "Ref2VA prompt attaches <Audio N> without `<d>[English] exact spoken line</d>`: \
                  Qwen3-VL never hears <Audio N> waveforms, so omitting `<d>[Language] ...</d>` \
                  causes improvised gibberish speech",
             );
-        } else if lower.contains("<d>") && !has_language_bracket_in_dialogue_tags(normalized_prompt)
+        } else if lower.contains("<d>")
+            && !has_language_bracket_in_dialogue_tags(input.normalized_prompt)
         {
             warnings.push(
                 "H3 `<d>` dialogue tag is missing its official language bracket prefix \
@@ -178,11 +177,57 @@ impl MinimaxOmniClient {
             );
         }
 
-        if task == "ref2va" && audio_count > 0 && !lower.contains("retention_analysis:") {
+        if input.task == "ref2va" && input.audio_count > 0 && !lower.contains("retention_analysis:")
+        {
             warnings.push(
                 "Ref2VA prompt with <Audio N> is missing `retention_analysis:` — declare \
                  `<Audio 1>: fully_copy` (1:1 verbatim reuse) or `<Audio 1>: reference` \
                  (voice timbre clone only) so H3 knows whether to copy or re-synthesize audio",
+            );
+        }
+
+        if input.task == "ref2va" && input.video_count > 0 {
+            if let Some(ret) = extract_h3_section(&lower, "retention_analysis:") {
+                let video_lines: Vec<&str> =
+                    ret.lines().filter(|l| l.contains("<video 1>")).collect();
+                if video_lines.is_empty() {
+                    warnings.push(
+                        "Ref2VA prompt attaches <Video 1> without declaring \
+                         `<Video 1>: attribute_transfer` in `retention_analysis:` — bind every \
+                         attached motion/camera guide explicitly",
+                    );
+                } else if video_lines.iter().any(|l| l.contains("fully_preserved")) {
+                    warnings.push(
+                        "Ref2VA `retention_analysis:` marks `<Video 1>` as `fully_preserved`, \
+                         which copies raw Blender/guide textures — use `<Video 1>: attribute_transfer` \
+                         for camera and choreography guides",
+                    );
+                }
+            } else {
+                warnings.push(
+                    "Ref2VA prompt with <Video N> is missing `retention_analysis:` — declare \
+                     `<Video 1>: attribute_transfer` so Blender/motion guides transfer camera & \
+                     motion without copying clay shading",
+                );
+            }
+        }
+
+        let summary_text = extract_h3_section(&lower, "summary:").unwrap_or(&lower);
+        if summary_text.contains("keyframe completion")
+            && !prompt_declares_picture_first_frame(&lower)
+        {
+            warnings.push(
+                "H3 `summary:` declares `keyframe completion` without anchoring any `<Picture N>` \
+                 as `first frame` — use `[reference generation + ...]` for studio-gray identity \
+                 kits, or explicitly bind a scene-lit `<Picture N>` as `[Shot 1] first frame`",
+            );
+        }
+
+        if input.duration_s >= 12.0 && input.image_count > 4 {
+            warnings.push(
+                "H3 Blackwell 96 GB VRAM pressure: duration >= 12s with > 4 reference images \
+                 approaches the 93.5 GB peak attention ceiling — trim to the minimal effective \
+                 kit (2–4 plates) or downscale any ref_video to half-res (768x336 / 672x384)",
             );
         }
 
@@ -193,8 +238,8 @@ impl MinimaxOmniClient {
             );
         }
 
-        if task == "fl2va"
-            && (has_image || has_last_frame)
+        if input.task == "fl2va"
+            && (input.has_image || input.has_last_frame)
             && !lower.contains("0.00 seconds")
             && !lower.contains("aligns with")
         {
@@ -669,17 +714,24 @@ impl MediaProvider for MinimaxOmniClient {
         )?;
 
         let task = Self::select_task(&req);
-        for hint in Self::lint_h3_prompt(
+        let duration_s = f64::from(req.duration.unwrap_or(8).clamp(4, 15));
+        for hint in Self::lint_h3_prompt(&H3PromptLintInput {
             task,
-            req.image.is_some(),
-            req.last_frame.is_some(),
-            req.reference_audios.len(),
-            &normalized_prompt,
-        ) {
+            has_image: req.image.is_some(),
+            has_last_frame: req.last_frame.is_some(),
+            image_count: img_count,
+            video_count: req.reference_videos.len(),
+            audio_count: req.reference_audios.len(),
+            duration_s,
+            normalized_prompt: &normalized_prompt,
+        }) {
             warn!(
                 model = %self.model_name,
                 task = task,
+                image_refs = img_count,
+                video_refs = req.reference_videos.len(),
                 audio_refs = req.reference_audios.len(),
+                duration_s = duration_s,
                 "{hint}"
             );
         }
@@ -951,6 +1003,48 @@ fn pad_short_audio_to_wav(src: &Path, target_s: f64) -> Result<Vec<u8>> {
     })?;
     let _ = std::fs::remove_file(&tmp_out);
     Ok(bytes)
+}
+
+/// Structured inputs for [`MinimaxOmniClient::lint_h3_prompt`].
+#[derive(Debug, Clone, Copy)]
+pub struct H3PromptLintInput<'a> {
+    pub task: &'a str,
+    pub has_image: bool,
+    pub has_last_frame: bool,
+    pub image_count: usize,
+    pub video_count: usize,
+    pub audio_count: usize,
+    pub duration_s: f64,
+    pub normalized_prompt: &'a str,
+}
+
+/// Extract the body of a lowercase `H3-Context-IR` section (up to the next top-level section
+/// header or end of string).
+fn extract_h3_section<'a>(lower: &'a str, header: &str) -> Option<&'a str> {
+    let start = lower.find(header)? + header.len();
+    let tail = &lower[start..];
+    const NEXT_HEADERS: &[&str] = &[
+        "\nsubject_definitions:",
+        "\nsummary:",
+        "\nretention_analysis:",
+        "\ndetailed_description:",
+        "\noverall_soundscape:",
+        "\nnon_diegetic_music:",
+    ];
+    let end = NEXT_HEADERS
+        .iter()
+        .filter_map(|h| tail.find(h))
+        .min()
+        .unwrap_or(tail.len());
+    Some(&tail[..end])
+}
+
+/// Check whether a lowercase `H3-Context-IR` prompt explicitly binds any `<Picture N>` as the
+/// opening `first frame` anchor.
+fn prompt_declares_picture_first_frame(lower: &str) -> bool {
+    lower.lines().any(|line| {
+        line.contains("<picture ") && (line.contains("first frame") || line.contains("first_frame"))
+    })
 }
 
 /// Check whether every `<d>...</d>` tag in a MiniMax H3 prompt starts with an official
@@ -1362,26 +1456,32 @@ mod tests {
     #[test]
     fn lint_h3_prompt_catches_missing_context_ir_clauses() {
         // 1. Minimal Ref2VA prompt with audio triggers missing <d>, retention_analysis, and non_diegetic_music
-        let w = MinimaxOmniClient::lint_h3_prompt(
-            "ref2va",
-            false,
-            false,
-            1,
-            "<Picture 1> speaks with <Audio 1>",
-        );
+        let w = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 1,
+            video_count: 0,
+            audio_count: 1,
+            duration_s: 8.0,
+            normalized_prompt: "<Picture 1> speaks with <Audio 1>",
+        });
         assert_eq!(w.len(), 3);
         assert!(w.iter().any(|m| m.contains("Qwen3-VL")));
         assert!(w.iter().any(|m| m.contains("retention_analysis:")));
         assert!(w.iter().any(|m| m.contains("non_diegetic_music:")));
 
         // 2. Old `<d> "quoted" </d>` without `[English]` language bracket triggers language-tag lint
-        let w_lang = MinimaxOmniClient::lint_h3_prompt(
-            "ref2va",
-            false,
-            false,
-            1,
-            "retention_analysis:\n<Audio 1>: reference\ndetailed_description:\n<Subject 1> (S1) says <d> \"Hello\" </d>\nnon_diegetic_music: N/A",
-        );
+        let w_lang = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 1,
+            video_count: 0,
+            audio_count: 1,
+            duration_s: 8.0,
+            normalized_prompt: "retention_analysis:\n<Audio 1>: reference\ndetailed_description:\n<Subject 1> (S1) says <d> \"Hello\" </d>\nnon_diegetic_music: N/A",
+        });
         assert_eq!(w_lang.len(), 1);
         assert!(w_lang[0].contains("[English]"));
 
@@ -1402,18 +1502,30 @@ overall_soundscape:\n\
 Quiet rainy kitchen room tone.\n\n\
 non_diegetic_music:\n\
 N/A";
-        assert!(
-            MinimaxOmniClient::lint_h3_prompt("ref2va", false, false, 1, clean_ref2va).is_empty()
-        );
+        assert!(MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 1,
+            video_count: 0,
+            audio_count: 1,
+            duration_s: 8.0,
+            normalized_prompt: clean_ref2va,
+        })
+        .is_empty());
 
         // 4. FL2VA without alignment header warns; with official header + non_diegetic_music is clean
-        let w_fl = MinimaxOmniClient::lint_h3_prompt(
-            "fl2va",
-            true,
-            false,
-            0,
-            "integrated_multimodal_description: [Shot 1] Rain falls.\nnon_diegetic_music: N/A",
-        );
+        let w_fl = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "fl2va",
+            has_image: true,
+            has_last_frame: false,
+            image_count: 1,
+            video_count: 0,
+            audio_count: 0,
+            duration_s: 8.0,
+            normalized_prompt:
+                "integrated_multimodal_description: [Shot 1] Rain falls.\nnon_diegetic_music: N/A",
+        });
         assert_eq!(w_fl.len(), 1);
         assert!(w_fl[0].contains("alignment header"));
 
@@ -1421,7 +1533,138 @@ N/A";
         let clean_fl = format!(
             "{hdr}\n\nintegrated_multimodal_description: [Shot 1] Rain falls.\nnon_diegetic_music: N/A"
         );
-        assert!(MinimaxOmniClient::lint_h3_prompt("fl2va", true, false, 0, &clean_fl).is_empty());
+        assert!(MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "fl2va",
+            has_image: true,
+            has_last_frame: false,
+            image_count: 1,
+            video_count: 0,
+            audio_count: 0,
+            duration_s: 8.0,
+            normalized_prompt: &clean_fl,
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn lint_h3_prompt_guards_vram_video_attribute_transfer_and_keyframe_anchor() {
+        // 1. Clean Template D (4 images, 1 video with attribute_transfer, 1 audio fully_copy, 14s) => 0 warnings
+        let template_d = "\
+subject_definitions:\n\
+<Subject 1> is Castor across <Picture 1>, <Picture 2>, and <Picture 3>.\n\
+<Picture 4> is the dark basalt cathedral stage.\n\
+<Video 1> is a clay-shaded Blender orbit guide.\n\
+<Audio 1> is the studio vocal track for <Subject 1> (S1).\n\n\
+summary:\n\
+[reference generation + audio reuse] <Subject 1> performs an orbital groove.\n\n\
+retention_analysis:\n\
+<Subject 1> (appears in [Shot 1]): fully_preserved - discard flat gray studio backgrounds.\n\
+<Picture 4>: partially_preserved - basalt stage lighting.\n\
+<Video 1>: attribute_transfer - transfers camera orbit and body motion timing.\n\
+<Audio 1>: fully_copy - reused 1:1 verbatim.\n\n\
+detailed_description:\n\
+Anamorphic 35mm.\n\
+[Shot 1] <Subject 1> (S1) sings: <d>[English] Every signal fades.</d>\n\n\
+overall_soundscape:\n\
+Reused studio track.\n\n\
+non_diegetic_music:\n\
+<Audio 1> is directly reused.";
+        assert!(MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 4,
+            video_count: 1,
+            audio_count: 1,
+            duration_s: 14.0,
+            normalized_prompt: template_d,
+        })
+        .is_empty());
+
+        // 2. Blackwell 96 GB VRAM pressure warning: duration >= 12s AND > 4 reference images
+        let w_vram = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 5,
+            video_count: 1,
+            audio_count: 1,
+            duration_s: 12.0,
+            normalized_prompt: template_d,
+        });
+        assert_eq!(w_vram.len(), 1);
+        assert!(w_vram[0].contains("96 GB VRAM pressure"));
+
+        // 3. <Video 1>: fully_preserved triggers attribute_transfer warning
+        let bad_vid_preserved = template_d.replace(
+            "<Video 1>: attribute_transfer",
+            "<Video 1>: fully_preserved",
+        );
+        let w_vid_pres = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 4,
+            video_count: 1,
+            audio_count: 1,
+            duration_s: 10.0,
+            normalized_prompt: &bad_vid_preserved,
+        });
+        assert_eq!(w_vid_pres.len(), 1);
+        assert!(w_vid_pres[0].contains("fully_preserved"));
+
+        // 4. <Video 1> omitted from retention_analysis triggers missing-video warning
+        let bad_vid_omitted = template_d.replace(
+            "<Video 1>: attribute_transfer - transfers camera orbit and body motion timing.\n",
+            "",
+        );
+        let w_vid_omit = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 4,
+            video_count: 1,
+            audio_count: 1,
+            duration_s: 10.0,
+            normalized_prompt: &bad_vid_omitted,
+        });
+        assert_eq!(w_vid_omit.len(), 1);
+        assert!(w_vid_omit[0].contains("attaches <Video 1>"));
+
+        // 5. summary declares `keyframe completion` without anchoring any `<Picture N>` as `first frame`
+        let bad_kf = template_d.replace(
+            "[reference generation + audio reuse]",
+            "[keyframe completion + reference generation + audio reuse]",
+        );
+        let w_kf = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 4,
+            video_count: 1,
+            audio_count: 1,
+            duration_s: 10.0,
+            normalized_prompt: &bad_kf,
+        });
+        assert_eq!(w_kf.len(), 1);
+        assert!(w_kf[0].contains("keyframe completion"));
+
+        // 6. When `<Picture 4>` IS explicitly bound as `first frame`, `keyframe completion` is clean
+        let good_kf = bad_kf.replace(
+            "<Picture 4> is the dark basalt cathedral stage.",
+            "<Picture 4> is the first frame of [Shot 1], showing the dark basalt cathedral stage.",
+        );
+        assert!(MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 4,
+            video_count: 1,
+            audio_count: 1,
+            duration_s: 10.0,
+            normalized_prompt: &good_kf,
+        })
+        .is_empty());
     }
 
     #[test]

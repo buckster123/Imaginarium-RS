@@ -9,6 +9,17 @@
 | **YouTube / Standard Cinema** | `16:9` | `1280 × 720` (or `1920 × 1080`) | `y: -52`, `fontsize: 32`, `bg_box: true` |
 | **Anamorphic Cinema / Prestige Short** | `21:9` | `1456 × 624` | `y: -44`, `fontsize: 30`, `bg_box: true` |
 
+### Edge-to-Edge Pre-Crop for Vertical `9:16` H3 Clips (Zero Top/Bottom Bars!)
+Self-hosted `minimax-h3-omni` outputs `9:16` on its 32-pixel DiT grid as **`768×1344`** (`AR 0.5714`), whereas standard `9:16` canvases (`720×1280` or `1080×1920`) are `AR 0.5625`. Because `craft_video` pads rather than crops, pre-crop `768×1344` edge-to-edge before mastering:
+
+```bash
+# Target 1080x1920 (swap to 720:1280 for 720p Shorts)
+ffmpeg -v error -y -i "$RAW_H3_916_MP4" \
+  -vf "scale=1080:1920:force_original_aspect_ratio=increase:flags=lanczos,crop=1080:1920,fps=24,format=yuv420p" \
+  -c:v libx264 -preset veryfast -crf 14 -c:a copy "$CROPPED_916_MP4"
+imaginarium library import "$CROPPED_916_MP4" --json
+```
+
 ---
 
 ## 2. Talking-Character + Blender 3D Parallax `VideoTimeline` v1.1 Example

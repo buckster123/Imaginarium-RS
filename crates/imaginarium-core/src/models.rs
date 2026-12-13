@@ -1861,6 +1861,22 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
         )));
     }
 
+    // MiniMax H3 (vLLM-Omni / fal.ai Ref2VA) enforces a hard 12-file combined ceiling across
+    // all reference images, videos, and audios (even though per-modality caps sum to 15).
+    if matches!(v.model, ModelId::MinimaxH3Max | ModelId::MinimaxH3Omni) {
+        let total_refs = usize::from(v.has_image)
+            + usize::from(v.has_last_frame)
+            + v.reference_count
+            + v.reference_video_count
+            + v.audio_count;
+        if total_refs > 12 {
+            return Err(Error::invalid_mode(format!(
+                "{} supports at most 12 combined reference files (images + videos + audios; got {total_refs}) — trim unused plates to the minimal effective kit",
+                v.model.as_str()
+            )));
+        }
+    }
+
     if v.has_last_frame && !caps.pinned_frames {
         return Err(Error::invalid_mode(format!(
             "{} does not support last_frame",
@@ -2963,8 +2979,25 @@ mod tests {
         assert_eq!(ModelId::MinimaxH3Max.provider(), ProviderId::Fal);
         assert_eq!(ModelId::MinimaxH3Omni.provider(), ProviderId::MinimaxOmni);
 
-        // Full Ref2VA: 9 images + 3 videos + 3 audio clips @ 2K passes
+        // Full Ref2VA at exact 12-file combined ceiling (6 images + 3 videos + 3 audios) @ 2K passes
         assert!(validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Omni,
+            has_image: false,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 6,
+            reference_video_count: 3,
+            audio_count: 3,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: Some("21:9"),
+            resolution: Some("2k"),
+            duration: Some(15),
+        })
+        .is_ok());
+
+        // > 12 combined reference files (e.g. 9 images + 3 videos + 3 audios = 15, or image + 9 refs + 2 vids + 1 audio = 13) fail fast
+        let err_15 = validate_video(&VideoValidation {
             model: ModelId::MinimaxH3Omni,
             has_image: false,
             has_last_frame: false,
@@ -2978,7 +3011,31 @@ mod tests {
             resolution: Some("2k"),
             duration: Some(15),
         })
-        .is_ok());
+        .unwrap_err();
+        assert!(
+            err_15.to_string().contains("12 combined reference files"),
+            "unexpected error: {err_15}"
+        );
+
+        let err_13 = validate_video(&VideoValidation {
+            model: ModelId::MinimaxH3Max,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 9,
+            reference_video_count: 2,
+            audio_count: 1,
+            has_voice_id_audio: false,
+            has_media_audio: true,
+            aspect_ratio: Some("16:9"),
+            resolution: Some("768p"),
+            duration: Some(8),
+        })
+        .unwrap_err();
+        assert!(
+            err_13.to_string().contains("12 combined reference files"),
+            "unexpected error: {err_13}"
+        );
 
         // Audio-only Ref2VA rejected
         assert!(validate_video(&VideoValidation {
