@@ -1,0 +1,497 @@
+//! Deterministic 48 kHz stereo offline rendering engine (`BLOCK_SIZE = 256`).
+//!
+//! Renders an `AudioProject` over `[start_beat, end_beat)` into bit-identical
+//! 24-bit stereo WAV bytes, optional per-track stem WAVs, SHA-256 digest, and a
+//! `LiveTelemetryFrame` summary.
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+
+use anyhow::Context;
+use sha2::{Digest, Sha256};
+
+use crate::rng::{derive_event_seed, SeededRng};
+use crate::sampler::{db_to_lin, equal_power_pan, load_wav_48k, BasicSynth, SamplerSynth};
+use crate::synth::{ControlValue, UniversalSynth};
+use crate::telemetry::LiveTelemetryFrame;
+use crate::types::{AudioProject, SoundSource, Track, BLOCK_SIZE, CANONICAL_SAMPLE_RATE};
+
+#[derive(Debug, Clone)]
+pub struct RenderOptions {
+    pub start_beat: f64,
+    pub end_beat: f64,
+    pub render_stems: bool,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            start_beat: 0.0,
+            end_beat: 16.0, // 4 bars in 4/4
+            render_stems: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RenderOutput {
+    pub master_wav: Vec<u8>,
+    pub stems_wav: BTreeMap<String, Vec<u8>>,
+    pub sha256: String,
+    pub duration_s: f64,
+    pub sample_rate: u32,
+    pub total_frames: usize,
+    pub telemetry: LiveTelemetryFrame,
+}
+
+#[derive(Debug, Clone)]
+enum ScheduledEvent {
+    NoteOn {
+        sample: usize,
+        note: u8,
+        velocity: f32,
+        seed: u64,
+    },
+    NoteOff {
+        sample: usize,
+        note: u8,
+    },
+    Param {
+        sample: usize,
+        param_id: String,
+        value: f64,
+    },
+}
+
+impl ScheduledEvent {
+    fn sample(&self) -> usize {
+        match self {
+            Self::NoteOn { sample, .. }
+            | Self::NoteOff { sample, .. }
+            | Self::Param { sample, .. } => *sample,
+        }
+    }
+}
+
+/// Convert a musical beat position to seconds using the project's stepwise `bpm_map`.
+pub fn beat_to_seconds(project: &AudioProject, beat: f64) -> f64 {
+    if beat <= 0.0 {
+        return 0.0;
+    }
+    let mut pts = project.bpm_map.clone();
+    pts.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    if pts.is_empty() || pts[0].beat > 0.0 {
+        pts.insert(
+            0,
+            crate::types::TempoPoint {
+                beat: 0.0,
+                bpm: 128.0,
+            },
+        );
+    }
+    let mut sec = 0.0;
+    for i in 0..pts.len() {
+        let seg_start = pts[i].beat;
+        if seg_start >= beat {
+            break;
+        }
+        let seg_end = pts.get(i + 1).map(|p| p.beat.min(beat)).unwrap_or(beat);
+        let bpm = pts[i].bpm.clamp(30.0, 300.0);
+        sec += (seg_end - seg_start).max(0.0) * (60.0 / bpm);
+    }
+    sec
+}
+
+/// Render an `AudioProject` offline into deterministic 48 kHz stereo 24-bit WAV bytes.
+pub fn render_project(
+    project: &AudioProject,
+    opts: &RenderOptions,
+    project_dir: &Path,
+) -> anyhow::Result<RenderOutput> {
+    if !opts.start_beat.is_finite()
+        || !opts.end_beat.is_finite()
+        || opts.end_beat <= opts.start_beat
+    {
+        anyhow::bail!(
+            "invalid render beat range [{}, {})",
+            opts.start_beat,
+            opts.end_beat
+        );
+    }
+
+    let sr = CANONICAL_SAMPLE_RATE;
+    let t_start = beat_to_seconds(project, opts.start_beat);
+    let t_end = beat_to_seconds(project, opts.end_beat);
+    let duration_s = (t_end - t_start).max(0.05);
+    let total_frames = (duration_s * f64::from(sr)).round() as usize;
+
+    let any_solo = project.tracks.values().any(|t| t.solo);
+
+    let mut master_l = vec![0.0f32; total_frames];
+    let mut master_r = vec![0.0f32; total_frames];
+    let mut bus_bufs: BTreeMap<String, (Vec<f32>, Vec<f32>)> = BTreeMap::new();
+    let mut stems_wav: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut track_envelopes: BTreeMap<String, f32> = BTreeMap::new();
+    let mut synth_probes: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+
+    for (tid, track) in &project.tracks {
+        if track.mute || (any_solo && !track.solo) {
+            track_envelopes.insert(tid.clone(), 0.0);
+            continue;
+        }
+        let mut synth = build_track_synth(project, track, project_dir)?;
+        let events =
+            schedule_track_events(project, track, opts.start_beat, opts.end_beat, t_start, sr);
+
+        let mut tr_l = vec![0.0f32; total_frames];
+        let mut tr_r = vec![0.0f32; total_frames];
+        let mut blk_l = [0.0f32; BLOCK_SIZE];
+        let mut blk_r = [0.0f32; BLOCK_SIZE];
+
+        let mut ev_idx = 0usize;
+        let mut pos = 0usize;
+        let mut rms_acc = 0.0f64;
+
+        let tr_gain = db_to_lin(track.gain_db);
+        let (pan_l, pan_r) = equal_power_pan(track.pan);
+
+        while pos < total_frames {
+            let block_len = BLOCK_SIZE.min(total_frames - pos);
+            let block_end = pos + block_len;
+            blk_l[..block_len].fill(0.0);
+            blk_r[..block_len].fill(0.0);
+
+            // Process sub-blocks accurately at event boundaries inside the 256-sample block.
+            let mut sub_start = 0usize;
+            while ev_idx < events.len() && events[ev_idx].sample() < block_end {
+                let ev_offset = events[ev_idx].sample().saturating_sub(pos).min(block_len);
+                if ev_offset > sub_start {
+                    synth.process_block(
+                        sr,
+                        &mut blk_l[sub_start..ev_offset],
+                        &mut blk_r[sub_start..ev_offset],
+                    );
+                    sub_start = ev_offset;
+                }
+                match &events[ev_idx] {
+                    ScheduledEvent::NoteOn {
+                        note,
+                        velocity,
+                        seed,
+                        ..
+                    } => synth.note_on(*note, *velocity, *seed),
+                    ScheduledEvent::NoteOff { note, .. } => synth.note_off(*note),
+                    ScheduledEvent::Param {
+                        param_id, value, ..
+                    } => {
+                        let _ = synth.set_param(param_id, &ControlValue::Float { value: *value });
+                    }
+                }
+                ev_idx += 1;
+            }
+            if sub_start < block_len {
+                synth.process_block(
+                    sr,
+                    &mut blk_l[sub_start..block_len],
+                    &mut blk_r[sub_start..block_len],
+                );
+            }
+
+            for k in 0..block_len {
+                let sl = sanitize_sample(blk_l[k]) * tr_gain * pan_l;
+                let sr_s = sanitize_sample(blk_r[k]) * tr_gain * pan_r;
+                tr_l[pos + k] = sl;
+                tr_r[pos + k] = sr_s;
+                rms_acc += f64::from(sl * sl + sr_s * sr_s) * 0.5;
+            }
+            pos = block_end;
+        }
+
+        let rms = (rms_acc / total_frames.max(1) as f64).sqrt() as f32;
+        track_envelopes.insert(tid.clone(), (rms * 4.0).clamp(0.0, 1.0));
+        if let Some(p) = synth.read_probe("voice_env") {
+            synth_probes.insert(format!("{tid}.voice_env"), p);
+        }
+
+        if opts.render_stems {
+            stems_wav.insert(tid.clone(), encode_wav_24bit(&tr_l, &tr_r, sr)?);
+        }
+
+        // Route into bus (if configured and present) or directly into master.
+        if let Some(bid) = &track.bus_id {
+            if project.buses.contains_key(bid) {
+                let entry = bus_bufs
+                    .entry(bid.clone())
+                    .or_insert_with(|| (vec![0.0; total_frames], vec![0.0; total_frames]));
+                for i in 0..total_frames {
+                    entry.0[i] += tr_l[i];
+                    entry.1[i] += tr_r[i];
+                }
+                continue;
+            }
+        }
+        for i in 0..total_frames {
+            master_l[i] += tr_l[i];
+            master_r[i] += tr_r[i];
+        }
+    }
+
+    // Sum buses into master
+    for (bid, (bl, br)) in bus_bufs {
+        if let Some(bus) = project.buses.get(&bid) {
+            if bus.mute {
+                continue;
+            }
+            let bg = db_to_lin(bus.gain_db);
+            let (pl, pr) = equal_power_pan(bus.pan);
+            for i in 0..total_frames {
+                master_l[i] += bl[i] * bg * pl;
+                master_r[i] += br[i] * bg * pr;
+            }
+        }
+    }
+
+    // Master gain + smooth safety soft-clipper (zero NaN/Inf, ceiling <= -0.1 dBFS)
+    let mg = db_to_lin(project.master_gain_db);
+    let mut peak_l = 0.0f32;
+    let mut peak_r = 0.0f32;
+    for i in 0..total_frames {
+        let l = soft_limit(sanitize_sample(master_l[i] * mg));
+        let r = soft_limit(sanitize_sample(master_r[i] * mg));
+        master_l[i] = l;
+        master_r[i] = r;
+        peak_l = peak_l.max(l.abs());
+        peak_r = peak_r.max(r.abs());
+    }
+
+    let master_wav = encode_wav_24bit(&master_l, &master_r, sr)?;
+    let mut hasher = Sha256::new();
+    hasher.update(&master_wav);
+    let sha256 = hex::encode(hasher.finalize());
+
+    let telemetry = LiveTelemetryFrame {
+        project_id: project.id.clone(),
+        beat_pos: opts.end_beat,
+        bpm: project.bpm_at(opts.start_beat),
+        master_peak_db: [lin_to_db(peak_l), lin_to_db(peak_r)],
+        master_bands_7: [0.0; 7], // Populated by Phase 2 audio-analyze FFT bridge
+        track_envelopes,
+        synth_probes,
+        lookahead: None,
+    };
+
+    Ok(RenderOutput {
+        master_wav,
+        stems_wav,
+        sha256,
+        duration_s,
+        sample_rate: sr,
+        total_frames,
+        telemetry,
+    })
+}
+
+fn build_track_synth(
+    project: &AudioProject,
+    track: &Track,
+    project_dir: &Path,
+) -> anyhow::Result<Box<dyn UniversalSynth>> {
+    match &track.source {
+        SoundSource::BasicSynth {
+            waveform,
+            adsr,
+            cutoff,
+            ..
+        } => Ok(Box::new(BasicSynth::new(*waveform, adsr.clone(), *cutoff))),
+        SoundSource::Sampler {
+            sample_id,
+            root_note,
+            mode,
+            adsr,
+        } => {
+            let asset = project
+                .sample_vault
+                .get(sample_id)
+                .ok_or_else(|| anyhow::anyhow!("sample '{sample_id}' missing from sample_vault"))?;
+            let path = resolve_sample_path(&asset.file_path, project_dir);
+            let loaded = load_wav_48k(&path)?;
+            Ok(Box::new(SamplerSynth::new_chromatic(
+                loaded,
+                *root_note,
+                mode.clone(),
+                adsr.clone(),
+            )))
+        }
+        SoundSource::SlicedKit { sample_id, slices } => {
+            let asset = project
+                .sample_vault
+                .get(sample_id)
+                .ok_or_else(|| anyhow::anyhow!("sample '{sample_id}' missing from sample_vault"))?;
+            let path = resolve_sample_path(&asset.file_path, project_dir);
+            let loaded = load_wav_48k(&path)?;
+            Ok(Box::new(SamplerSynth::new_sliced_kit(
+                loaded,
+                slices.clone(),
+            )))
+        }
+    }
+}
+
+fn resolve_sample_path(raw: &str, project_dir: &Path) -> PathBuf {
+    let p = PathBuf::from(raw);
+    if p.is_absolute() {
+        p
+    } else {
+        project_dir.join(p)
+    }
+}
+
+fn schedule_track_events(
+    project: &AudioProject,
+    track: &Track,
+    start_beat: f64,
+    end_beat: f64,
+    t_start: f64,
+    sr: u32,
+) -> Vec<ScheduledEvent> {
+    let mut events = Vec::new();
+    let beats_per_bar = f64::from(project.time_sig.0.max(1));
+    let inst_prefix = format!("track.{}.inst.", track.id);
+
+    for clip in &track.clips {
+        let Some(pat) = project.patterns.get(&clip.pattern_id) else {
+            continue;
+        };
+        let pat_len = pat.length_beats.max(0.25);
+        for rep in 0..clip.repeats.max(1) {
+            let clip_offset = clip.start_beat + f64::from(rep) * pat_len;
+            if clip_offset >= end_beat || clip_offset + pat_len <= start_beat {
+                continue;
+            }
+
+            for (ev_i, ev) in pat.events.iter().enumerate() {
+                let abs_beat = clip_offset + ev.beat;
+                if abs_beat < start_beat - 1e-9 || abs_beat >= end_beat {
+                    continue;
+                }
+                let bar_idx = (abs_beat / beats_per_bar).floor().max(0.0) as u64;
+                let seed = derive_event_seed(
+                    project.project_seed,
+                    bar_idx,
+                    &track.id,
+                    (rep as u64) * 10_000 + ev_i as u64,
+                );
+                let mut rng = SeededRng::new(seed);
+                if ev.probability < 1.0 && rng.next_f32() > ev.probability {
+                    continue;
+                }
+
+                let ratchet = ev.ratchet.clamp(1, 8);
+                let sub_dur = ev.duration_beats.max(0.03) / f64::from(ratchet);
+                for r in 0..ratchet {
+                    let sub_beat = abs_beat + f64::from(r) * sub_dur;
+                    if sub_beat >= end_beat {
+                        break;
+                    }
+                    let on_t = (beat_to_seconds(project, sub_beat) - t_start).max(0.0);
+                    let off_t =
+                        (beat_to_seconds(project, sub_beat + sub_dur * 0.92) - t_start).max(on_t);
+                    let on_sample = (on_t * f64::from(sr)).round() as usize;
+                    let off_sample = (off_t * f64::from(sr)).round() as usize;
+                    let sub_seed = derive_event_seed(
+                        project.project_seed,
+                        bar_idx,
+                        &track.id,
+                        seed.wrapping_add(u64::from(r)),
+                    );
+                    events.push(ScheduledEvent::NoteOn {
+                        sample: on_sample,
+                        note: ev.note,
+                        velocity: ev.velocity.clamp(0.0, 1.0),
+                        seed: sub_seed,
+                    });
+                    events.push(ScheduledEvent::NoteOff {
+                        sample: off_sample.max(on_sample + 1),
+                        note: ev.note,
+                    });
+                }
+            }
+
+            // Schedule pattern-local instrument automation lanes
+            for (target, pts) in &pat.automation {
+                if let Some(param_id) = target.strip_prefix(&inst_prefix) {
+                    for pt in pts {
+                        let abs_beat = clip_offset + pt.beat;
+                        if abs_beat < start_beat - 1e-9 || abs_beat >= end_beat {
+                            continue;
+                        }
+                        let t = (beat_to_seconds(project, abs_beat) - t_start).max(0.0);
+                        events.push(ScheduledEvent::Param {
+                            sample: (t * f64::from(sr)).round() as usize,
+                            param_id: param_id.to_string(),
+                            value: pt.value,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    events.sort_by_key(|e| e.sample());
+    events
+}
+
+#[inline]
+fn sanitize_sample(x: f32) -> f32 {
+    if x.is_finite() {
+        x
+    } else {
+        0.0
+    }
+}
+
+/// Smooth soft-clip safety limiter keeping peak cleanly below 0 dBFS (`<= 0.985`).
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    if x.abs() <= 0.85 {
+        x
+    } else {
+        let sign = x.signum();
+        let excess = x.abs() - 0.85;
+        sign * (0.85 + 0.135 * (excess / 0.135).tanh())
+    }
+}
+
+#[inline]
+fn lin_to_db(x: f32) -> f32 {
+    if x <= 1e-6 {
+        -96.0
+    } else {
+        (20.0 * x.log10() * 100.0).round() / 100.0
+    }
+}
+
+/// Encode stereo `f32` buffers into 24-bit stereo PCM WAV bytes via `hound`.
+pub fn encode_wav_24bit(left: &[f32], right: &[f32], sample_rate: u32) -> anyhow::Result<Vec<u8>> {
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut cursor = Cursor::new(Vec::with_capacity(left.len() * 6 + 64));
+    {
+        let mut writer =
+            hound::WavWriter::new(&mut cursor, spec).context("create 24-bit WAV writer")?;
+        let scale = ((1i32 << 23) - 1) as f32;
+        for (&l, &r) in left.iter().zip(right.iter()) {
+            let il = (sanitize_sample(l).clamp(-1.0, 1.0) * scale).round() as i32;
+            let ir = (sanitize_sample(r).clamp(-1.0, 1.0) * scale).round() as i32;
+            writer.write_sample(il)?;
+            writer.write_sample(ir)?;
+        }
+        writer.finalize()?;
+    }
+    Ok(cursor.into_inner())
+}

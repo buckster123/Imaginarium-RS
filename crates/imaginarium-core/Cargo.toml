@@ -9,6 +9,7 @@ rust-version.workspace = true
 description = "Core client, models, jobs, and library for Imaginarium-RS (xAI Imagine gateway)"
 
 [dependencies]
+audio-core.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

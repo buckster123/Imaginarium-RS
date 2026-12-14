@@ -116,6 +116,11 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         }
         "imaginarium_review_create" => backend.review_create(args).await,
         "imaginarium_review_wait" => backend.review_wait(args).await,
+        "imaginarium_forge_project" => backend.forge_project(args).await,
+        "imaginarium_forge_command" => backend.forge_command(args).await,
+        "imaginarium_forge_checkpoint" => backend.forge_checkpoint(args).await,
+        "imaginarium_forge_render" => backend.forge_render(args).await,
+        "imaginarium_forge_events" => backend.forge_events(args).await,
         other => Err(anyhow::anyhow!("unknown tool: {other}")),
     }
 }

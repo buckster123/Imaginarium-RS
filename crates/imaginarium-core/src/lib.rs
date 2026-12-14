@@ -1,6 +1,9 @@
 //! Imaginarium core — xAI Imagine client, capability matrix, config, jobs, local library.
 
+pub use audio_core;
+
 pub mod audio_analysis;
+pub mod audio_forge;
 pub mod audio_gen;
 pub mod audio_semantic;
 pub mod blender;
@@ -25,6 +28,9 @@ pub mod tokens;
 pub mod types;
 pub mod video_qa;
 
+pub use audio_forge::{
+    open_forge_store, render_project_to_library, ForgeRenderLibraryResult, ForgeStemExport,
+};
 pub use audio_gen::{
     build_acestep_cpp_lm_payload, build_acestep_python_payload, build_music3_payload,
     build_sa3_payload, lint_music3_prompt, lint_sa3_prompt, music3_frames_for_duration,
