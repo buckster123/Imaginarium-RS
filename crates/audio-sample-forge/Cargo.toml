@@ -1,0 +1,22 @@
+[package]
+name = "audio-sample-forge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Imaginarium Audio Forge Phase 3 — non-destructive SampleOp recipe chain, STFT spectral-flux slicer, signalsmith-stretch time/pitch/formant warp, pitch-core f0/hum-to-MIDI (zero-LGPL), seamless loop finder, and bounce-to-sample"
+
+[dependencies]
+audio-core.workspace = true
+audio-analyze.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hound.workspace = true
+realfft.workspace = true
+signalsmith-stretch.workspace = true
+pitch-core.workspace = true
+sha2.workspace = true
+hex.workspace = true

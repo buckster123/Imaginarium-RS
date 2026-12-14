@@ -584,6 +584,41 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_forge_sample",
+            "Sample Forge & Mic Capture laboratory: ingest any library:{job_id} or local audio (with optional mic auto-trim), inspect pitch/BPM/transients, apply non-destructive SampleOp recipes (trim, strip_silence, normalize, fade, reverse, stretch_and_pitch via signalsmith-stretch, auto_tune_to_scale, build_seamless_loop, high_pass/low_pass), auto-slice with pure-Rust STFT spectral-flux slicer (+ optional BPM warp & SlicedKit track), convert hummed vocals to MIDI Pattern via pitch-core, or bounce tracks back to a playable chromatic Sampler.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["ingest", "inspect", "recipe", "auto_slice", "pitch_to_midi", "bounce"],
+                        "description": "Sample Forge operation"
+                    },
+                    "project_id": { "type": "string" },
+                    "sample_id": { "type": "string", "description": "Sample ID (or target_sample_id for action=bounce)" },
+                    "source": { "type": "string", "description": "library:{job_id} or local audio/video path (action=ingest)" },
+                    "auto_trim_mic": { "type": "boolean", "default": false, "description": "Auto-apply StripSilence + 75 Hz HighPass + -1 dBFS Normalize on ingest" },
+                    "note": { "type": "string" },
+                    "ops": { "type": "array", "items": { "type": "object" }, "description": "Ordered SampleOp objects tagged by 'op' (action=recipe)" },
+                    "replace": { "type": "boolean", "default": false, "description": "Replace existing recipe chain instead of appending (action=recipe)" },
+                    "sensitivity": { "type": "number", "default": 0.5, "description": "Slicer sensitivity 0.0..1.0 (action=auto_slice)" },
+                    "min_slice_ms": { "type": "number", "default": 60.0, "description": "Minimum inter-slice distance in ms (action=auto_slice)" },
+                    "choke_group": { "type": "integer", "description": "Optional choke group e.g. 1 for drum breaks (action=auto_slice)" },
+                    "target_bpm": { "type": "number", "description": "Optional target BPM to warp break via signalsmith-stretch before slicing (action=auto_slice)" },
+                    "create_kit_track_id": { "type": "string", "description": "Optional track_id to create a SlicedKit track (action=auto_slice)" },
+                    "pattern_id": { "type": "string", "default": "hum_melody", "description": "Target Pattern ID (action=pitch_to_midi)" },
+                    "bpm": { "type": "number", "description": "Quantization BPM (defaults to project BPM, action=pitch_to_midi)" },
+                    "quantize_subdivision": { "type": "integer", "default": 4, "description": "Subdivisions per beat (4=16th, 2=8th, 0=free)" },
+                    "preserve_microtiming": { "type": "boolean", "default": false },
+                    "source_tracks": { "type": "array", "items": { "type": "string" }, "description": "Track IDs to bounce (empty = master mix, action=bounce)" },
+                    "start_beat": { "type": "number", "default": 0.0, "description": "Bounce start beat (action=bounce)" },
+                    "end_beat": { "type": "number", "default": 4.0, "description": "Bounce end beat (action=bounce)" },
+                    "create_sampler_track_id": { "type": "string", "description": "Optional track_id to mount bounced sample as chromatic Sampler (action=bounce)" }
+                },
+                "required": ["action", "project_id", "sample_id"]
+            }),
+        ),
+        tool(
             "imaginarium_forge_events",
             "Read or drain unread full-duplex DuplexEvents (human knob nudges, LockMode changes/rejections, checkpoints, renders) from an Audio Forge project inbox.",
             json!({

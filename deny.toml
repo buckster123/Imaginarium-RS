@@ -80,10 +80,10 @@ deny = [
     { crate = "grafton-ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport instead.", use-instead = "openmediatransport" },
 ]
 
-# Uncomment once `pitch-core` is added in Mk1 Phase 3 to hard-block LGPL-3.0 weights:
-# [[bans.features]]
-# crate = "pitch-core"
-# deny = ["pesto"]
+# Hard-block LGPL-3.0 PESTO weights in `pitch-core` (Phase 3 commercial firewall):
+[[bans.features]]
+crate = "pitch-core"
+deny = ["pesto"]
 
 [sources]
 unknown-registry = "deny"
