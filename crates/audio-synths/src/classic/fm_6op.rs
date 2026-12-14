@@ -595,7 +595,7 @@ pub fn get_fm6op_preset(name: &str) -> Option<Fm6OpPatch> {
 #[derive(Debug, Clone)]
 struct FmVoice {
     active_note: Option<u8>,
-    note: u8,
+    note: f64,
     age: u64,
     phases: [f64; 6],
     envs: [Dahdsr; 6],
@@ -606,7 +606,7 @@ impl FmVoice {
     fn new() -> Self {
         Self {
             active_note: None,
-            note: 60,
+            note: 60.0,
             age: 0,
             phases: [0.0; 6],
             envs: std::array::from_fn(|_| Dahdsr::new()),
@@ -883,7 +883,11 @@ impl UniversalSynth for Fm6OpSynth {
         }
     }
 
-    fn note_on(&mut self, note: u8, velocity: f32, _seed: u64) {
+    fn note_on(&mut self, note: u8, velocity: f32, seed: u64) {
+        self.note_on_microtonal(note, f64::from(note), velocity, seed);
+    }
+
+    fn note_on_microtonal(&mut self, key_id: u8, midi_pitch: f64, velocity: f32, _seed: u64) {
         self.age_counter = self.age_counter.wrapping_add(1);
         let idx = self
             .voices
@@ -898,8 +902,8 @@ impl UniversalSynth for Fm6OpSynth {
                     .unwrap_or(0)
             });
         let v = &mut self.voices[idx];
-        v.active_note = Some(note);
-        v.note = note;
+        v.active_note = Some(key_id);
+        v.note = midi_pitch;
         v.age = self.age_counter;
         v.phases = [0.0; 6];
         v.fb_prev = 0.0;
@@ -976,7 +980,7 @@ impl UniversalSynth for Fm6OpSynth {
                 if !v.is_active() {
                     continue;
                 }
-                let base_hz = midi_note_to_hz(f64::from(v.note));
+                let base_hz = midi_note_to_hz(v.note);
                 let mut amp = [0.0f64; 6];
                 for k in 0..6 {
                     let e = v.envs[k].tick(&eps[k], sr);

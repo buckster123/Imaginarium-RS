@@ -4,6 +4,7 @@
 
 pub mod classic;
 pub mod live_dsp;
+pub mod novel;
 pub mod primitives;
 
 use std::path::{Path, PathBuf};
@@ -22,6 +23,11 @@ pub use classic::{
 pub use live_dsp::{
     build_fx_from_slot, compile_dsp_script, CompiledDspScript, LiveDspSynth, MacroSynth24,
     SoundFontSynth, MACRO_ENGINE_NAMES,
+};
+pub use novel::{
+    evolve_hyper_matrix, get_hyper_matrix_preset, AttackProfile, ChronoFoldFx, ChronoMode,
+    EvolveMetrics, EvolveRequest, EvolveResult, EvolveTarget, EvolvedCandidate, HyperMatrixGenome,
+    HyperMatrixSynth, HYPER_MATRIX_PRESETS,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,6 +100,14 @@ pub fn list_synth_models() -> Vec<SynthModelInfo> {
             description: "8-voice polyphonic 24-engine macro oscillator (VA, FM, Waveshaper, Wavetable, Chord, Speech, Swarm, Modal, Karplus String, Analog Drums, 6-Op FM, Phase Distortion, Wave Terrain).".into(),
         },
         SynthModelInfo {
+            model_id: "hyper_matrix".into(),
+            display_name: "Hyper-Matrix 16x16 Self-Rewiring".into(),
+            category: "post_human".into(),
+            max_polyphony: 4,
+            preset_count: HYPER_MATRIX_PRESETS.len(),
+            description: "Post-Human 16-node continuous-topology audio-rate network (256 weights + 256 micro-delays) with Lyapunov RMS governor, 2D DNA morphing, and rayon evolutionary genome breeding.".into(),
+        },
+        SynthModelInfo {
             model_id: "live_dsp".into(),
             display_name: "Live Runtime DSP Script".into(),
             category: "live_dsp".into(),
@@ -122,6 +136,7 @@ pub fn inspect_synth_manifest(model_id: &str) -> Option<InstrumentManifest> {
         "phase_warp" => Some(PhaseWarpSynth::new().manifest()),
         "juno_bbd" | "poly_bbd" => Some(JunoBbdSynth::new(42).manifest()),
         "macro24" => Some(MacroSynth24::new(0).manifest()),
+        "hyper_matrix" => Some(HyperMatrixSynth::new(HyperMatrixGenome::default(), 42).manifest()),
         "live_dsp" => LiveDspSynth::compile(
             "(saw(freq) + 0.5 * sine(freq * 0.5)) >> moog(param(\"cutoff\", 1200), param(\"q\", 0.4)) * env()",
             &Default::default(),
@@ -214,8 +229,18 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                         }
                         Ok(Box::new(synth))
                     }
+                    "hyper_matrix" => HyperMatrixSynth::from_preset_spec(
+                        preset.as_deref(),
+                        project.project_seed,
+                    )
+                    .map(|mut synth| {
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Box::new(synth) as Box<dyn UniversalSynth>
+                    }),
                     other => Err(anyhow::anyhow!(
-                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24)"
+                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24, hyper_matrix)"
                     )),
                 };
                 Some(res)
@@ -250,6 +275,37 @@ impl AudioPluginFactory for BuiltinSynthFactory {
     }
 
     fn build_fx(&self, slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn TrackFx>> {
+        let kind = slot.kind.trim().to_ascii_lowercase();
+        let chrono_mode = match kind.as_str() {
+            "chrono_pre_reverb" | "pre_reverb" => Some(ChronoMode::PreReverb),
+            "chrono_carve" | "predictive_carve" => Some(ChronoMode::PredictiveCarve),
+            "chrono_lens" | "time_lens" => Some(ChronoMode::TimeLens),
+            "chrono_fold" => {
+                let m = slot.params.get("mode").copied().unwrap_or(0.0).round() as i32;
+                Some(match m {
+                    1 => ChronoMode::PredictiveCarve,
+                    2 => ChronoMode::TimeLens,
+                    _ => ChronoMode::PreReverb,
+                })
+            }
+            _ => None,
+        };
+        if let Some(mode) = chrono_mode {
+            let mix = slot.params.get("mix").copied().unwrap_or(0.55) as f32;
+            let decay = slot.params.get("decay").copied().unwrap_or(0.76) as f32;
+            let lookahead_ms = slot.params.get("lookahead_ms").copied().unwrap_or(24.0) as f32;
+            let depth = slot.params.get("depth").copied().unwrap_or(0.78) as f32;
+            let threshold = slot.params.get("threshold").copied().unwrap_or(0.08) as f32;
+            return Some(Box::new(ChronoFoldFx::new(
+                mode,
+                sample_rate,
+                mix,
+                decay,
+                lookahead_ms,
+                depth,
+                threshold,
+            )));
+        }
         build_fx_from_slot(slot, sample_rate)
     }
 }

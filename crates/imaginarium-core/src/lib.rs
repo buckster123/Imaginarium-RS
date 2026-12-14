@@ -36,9 +36,10 @@ pub mod video_qa;
 pub use audio_forge::{
     analyze_audio_source_to_library, analyze_project_to_library, audition_track_to_library,
     clap_inspect_plugin_params, clap_scan_plugins, eval_live_dsp_on_track,
-    morph_forge37_into_track, open_forge_store, parse_audition_phrase_str,
-    parse_audition_phrase_value, render_project_to_library,
-    render_project_to_library_with_analysis, ForgeAuditionLibraryResult, ForgeLiveDspResult,
+    evolve_instrument_to_library, morph_forge37_into_track, open_forge_store,
+    parse_audition_phrase_str, parse_audition_phrase_value, render_project_to_library,
+    render_project_to_library_with_analysis, ForgeAuditionLibraryResult,
+    ForgeEvolveCandidateExport, ForgeEvolveLibraryResult, ForgeLiveDspResult,
     ForgeRenderLibraryResult, ForgeStemExport,
 };
 pub use audio_gen::{

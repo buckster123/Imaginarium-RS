@@ -663,6 +663,38 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_forge_evolve",
+            "Post-Human Phase 7 Evolutionary Sound Discovery (audio_evolve_instrument): breed brand-new Hyper-Matrix 16x16 continuous-topology synth genomes in parallel across CPU cores via rayon against acoustic target objectives (spectral_centroid_hz, harmonicity_min, attack_sharpness, stereo_width, optional shimmer_hz). Exports top-k audition WAVs into library:{job_id} and optionally mounts the #1 winner straight onto a project track.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "generations": { "type": "integer", "default": 24, "description": "Evolutionary generations (2..120)" },
+                    "population": { "type": "integer", "default": 20, "description": "Candidates per generation (6..96)" },
+                    "return_top_k": { "type": "integer", "default": 3, "description": "Top evolved mutant candidates to export as WAVs (1..8)" },
+                    "seed": { "type": "integer", "default": 3875634695u64, "description": "Deterministic PRNG seed" },
+                    "audition_note": { "type": "integer", "default": 57, "description": "MIDI note used during fitness evaluation & audition export" },
+                    "target_profile": {
+                        "type": "object",
+                        "properties": {
+                            "spectral_centroid_hz": {
+                                "type": "array",
+                                "items": { "type": "number" },
+                                "minItems": 2,
+                                "maxItems": 2,
+                                "description": "Desired spectral centroid range [min_hz, max_hz]"
+                            },
+                            "harmonicity_min": { "type": "number", "default": 0.55 },
+                            "attack_sharpness": { "type": "string", "enum": ["plucked", "percussive", "bowed", "pad"], "default": "plucked" },
+                            "stereo_width": { "type": "number", "default": 0.45 },
+                            "shimmer_hz": { "type": "number", "description": "Optional amplitude modulation shimmer rate in Hz" }
+                        }
+                    },
+                    "project_id": { "type": "string", "description": "Optional project_id to mount the #1 evolved winner onto" },
+                    "mount_track_id": { "type": "string", "description": "Optional track_id (with project_id) to mount the #1 evolved winner" }
+                }
+            }),
+        ),
+        tool(
             "imaginarium_forge_events",
             "Read or drain unread full-duplex DuplexEvents (human knob nudges, LockMode changes/rejections, checkpoints, renders) from an Audio Forge project inbox.",
             json!({

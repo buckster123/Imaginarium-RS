@@ -105,6 +105,14 @@ pub trait UniversalSynth: Send {
     /// Trigger a note (`note` in `0..=127`, `velocity` in `0.0..=1.0`, deterministic `seed`).
     fn note_on(&mut self, note: u8, velocity: f32, seed: u64);
 
+    /// Trigger a microtonal note with exact fractional MIDI pitch (`midi_pitch`, e.g. `64.1369`
+    /// for pure just intonation or BPM-locked acoustic beating) while matching `key_id` on `note_off`.
+    /// Defaults to standard `note_on(key_id, ...)` for synths that don't override fractional tuning.
+    fn note_on_microtonal(&mut self, key_id: u8, midi_pitch: f64, velocity: f32, seed: u64) {
+        let _ = midi_pitch;
+        self.note_on(key_id, velocity, seed);
+    }
+
     /// Release an active note.
     fn note_off(&mut self, note: u8);
 
@@ -124,7 +132,8 @@ pub trait UniversalSynth: Send {
     fn reset(&mut self);
 }
 
-/// Stereo track/bus effect processor with optional latency-aligned sidechain key input.
+/// Stereo track/bus effect processor with optional latency-aligned sidechain key input
+/// AND optional full-timeline retrocausal offline pass (Phase 7 `Chrono-Fold`).
 pub trait TrackFx: Send {
     fn process_in_place(
         &mut self,
@@ -132,6 +141,17 @@ pub trait TrackFx: Send {
         right: &mut [f32],
         sidechain: Option<(&[f32], &[f32])>,
     );
+
+    /// Optional full-timeline offline pass with full future lookahead (`left.len() == right.len()`).
+    /// Return `true` if handled in-place across the entire track buffer (skipping forward block loop).
+    fn process_offline_full(
+        &mut self,
+        _left: &mut [f32],
+        _right: &mut [f32],
+        _sidechain: Option<(&[f32], &[f32])>,
+    ) -> bool {
+        false
+    }
 }
 
 /// Pluggable factory registered by `crates/audio-synths` (and future `crates/audio-clap`)

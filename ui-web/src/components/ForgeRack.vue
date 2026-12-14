@@ -237,7 +237,7 @@ watch(
       const m = tr.source.model_id
       audPhrase.value = m === 'circuit_drums' ? 'drum_hit' : m === 'juno_bbd' ? 'chord_c3_maj' : 'bass_riff_c2'
       await props.forge.ensureManifest(m)
-      if (['forge37', 'fm_6op', 'macro24'].includes(m)) {
+      if (['forge37', 'fm_6op', 'macro24', 'hyper_matrix'].includes(m)) {
         const list = await props.forge.ensurePresets(m)
         if (list.length) {
           selectedPresetA.value = tr.source.preset || presetId(list[0])

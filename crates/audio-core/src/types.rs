@@ -128,6 +128,9 @@ pub struct AudioProject {
     pub master_gain_db: f32,
     #[serde(default)]
     pub master_fx: Vec<FxSlot>,
+    /// Optional Phase 7 `Ratio-Gravity` spring-physics microtonal tuning & BPM-locked beating solver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<crate::tuning::RatioGravityConfig>,
     /// Canonical parameter/track path -> active LockMode (`track.<id>`, `track.<id>.inst.<param>`, etc.).
     #[serde(default)]
     pub locks: BTreeMap<String, LockMode>,
@@ -171,6 +174,7 @@ impl AudioProject {
             buses: BTreeMap::new(),
             master_gain_db: 0.0,
             master_fx: Vec::new(),
+            tuning: None,
             locks: BTreeMap::new(),
             created_at: now,
             updated_at: now,

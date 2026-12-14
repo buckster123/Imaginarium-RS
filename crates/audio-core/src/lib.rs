@@ -8,6 +8,7 @@ pub mod sampler;
 pub mod store;
 pub mod synth;
 pub mod telemetry;
+pub mod tuning;
 pub mod types;
 
 pub use command::{apply_command, AudioCommand, CommandOutcome};
@@ -24,6 +25,10 @@ pub use synth::{
     InstrumentManifest, MacroSpec, ProbeSpec, TrackFx, UniversalSynth,
 };
 pub use telemetry::{LiveTelemetryFrame, LookaheadCue};
+pub use tuning::{
+    hz_to_midi, midi_to_hz, solve_ratio_gravity_chord, RatioGravityConfig, SolvedVoicePitch,
+    TuningSolution,
+};
 pub use types::*;
 
 #[cfg(test)]

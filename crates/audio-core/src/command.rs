@@ -89,6 +89,10 @@ pub enum AudioCommand {
     },
     /// Remove an FX slot by ID from a track.
     RemoveTrackFx { track_id: TrackId, fx_id: String },
+    /// Enable, update, or disable Phase 7 `Ratio-Gravity` spring-physics microtonal tuning.
+    SetTuning {
+        tuning: Option<crate::tuning::RatioGravityConfig>,
+    },
 }
 
 fn default_repeats() -> u32 {
@@ -177,6 +181,7 @@ pub fn apply_command(
             format!("track.{track_id}.fx.{}", slot.id)
         }
         AudioCommand::RemoveTrackFx { track_id, fx_id } => format!("track.{track_id}.fx.{fx_id}"),
+        AudioCommand::SetTuning { .. } => "project.tuning".to_string(),
     };
 
     // Agents cannot unlock or downgrade a HardLock via SetLock.
@@ -414,6 +419,17 @@ pub fn apply_command(
                 .ok_or_else(|| anyhow::anyhow!("track not found: {track_id}"))?;
             tr.fx.retain(|f| f.id != fx_id);
             gesture_detail = format!("removed fx '{fx_id}' from track '{track_id}'");
+        }
+        AudioCommand::SetTuning { tuning } => {
+            let desc = match &tuning {
+                Some(t) if t.enabled => format!(
+                    "ratio-gravity ON (strength={:.2}, {}-limit, beat_subdiv={:?})",
+                    t.just_strength, t.prime_limit, t.beat_lock_subdiv
+                ),
+                _ => "ratio-gravity OFF (12-TET)".into(),
+            };
+            project.tuning = tuning;
+            gesture_detail = desc;
         }
     }
 
