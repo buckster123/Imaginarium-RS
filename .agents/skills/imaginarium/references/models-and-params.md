@@ -58,7 +58,7 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 
 ---
 
-## 2. All 24 MCP Tools at a Glance
+## 2. All 38 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
@@ -80,12 +80,26 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_analyze_audio` | Free / ~$0.02–$0.15 | Sync | Stage-1 DSP (BPM, downbeats, stereo `vocal_pauses`) + optional `semantic: true` Stage-2/3 (`lipsync_blocks`, `facial_expression_cue`, `emotional_peaks`) |
 | `imaginarium_slice_audio` | Free | Sync | Sample-accurate `ffmpeg` trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 |
 | `imaginarium_extract_frame` | Free | Sync | Extract `first`/`last`/`timestamp_s` lossless PNG into library |
-| `imaginarium_craft_video` | Free | **Async** (`wait: false`) | Assemble `VideoTimeline` v1.1 + `audio_tracks` + RGBA `image_overlays` + `default_transition` + EBU R128 `loudnorm` |
+| `imaginarium_video_qa` | Free (Tier 0/1) | Sync | 3-Tier Video Quality &amp; Motion Gate (Tier-0 pure-Rust optical flow + freeze/jump, optional Tier-1 V-JEPA 2 physics sidecar, optional Tier-2 Gemini Flash VLM) |
+| `imaginarium_craft_video` | Free | **Async** (`wait: false`) | Assemble `VideoTimeline` v1.1 (`auto_pad_xfade`, ≤32 `audio_tracks`, ≤32 RGBA `image_overlays`, musical-event FX, `default_transition`, EBU R128 `loudnorm`) |
 | `imaginarium_job_status` | Free | Sync (polls once) | Check job status & advance non-terminal remote video jobs |
 | `imaginarium_job_wait` | Free | Blocks until done | Wait for an async video job to finish |
 | `imaginarium_jobs_list` | Free | Sync | Recent library jobs (default 20, max 100) |
-| `imaginarium_review_create` | Free (`$0`) | Sync | Publish media candidates (audio, video, images, scripts) to the LAN Screening Room (`/review`) |
+| `imaginarium_review_create` | Free (`$0`) | Sync | Publish media candidates (audio, video, images, scripts, synced A/B) to LAN Screening Room (`/#/screening/{id}`) |
 | `imaginarium_review_wait` | Free (`$0`) | Blocks until user submits | Wait for user votes, star ratings, winner picks, and notes from the LAN Screening Room |
+| `imaginarium_forge_project` | Free (`$0`) | Sync | Create, get, or list Audio Forge Mk1.2 projects |
+| `imaginarium_forge_command` | Free (`$0`) | Sync | Dispatch ordered `AudioCommand` mutations (tempo, tracks, patterns, clips, params, mixer, FX, `LockMode`) |
+| `imaginarium_forge_checkpoint` | Free (`$0`) | Sync | Create, list, or rollback atomic Audio Forge checkpoints |
+| `imaginarium_forge_render` | Free (`$0`) | Sync | Deterministic 48 kHz 24-bit WAV render (+ stems, MIR report, spectrogram) → `library:{job_id}` |
+| `imaginarium_forge_analyze` | Free (`$0`) | Sync | Pure-Rust MIR perception (BS.1770 LUFS/TP, 7-band FFT, pitch/harmonicity, stem clash, spectrogram) |
+| `imaginarium_forge_audition` | Free (`$0`) | Sync (`<50ms`) | Single-track patch audition w/ temporary `param_overrides`, `tuning_error_cents`, optional library WAV |
+| `imaginarium_forge_sample` | Free (`$0`) | Sync | Sample Forge &amp; Mic lab (`ingest`, `inspect`, `recipe`, `auto_slice`, `pitch_to_midi`, `bounce`) |
+| `imaginarium_forge_synth` | Free (`$0`) | Sync | List 20 synths, inspect `InstrumentManifest`, list/morph presets, hot-eval `live_dsp` scripts |
+| `imaginarium_forge_clap` | Free (`$0`) | Sync | Scan local `.clap` bundles and inspect parameter schemas via pure-Rust `clack-host` |
+| `imaginarium_forge_evolve` | Free (`$0`) | Sync | Parallel `rayon` evolutionary sound discovery breeding `hyper_matrix` genomes against acoustic targets |
+| `imaginarium_forge_chimera` | Free (`$0`) | Sync | 4-gene sub-acoustic DNA cross-breeding (`transient`+`pitch`+`body`+`overtones`) → `chimera_splice` |
+| `imaginarium_forge_compare` | Free (`$0`) | Sync | Mk1.2 seed-vs-reference 7-band/LUFS/LRA/width X-ray + auto mastering recs → `calibration_log.jsonl` |
+| `imaginarium_forge_events` | Free (`$0`) | Sync | Read/drain full-duplex `DuplexEvents` (human Vue viewport nudges, lock changes, checkpoints) |
 
 ---
 

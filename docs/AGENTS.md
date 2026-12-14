@@ -1,8 +1,8 @@
-# Agent integration
+# Agent Integration &amp; 38-Tool MCP Reference
 
 ## Antigravity CLI / Claude Code / Cursor MCP JSON
 
-Local node (holds whichever provider keys you use — `XAI_API_KEY`, `GEMINI_API_KEY`, `FAL_KEY`, and/or self-hosted `IMAGINARIUM_MINIMAX_OMNI_URL`):
+Local fat node (configure only the provider keys / self-hosted URLs you use — Audio Forge, local Blender/SVG, Tier-0 Video QA, and LAN Screening Room need **zero** API keys):
 
 ```json
 {
@@ -20,23 +20,19 @@ Local node (holds whichever provider keys you use — `XAI_API_KEY`, `GEMINI_API
 }
 ```
 
-## Hermes
+## Hermes / Thin Edge Proxy
 
-Local:
+Local node:
 
 ```yaml
 mcp_servers:
   imaginarium:
     command: imaginarium
     args: [mcp]
-    # or: command: imaginarium-mcp
     env:
       XAI_API_KEY: ${XAI_API_KEY}
-      # optional:
-      # GEMINI_API_KEY: ${GEMINI_API_KEY}
-      # IMAGINARIUM_HOME: /home/andre/.local/share/imaginarium
-    # Video poll can take minutes — raise tool timeout
-    # timeout / tool timeout: 600+
+      # optional: GEMINI_API_KEY, FAL_KEY, IMAGINARIUM_MINIMAX_OMNI_URL, etc.
+    # Video polls can take minutes — raise tool timeout to 600s+
 ```
 
 Edge thin client → fat node (no upstream keys on edge):
@@ -50,13 +46,7 @@ mcp_servers:
       IMAGINARIUM_TOKEN: ${IMAGINARIUM_TOKEN}
 ```
 
-Equivalent env-only proxy:
-
-```bash
-export IMAGINARIUM_URL=http://fat:8791
-export IMAGINARIUM_TOKEN=...
-imaginarium mcp
-```
+Or env-only proxy: `IMAGINARIUM_URL=http://fat:8791 IMAGINARIUM_TOKEN=... imaginarium mcp`.
 
 ## ApexOS `plugins.toml`
 
@@ -66,67 +56,99 @@ id      = "imaginarium"
 cmd     = "imaginarium"
 args    = ["mcp"]
 restart = "always"
-# env via agentd env file: XAI_API_KEY=..., GEMINI_API_KEY=...
 ```
 
-Or fat-node proxy from edge:
+---
 
-```toml
-[[plugin]]
-id   = "imaginarium"
-cmd  = "imaginarium"
-args = ["mcp", "--proxy", "http://fat:8791"]
-# IMAGINARIUM_TOKEN in env
-```
+## All 38 MCP Tools
 
-## Tools (19)
+### Discovery, Spend &amp; Jobs (5)
 
 | Tool | Purpose |
 |---|---|
-| `imaginarium_models` | 19-model capability matrix (xAI + Google + `fal.ai` MiniMax H3 + self-hosted `vLLM-Omni` + Local TTS) + live provider credential status |
-| `imaginarium_estimate` | rough USD before spend (`kind=image\|video`, resolution-aware up to `8k`) |
-| `imaginarium_image_generate` | T2I (`image` / `2.0` / `nb3` (default `nano-banana`) / `nb-2.1` / `nb-lite` / `nb-pro`; `1k`–`8k`; NB3 `background: "transparent"`, `output_format: "svg"`, `thinking_level`, `google_search`, stateful `continue_job`) |
-| `imaginarium_image_edit` | multi-reference image edit (up to 14 on Google Nano Banana, 5 on xAI 2.0, 3 on xAI 1.x; NB3 pixel-locked hard binary `mask`, `transparent`, `svg`, `continue_job`; prefer `library:{job_id}`) |
-| `imaginarium_image_decompose` | Nano Banana 3 multi-layer scene decomposition → opaque background `#0` + transparent RGBA cutouts `#1..#N` (`library:{job_id}#n`) |
-| `imaginarium_image_upscale` | Nano Banana 3 direct super-resolution (`2k` / `4k` / `8k`), preserving RGBA transparency cleanly |
-| `imaginarium_video_generate` | T2V / I2V / R2V / Lip-Sync / `Ref2VA` — `1.5` (default), `1.5-lite`, `omni` (Google), `minimax-h3-lipsync` (5s–15m portrait + audio), `minimax-h3-max` / `h3-turbo` (`fal.ai`), `minimax-h3-omni` (self-hosted `vLLM-Omni` on `:8813` via `ApexRouter-RS`), or legacy `video` |
-| `imaginarium_video_edit` | V2V prompt-guided video/Blender-guide edit (legacy `model: "video"`, ≤8.4s input, or Google `omni`) |
-| `imaginarium_video_extend` | extend clip (`video` 2–10s or Google `omni` 3–10s) |
-| `imaginarium_craft_blender` | local `$0` headless Blender 4.2+/5.2 LTS 3D renderer (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) → `library:{job_id}` (run sequentially!) |
-| `imaginarium_import_media` | import local MP3/WAV/PNG/JPEG/WebP/MP4 (or base64/data-URL, max 40 MB) into `library:{job_id}` |
-| `imaginarium_speech_generate` | synthesize narration/voiceover into `library:{job_id}` (`gemini-tts` acting-directed, `grok-tts` with `[pause]`/`[whisper]`, or free `local-tts` Kokoro/Pocket-TTS) |
-| `imaginarium_analyze_audio` | 3-Stage Hybrid Musical Engine: Stage-1 offline pure-Rust DSP (BPM, downbeats, 50 ms stereo `vocal_pauses`, free) + optional `semantic: true` Stage-2/3 (`gemini-4-neon` default / `gemini-3.8-flash`) emitting unbroken stanza `lipsync_blocks`, emotional peaks, and facial/acting cues |
-| `imaginarium_slice_audio` | sample-accurate `ffmpeg` audio window trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 for MiniMax H3 Lip-Sync &amp; `Ref2VA` (free) |
-| `imaginarium_extract_frame` | extract lossless PNG (`last` / `first` / `timestamp_s`) into `library:{job_id}` for zero-drift shot chaining (free) |
-| `imaginarium_craft_video` | local `ffmpeg` assembly up to 96 clips, `style.default_transition` (`dip_black`/`flash_white` zero-overlap), master-clock RGBA `image_overlays`, `music` + ≤32 `audio_tracks`, auto-centered `bg_box` subtitles, and two-pass EBU R128 `loudnorm` (free) |
-| `imaginarium_job_status` | one-shot poll (HTTP GET also polls pending video) |
-| `imaginarium_job_wait` | block until done (`ping` / `tools/list` stay live) |
-| `imaginarium_jobs_list` | recent local jobs (capped at 100) |
+| `imaginarium_models` | 26-model capability matrix (xAI, Google, `fal.ai`, self-hosted `vLLM-Omni`, Open Audio, Local TTS) + live provider, Blender &amp; SVG status |
+| `imaginarium_estimate` | Rough USD estimate before spend (`kind=image\|video`, resolution-aware up to `8k`) |
+| `imaginarium_job_status` | One-shot poll (advances non-terminal remote video jobs) |
+| `imaginarium_job_wait` | Block until job finishes (`ping` / `tools/list` remain live) |
+| `imaginarium_jobs_list` | Recent local library jobs (default 20, max 100) |
 
-### Agent Tips
-- **Long video:** prefer `no_wait=true` + `imaginarium_job_status` / `imaginarium_job_wait` when running multiple shots in parallel.
-- **Nano Banana 3 power tools:** `nb3` supports true RGBA `background: "transparent"`, pixel-locked hard binary `mask` (base image MUST be opaque RGB; mask MUST be lossless PNG at exact base `w × h` with white `>127` = edit, black `<=127` = keep), multi-layer `imaginarium_image_decompose` (layer `#0` opaque BG + `#1..#N` RGBA cutouts — chain directly into `craft_video` `image_overlays` as `library:<id>#n`), editable layered `output_format: "svg"` (saves `00.svg` with live `<text>` + `01.png` preview; single-turn, no `google_search`), direct `imaginarium_image_upscale` (`2k`/`4k`/`8k`, preserves alpha), and stateful multi-turn `continue_job`.
-- **Music-video workflow:** `imaginarium_import_media` (master MP3) → `imaginarium_analyze_audio` → generate 3–4 visual-bible plates (`2.0` or `nb3`) → composite scene plates with `imaginarium_image_edit` → render hero shots on `1.5` (`image` + `reference_images`) and macro/atmosphere shots on `1.5-lite`, chaining continuous shots via `imaginarium_extract_frame(position="last")` → assemble in `imaginarium_craft_video` with clip `gain_db: -100` (silencing AI clip audio so only the master MP3 plays) and `style.loudnorm: true`. Trim `in_s: 0.083` (2 frames) off I2V clips to skip frame-0 exposure pops.
-- **Token hygiene:** always reference previous generations via `library:{job_id}` (or `library:{job_id}#n`) rather than inlining base64. Numeric/bool tool args must be real JSON numbers/bools, not strings.
-- **Spend &amp; rate limits:** optional `[limits]` spend caps return `error_type=spend_limit`. Paid generate/edit/extend is token-bucketed (`paid_rpm`, default 30/min): HTTP 429 + `error_type=rate_limit` + `Retry-After`. Polls, audio analysis, frame extraction, import, and craft are free.
+### Images (4)
 
-## Agent Skills (Plug-and-Play Multi-File Field Manuals)
+| Tool | Purpose |
+|---|---|
+| `imaginarium_image_generate` | T2I (`nb3` flagship `1k`–`8k` w/ `transparent`, `svg`, `thinking_level`, `google_search`, `continue_job`; xAI `2.0` / `image`) |
+| `imaginarium_image_edit` | Multi-reference edit (≤14 refs Google, ≤5 xAI `2.0`, ≤3 xAI `1.x`; NB3 pixel-locked hard binary `mask`, `transparent`, `svg`) |
+| `imaginarium_image_decompose` | NB3 multi-layer scene decomposition → opaque background `#0` + transparent RGBA cutouts `#1..#N` (`library:{job_id}#n`) |
+| `imaginarium_image_upscale` | NB3 direct super-resolution (`2k` / `4k` / `8k`), preserving RGBA transparency |
 
-Rather than teaching your agent Imaginarium's workflows from scratch, three progressive-disclosure multi-file skills (8 validated files, compact enough for local 27B models on offline ApexOS nodes) ship under `.agents/skills/`:
+### Video, Framing &amp; 3-Tier Video QA (5)
 
-- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ [`models-and-params.md`](../.agents/skills/imaginarium/references/models-and-params.md), [`minimax-h3-and-self-hosted.md`](../.agents/skills/imaginarium/references/minimax-h3-and-self-hosted.md), [`blender-3d-and-v2v.md`](../.agents/skills/imaginarium/references/blender-3d-and-v2v.md)) — studio routing hub, 19-model/19-tool catalog, MiniMax H3 Lip-Sync &amp; `Ref2VA`, Vast.ai offline pre-flight batch protocol, and local `$0` Blender 5.2 V2V rules.
-- **[`imaginarium-music-video`](../.agents/skills/imaginarium-music-video/SKILL.md)** (+ [`timeline-cookbook.md`](../.agents/skills/imaginarium-music-video/references/timeline-cookbook.md)) — end-to-end music-video pipeline: Sonus-RS compose, 3-Stage Hybrid Musical Engine (`lipsync_blocks`), Emotional Expression Reference Kit, hybrid H3 + Blender V2V + Grok rendering, contact-sheet QC, zero-drift `style.default_transition`, and Cloud vs. Vast.ai budget math.
-- **[`imaginarium-short-film`](../.agents/skills/imaginarium-short-film/SKILL.md)** (+ [`short-film-cookbook.md`](../.agents/skills/imaginarium-short-film/references/short-film-cookbook.md)) — 5-mode storytelling pipeline including Talking / Lip-Synced Character Shorts, Narrated Transmissions, 2.5D/3D Blender Parallax, Surreal Latent-Space ("Good Slop"), and Ambient Foley Mini-Docs.
+| Tool | Purpose |
+|---|---|
+| `imaginarium_video_generate` | T2V / I2V / R2V / Lip-Sync / `Ref2VA` (`1.5`, `1.5-lite`, `omni`, `minimax-h3-lipsync`, `h3-max`, `h3-turbo`, self-hosted `h3-omni`) |
+| `imaginarium_video_edit` | V2V prompt-guided restyle of a clip or Blender motion guide (legacy `model: "video"`, ≤8.4s input, or Google `omni`) |
+| `imaginarium_video_extend` | Extend clip from last frame (`video` 2–10s or Google `omni` 3–10s) |
+| `imaginarium_extract_frame` | Extract lossless PNG (`first` / `last` / `timestamp_s`) into `library:{job_id}` for zero-drift shot chaining (free) |
+| `imaginarium_video_qa` | **3-Tier Video Quality &amp; Motion Gate:** `$0` local Tier-0 pure-Rust optical-flow motion matcher + freeze/jump detector; optional Tier-1 **V-JEPA 2** GPU physics surprise (`IMAGINARIUM_JEPA_URL`); optional Tier-2 Gemini Flash VLM escalation → `accept \| retry \| escalate_to_vlm` |
 
-Install globally for Antigravity / Claude Code / Codex / Hermes across all workspaces:
+### Local Craft &amp; Media Import (4 — `$0`)
 
-```bash
-mkdir -p ~/.agents/skills
-ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium ~/.agents/skills/imaginarium
-ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium-music-video ~/.agents/skills/imaginarium-music-video
-ln -s /path/to/Imaginarium-RS/.agents/skills/imaginarium-short-film ~/.agents/skills/imaginarium-short-film
-```
+| Tool | Purpose |
+|---|---|
+| `imaginarium_craft_video` | Local `ffmpeg` mastering up to 96 cached segments, `auto_pad_xfade`, `default_transition` (`dip_black`/`flash_white` zero-overlap), ≤32 `audio_tracks`, ≤32 RGBA `image_overlays`, musical-event FX, centered `bg_box` subtitles, EBU R128 `loudnorm` |
+| `imaginarium_craft_blender` | Local headless Blender 4.2+/5.2 LTS 3D renderer (`parallax_3d`, `motion_guide` w/ articulated `subject_proxy` dance/DJ choreos, `audio_reactive`, `emblem_3d`) — **run sequentially!** |
+| `imaginarium_craft_svg` | Offline headless Chromium animated SVG → MP4 or VP9 `yuva420p` transparent alpha WebM (`custom` / NB3 `--svg`, `lower_third`, `rubber_stamp`, `terminal_type`, `kinetic_lyrics`) |
+| `imaginarium_import_media` | Import local MP3/WAV/PNG/JPEG/WebP/MP4 (or base64, ≤40 MB) into `library:{job_id}` |
 
-## Wire format
+### Speech, Open-Weight Music/SFX &amp; Hybrid Musical Engine (5)
 
-Newline-delimited JSON-RPC 2.0 over stdio, protocol `2024-11-05` (compatible with Antigravity CLI `server/discover` → `initialize` fallback, Hermes, Claude Code, and ApexOS `agentd`). Logs on **stderr** only.
+| Tool | Purpose |
+|---|---|
+| `imaginarium_speech_generate` | Synthesize narration/VO (`gemini-tts` acting-directed, `grok-tts`, or `$0` `local-tts` Kokoro/Pocket-TTS) |
+| `imaginarium_music_generate` | Open-weight `$0`-API songs &amp; scores (`minimax-music-3`, `ace-music-v1-flash` 48 kHz up to 10m, `acestep-1.5-xl` / `1.5`, `stable-audio-3-medium`), `n=1..8` parallel sweeps |
+| `imaginarium_sfx_generate` | Open-weight `$0`-API foley, risers &amp; beds (`stable-audio-3-small-sfx` CPU-capable or `stable-audio-3-medium`) |
+| `imaginarium_analyze_audio` | **3-Stage Hybrid Musical Engine:** Stage-1 offline pure-Rust DSP (BPM, downbeats, 50 ms stereo `vocal_pauses`, free) + optional `semantic: true` Stage-2/3 (`gemini-4-neon`) emitting unbroken stanza `lipsync_blocks`, emotional peaks &amp; facial acting cues |
+| `imaginarium_slice_audio` | Sample-accurate `ffmpeg` trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 (free) |
+
+### Local LAN Screening Room (2 — `$0`)
+
+| Tool | Purpose |
+|---|---|
+| `imaginarium_review_create` | Publish a local LAN Screening Room batch (audio, video, images, storyboards, synced A/B compare) to `/#/screening/{id}` |
+| `imaginarium_review_wait` | Block until the human submits votes, winners, and notes from the Screening Room |
+
+### Audio Forge Mk1.2 Pure-Rust DAW (13 — `$0`)
+
+| Tool | Purpose |
+|---|---|
+| `imaginarium_forge_project` | Create, inspect, or list deterministic 48 kHz Audio Forge projects |
+| `imaginarium_forge_command` | Dispatch ordered `AudioCommand` mutations (tempo, tracks, patterns, clips, params, mixer, FX, `LockMode`) on the full-duplex bus |
+| `imaginarium_forge_checkpoint` | Create, list, or rollback atomic project checkpoints |
+| `imaginarium_forge_render` | Deterministic 48 kHz 24-bit WAV render (+ optional per-track stems, full MIR report, spectrogram PNG) → `library:{job_id}` |
+| `imaginarium_forge_analyze` | Pure-Rust MIR perception (BS.1770 LUFS/LRA/True Peak, 7-band FFT, pitch/harmonicity, stem clash detector, spectrogram) on any project or `library:{job_id}` |
+| `imaginarium_forge_audition` | Sub-50 ms single-track patch audition with temporary `param_overrides`, pitch/tuning error cents, and optional library WAV export |
+| `imaginarium_forge_sample` | Sample Forge &amp; Mic lab: ingest, inspect, non-destructive `SampleOp` recipes, STFT auto-slice + BPM warp, hum-to-MIDI (`pitch-core`), bounce |
+| `imaginarium_forge_synth` | List all 20 synths, inspect `InstrumentManifest`, list/morph presets, or hot-eval sandboxed `live_dsp` algebraic scripts |
+| `imaginarium_forge_clap` | Scan local `.clap` bundles and inspect parameter schemas via pure-Rust `clack-host` |
+| `imaginarium_forge_evolve` | Parallel `rayon` evolutionary sound discovery breeding novel `hyper_matrix` genomes against target acoustic profiles |
+| `imaginarium_forge_chimera` | 4-gene sub-acoustic DNA cross-breeding (`transient` + `pitch` + `body` + `overtones`) → playable `chimera_splice` instrument |
+| `imaginarium_forge_compare` | Mk1.2 seed-vs-reference acoustic X-ray (7-band + LUFS + LRA + width deltas, auto `eq3`/`air_exciter` recs) + persistent `calibration_log.jsonl` |
+| `imaginarium_forge_events` | Read/drain full-duplex `DuplexEvents` (human knob nudges in the Vue viewport, lock changes, checkpoints) |
+
+---
+
+## Battle-Tested Agent Tips
+
+- **Audio Forge Studio Smile Mastering:** Prefer a split master chain (`eq3` → `air_exciter` → gentle `tape_glue` @ `drive=0.18`) over heavy `master_bus` drive so dynamic crest stays wide and bass/air sit in modern mastering pockets.
+- **Audio Forge → AI Vocal Covers ("Guide-Vocal Baton" &amp; `audioWeight`):** Place a clean single-line melodic guide synth in `350–2000 Hz` wherever you want the AI singer to sing, scoop backing pads out of `500–2k Hz`, and drop the guide line during instrumental breaks. On Suno V5.5 `upload_cover`, **never exceed `audioWeight = 0.85`** (`0.90` hits Suno's catalog fingerprint wall); use `0.30–0.50` for musical/vocal balance or `0.70–0.85` for maximum beat/groove lock.
+- **Parallel vs. Sequential Discipline:** Launch cloud video waves with `no_wait: true` (4–6 concurrent); run local `imaginarium_craft_blender` strictly **one at a time (`wait: true`)**.
+- **Video QA Before Mastering:** Run `imaginarium_video_qa` (at `$0` Tier-0 optical flow, plus Tier-1 V-JEPA 2 when GPU is warm) before tearing down Vast.ai or calling `craft_video`, so freezes/jumps/drifted orbits are caught while re-rolling is cheap.
+- **Token Hygiene:** Always pass `library:{job_id}` (or `library:{job_id}#n`) instead of base64 blobs, and always pass real JSON numbers/booleans for numeric/bool tool arguments.
+
+## Plug-and-Play Multi-File Agent Skills
+
+Three progressive-disclosure multi-file skills (compact enough for local 27B models on offline ApexOS nodes) live in [`.agents/skills/`](../.agents/skills/):
+
+- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ 7 targeted manuals in `references/`: `models-and-params.md`, `audio-forge.md`, `open-audio-music-and-sfx.md`, `character-lock-and-refs.md`, `minimax-h3-and-self-hosted.md`, `minimax-h3-prompt-mastery.md`, `blender-3d-and-v2v.md`)
+- **[`imaginarium-music-video`](../.agents/skills/imaginarium-music-video/SKILL.md)** (+ `references/timeline-cookbook.md`)
+- **[`imaginarium-short-film`](../.agents/skills/imaginarium-short-film/SKILL.md)** (+ `references/short-film-cookbook.md`)
