@@ -80,8 +80,10 @@ pub trait Backend: Send + Sync {
     async fn forge_audition(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 3: Sample Forge & Mic Capture (ingest/inspect/recipe/auto_slice/pitch_to_midi/bounce).
     async fn forge_sample(&self, args: &Value) -> Result<Value>;
-    /// Audio Forge Phase 4: VA Synth Fleet, Manifests, Preset Morphing & Sandboxed Live DSP Script Eval.
+    /// Audio Forge Phase 4+5: Classic Synth Fleet, Manifests, Preset Morphing & Sandboxed Live DSP.
     async fn forge_synth(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 5: CLAP plugin scanner and JSON parameter introspection.
+    async fn forge_clap(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1372,6 +1374,12 @@ impl Backend for LocalBackend {
                         "model_id": "macro24",
                         "engines": imaginarium_core::audio_synths::MACRO_ENGINE_NAMES
                     }))
+                } else if model_id.eq_ignore_ascii_case("fm_6op") {
+                    Ok(json!({
+                        "ok": true,
+                        "model_id": "fm_6op",
+                        "presets": imaginarium_core::audio_synths::FM6OP_PRESET_NAMES
+                    }))
                 } else {
                     Ok(json!({
                         "ok": true,
@@ -1435,6 +1443,49 @@ impl Backend for LocalBackend {
                 Ok(json!({ "ok": true, "live_dsp": res }))
             }
             other => Err(anyhow!("unknown forge_synth action: {other}")),
+        }
+    }
+
+    async fn forge_clap(&self, args: &Value) -> Result<Value> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("action required"))?;
+        match action {
+            "scan" => {
+                let extra: Vec<std::path::PathBuf> = args["dirs"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str().map(std::path::PathBuf::from))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let report = tokio::task::spawn_blocking(move || {
+                    imaginarium_core::clap_scan_plugins(&extra)
+                })
+                .await
+                .map_err(|e| anyhow!("clap scan failed: {e}"))?;
+                Ok(json!({ "ok": true, "scan": report }))
+            }
+            "inspect_params" => {
+                let path = std::path::PathBuf::from(
+                    args["plugin_path"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("plugin_path required for inspect_params"))?,
+                );
+                let pid = args["plugin_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("plugin_id required for inspect_params"))?
+                    .to_string();
+                let info = tokio::task::spawn_blocking(move || {
+                    imaginarium_core::clap_inspect_plugin_params(&path, &pid)
+                })
+                .await
+                .map_err(|e| anyhow!("clap inspect failed: {e}"))?
+                .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "plugin": info }))
+            }
+            other => Err(anyhow!("unknown forge_clap action: {other}")),
         }
     }
 
@@ -1871,6 +1922,33 @@ impl Backend for ProxyBackend {
                 .await
             }
             other => Err(anyhow!("unknown forge_synth action: {other}")),
+        }
+    }
+
+    async fn forge_clap(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("") {
+            "scan" => {
+                let qs = args["dirs"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|v| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                if qs.is_empty() {
+                    self.get("/v1/audio-forge/clap/scan").await
+                } else {
+                    self.get(&format!("/v1/audio-forge/clap/scan?dirs={qs}"))
+                        .await
+                }
+            }
+            "inspect_params" => {
+                self.post("/v1/audio-forge/clap/inspect", args.clone())
+                    .await
+            }
+            other => Err(anyhow!("unknown forge_clap action: {other}")),
         }
     }
 

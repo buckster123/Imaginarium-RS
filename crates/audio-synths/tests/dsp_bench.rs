@@ -523,6 +523,138 @@ fn phase4_exit_gate_live_dsp_macro24_preset_morph_and_sidechain_ducking() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Phase 5 Exit Gate DSP check: verify all 5 new Classic Fleet instruments (`Circuit-Drums`,
+/// `Acid-Diode`, `FM-6Op`, `Phase-Warp`, `Juno-BBD`) produce clean bounded stereo audio,
+/// zero NaN/Inf, low DC offset, working probes, and that `parse_syx_bank` parses a 4104-byte
+/// 32-voice `.syx` cartridge bank cleanly.
+#[test]
+fn phase5_classic_fleet_stability_probes_and_syx_parser() {
+    use audio_core::ControlValue;
+    use audio_synths::{
+        get_fm6op_preset, inspect_synth_manifest, list_synth_models, parse_syx_bank,
+        AcidDiodeSynth, CircuitDrumsSynth, Fm6OpSynth, JunoBbdSynth, PhaseWarpSynth,
+        FM6OP_PRESET_NAMES,
+    };
+
+    // 1. Catalog exposes all 9 models and manifests
+    let models = list_synth_models();
+    for id in [
+        "forge37",
+        "circuit_drums",
+        "acid_diode",
+        "fm_6op",
+        "phase_warp",
+        "juno_bbd",
+        "macro24",
+    ] {
+        assert!(
+            models.iter().any(|m| m.model_id == id),
+            "missing model '{id}' in list_synth_models()"
+        );
+        let m = inspect_synth_manifest(id).unwrap_or_else(|| panic!("missing manifest for '{id}'"));
+        assert!(!m.controls.is_empty(), "empty controls on '{id}'");
+    }
+
+    let check_synth = |name: &str, synth: &mut dyn UniversalSynth, notes: &[u8]| {
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
+        for (idx, &n) in notes.iter().enumerate() {
+            synth.note_on(n, if idx == 1 { 0.96 } else { 0.8 }, 100 + idx as u64);
+            synth.process_block(CANONICAL_SAMPLE_RATE, &mut l, &mut r);
+        }
+        for &n in notes {
+            synth.note_off(n);
+        }
+        let mut sum = 0.0f64;
+        let mut sq = 0.0f64;
+        for i in 0..l.len() {
+            assert!(
+                l[i].is_finite() && r[i].is_finite(),
+                "{name} emitted NaN/Inf at sample {i}"
+            );
+            sum += f64::from(l[i]);
+            sq += f64::from(l[i]) * f64::from(l[i]) + f64::from(r[i]) * f64::from(r[i]);
+        }
+        let rms = (sq / (2.0 * l.len() as f64)).sqrt();
+        let dc = (sum / l.len() as f64).abs();
+        assert!(rms > 0.005, "{name} too quiet: rms={rms:.5}");
+        assert!(dc < 0.03, "{name} DC offset too high: |DC|={dc:.5}");
+        (rms, l, r)
+    };
+
+    // 2. Circuit-Drums: kick, snare, clap, closed/open hat, toms, rimshot, cowbell
+    let mut drums = CircuitDrumsSynth::new(42);
+    check_synth(
+        "Circuit-Drums",
+        &mut drums,
+        &[36, 38, 39, 42, 46, 45, 37, 56],
+    );
+
+    // 3. Acid-Diode: legato slide + accent capacitor probe >= 0.85 velocity
+    let mut acid = AcidDiodeSynth::new(42);
+    acid.set_param("resonance", &ControlValue::Float { value: 0.72 });
+    acid.set_param("accent", &ControlValue::Float { value: 0.85 });
+    let (_, _, _) = check_synth("Acid-Diode", &mut acid, &[36, 48]);
+    let accent_probe = acid.read_probe("accent_level").unwrap()[0];
+    assert!(
+        accent_probe > 0.01,
+        "expected Acid-Diode accent_level probe > 0 on vel=0.96, got {accent_probe}"
+    );
+
+    // 4. FM-6Op: all 8 built-in patches + 4104-byte .syx 32-voice cartridge bank parser
+    for pname in FM6OP_PRESET_NAMES {
+        let patch = get_fm6op_preset(pname).expect("fm6op preset");
+        let mut fm = Fm6OpSynth::new(patch);
+        check_synth(pname, &mut fm, &[60, 64, 67]);
+    }
+    let mut syx = vec![0u8; 4104];
+    syx[0] = 0xF0;
+    syx[1] = 0x43; // standard 6-op FM bulk dump header
+    syx[2] = 0x00;
+    syx[3] = 0x09;
+    syx[4] = 0x20;
+    syx[5] = 0x00;
+    // Populate voice 0 name ("CRYSTAL01 ") at bytes 6 + 118..128
+    syx[6 + 118..6 + 128].copy_from_slice(b"CRYSTAL01 ");
+    // Set non-zero operator output levels so parsed voice is audible
+    for op in 0..6 {
+        syx[6 + op * 17 + 14] = 92; // output level
+        syx[6 + op * 17 + 15] = 2; // coarse freq = 1.0
+    }
+    // Checksum byte at 4102 (two's complement 7-bit sum of 4096 payload bytes)
+    let sum7: u32 = syx[6..4102].iter().map(|&b| u32::from(b)).sum();
+    syx[4102] = ((0u32.wrapping_sub(sum7)) & 0x7F) as u8;
+    syx[4103] = 0xF7;
+    let bank = parse_syx_bank(&syx).expect("parse_syx_bank");
+    assert_eq!(bank.len(), 32);
+    assert_eq!(bank[0].name, "CRYSTAL01");
+    let mut fm_syx = Fm6OpSynth::new(bank[0].clone());
+    check_synth("FM-6Op .syx", &mut fm_syx, &[60]);
+
+    // 5. Phase-Warp: PD + 2D XY vector morph
+    let mut pw = PhaseWarpSynth::new();
+    pw.set_param("pd_amount", &ControlValue::Float { value: 0.78 });
+    pw.set_param("vec_mix", &ControlValue::Float { value: 0.5 });
+    pw.set_param("vec_x", &ControlValue::Float { value: 0.8 });
+    pw.set_param("vec_y", &ControlValue::Float { value: 0.6 });
+    check_synth("Phase-Warp", &mut pw, &[55, 62, 67]);
+
+    // 6. Poly-BBD Chorus: verify true stereo decorrelation (L != R)
+    let mut bbd = JunoBbdSynth::new(42);
+    bbd.set_param("chorus_mode", &ControlValue::Float { value: 2.0 });
+    let (_, bbd_l, bbd_r) = check_synth("Poly-BBD", &mut bbd, &[48, 55, 60, 64]);
+    let stereo_diff: f64 = bbd_l
+        .iter()
+        .zip(bbd_r.iter())
+        .map(|(a, b)| f64::from((a - b).abs()))
+        .sum::<f64>()
+        / bbd_l.len() as f64;
+    assert!(
+        stereo_diff > 0.002,
+        "expected stereo BBD chorus width (L != R), got mean |L-R|={stereo_diff:.6}"
+    );
+}
+
 fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32

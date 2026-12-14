@@ -13,6 +13,7 @@ audio-core.workspace = true
 audio-analyze.workspace = true
 audio-sample-forge.workspace = true
 audio-synths.workspace = true
+audio-clap.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

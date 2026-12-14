@@ -810,10 +810,31 @@ enum ForgeCmd {
         #[command(subcommand)]
         cmd: ForgeSampleCmd,
     },
-    /// Native VA Synths, Manifests, Preset Morphing & Sandboxed Live DSP Scripts
+    /// Native VA/Classic Synths, Manifests, Preset Morphing & Sandboxed Live DSP Scripts
     Synth {
         #[command(subcommand)]
         cmd: ForgeSynthCmd,
+    },
+    /// Pure-Rust CLAP Plugin Scanner & JSON Parameter Introspection (`clack-host`)
+    Clap {
+        #[command(subcommand)]
+        cmd: ForgeClapCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ForgeClapCmd {
+    /// Scan OS CLAP search paths (or custom --dir paths) for installed .clap plugins
+    Scan {
+        #[arg(long = "dir")]
+        dirs: Vec<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a .clap plugin's JSON parameter schema and InstrumentManifest
+    Inspect {
+        plugin_path: PathBuf,
+        plugin_id: String,
     },
 }
 
@@ -2915,6 +2936,15 @@ async fn main() -> Result<()> {
                                     println!("{i:02}  {e}");
                                 }
                             }
+                        } else if model_id.eq_ignore_ascii_case("fm_6op") {
+                            let presets = imaginarium_core::audio_synths::FM6OP_PRESET_NAMES;
+                            if *json {
+                                println!("{}", serde_json::to_string_pretty(&presets)?);
+                            } else {
+                                for (i, p) in presets.iter().enumerate() {
+                                    println!("{i:02}  {p}");
+                                }
+                            }
                         } else {
                             let presets = imaginarium_core::audio_synths::list_forge37_presets();
                             if *json {
@@ -2986,6 +3016,32 @@ async fn main() -> Result<()> {
                                 );
                             }
                         }
+                    }
+                },
+                ForgeCmd::Clap { cmd: ccmd } => match ccmd {
+                    ForgeClapCmd::Scan { dirs, json } => {
+                        let report = imaginarium_core::clap_scan_plugins(dirs);
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&report)?);
+                        } else {
+                            println!(
+                                "scanned {} dirs -> {} CLAP plugins ({} errors)",
+                                report.searched_dirs.len(),
+                                report.plugins.len(),
+                                report.errors.len()
+                            );
+                            for p in &report.plugins {
+                                println!("  {:<36} {:<24} {}", p.plugin_id, p.name, p.path);
+                            }
+                        }
+                    }
+                    ForgeClapCmd::Inspect {
+                        plugin_path,
+                        plugin_id,
+                    } => {
+                        let info =
+                            imaginarium_core::clap_inspect_plugin_params(plugin_path, plugin_id)?;
+                        println!("{}", serde_json::to_string_pretty(&info)?);
                     }
                 },
             }
