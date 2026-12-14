@@ -88,6 +88,8 @@ pub trait Backend: Send + Sync {
     async fn forge_evolve(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 9: Post-Human Chimera-Splice 4-gene sub-acoustic DNA cross-breeding.
     async fn forge_chimera(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Mk1.2: Seed-vs-Reference Acoustic X-Ray & calibration history.
+    async fn forge_compare(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1553,6 +1555,48 @@ impl Backend for LocalBackend {
         Ok(json!({ "ok": true, "chimera": res }))
     }
 
+    async fn forge_compare(&self, args: &Value) -> Result<Value> {
+        let action = args["action"].as_str().unwrap_or("compare");
+        if action == "history" {
+            let limit = args["limit"].as_u64().unwrap_or(20) as usize;
+            let hist = imaginarium_core::read_calibration_history(&self.cfg, limit)
+                .map_err(|e| anyhow!(e))?;
+            return Ok(json!({ "ok": true, "calibration": hist }));
+        }
+        let seed_source = args["seed_source"]
+            .as_str()
+            .ok_or_else(|| anyhow!("seed_source required for action=compare"))?
+            .to_string();
+        let reference_source = args["reference_source"]
+            .as_str()
+            .ok_or_else(|| anyhow!("reference_source required for action=compare"))?
+            .to_string();
+        let req = imaginarium_core::ForgeCompareReferenceRequest {
+            seed_source,
+            reference_source,
+            metadata: imaginarium_core::audio_analyze::CalibrationMetadata {
+                seed_project_id: args["seed_project_id"].as_str().map(str::to_string),
+                seed_label: args["seed_label"].as_str().map(str::to_string),
+                reference_label: args["reference_label"].as_str().map(str::to_string),
+                target_model: args["target_model"].as_str().map(str::to_string),
+                audio_weight: args["audio_weight"].as_f64().map(|v| v as f32),
+                style_prompt: args["style_prompt"].as_str().map(str::to_string),
+                notes: args["notes"].as_str().map(str::to_string),
+            },
+            log_datapoint: args["log_datapoint"].as_bool().unwrap_or(true),
+        };
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let rep = tokio::task::spawn_blocking(move || {
+            imaginarium_core::compare_audio_reference_and_log(&cfg, &req, &library, &jobs)
+        })
+        .await
+        .map_err(|e| anyhow!("forge_compare failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "comparison": rep }))
+    }
+
     async fn forge_events(&self, args: &Value) -> Result<Value> {
         let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
         let project_id = args["project_id"]
@@ -2022,6 +2066,17 @@ impl Backend for ProxyBackend {
 
     async fn forge_chimera(&self, args: &Value) -> Result<Value> {
         self.post("/v1/audio-forge/chimera", args.clone()).await
+    }
+
+    async fn forge_compare(&self, args: &Value) -> Result<Value> {
+        if args["action"].as_str() == Some("history") {
+            let limit = args["limit"].as_u64().unwrap_or(20);
+            self.get(&format!("/v1/audio-forge/calibration?limit={limit}"))
+                .await
+        } else {
+            self.post("/v1/audio-forge/compare-reference", args.clone())
+                .await
+        }
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {

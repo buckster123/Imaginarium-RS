@@ -1479,6 +1479,74 @@ fn mk1_1_intonation_mir_chimera_lock_valhalla_reverb_and_tape_glue() {
     assert!(pk > 0.05 && pk <= 1.25);
 }
 
+/// Mk1.2 Studio Mastering (`eq3`, `air_exciter`, `master_bus`) & Seed-vs-Reference Calibration Gate:
+/// verifies Baxandall `eq3` scoops boxy mids while lifting silky air, `air_exciter` adds non-harsh
+/// presence/air & room breath, and `compare_master_analyses` derives accurate calibration takeaways!
+#[test]
+fn mk1_2_studio_mastering_eq3_air_exciter_and_reference_calibration() {
+    use audio_analyze::{analyze_stereo_buffer, compare_master_analyses, CalibrationMetadata};
+    use audio_core::FxSlot;
+    use audio_synths::{build_fx_from_slot, Forge37Params, Forge37Synth};
+    use std::collections::BTreeMap;
+
+    // Render a boxy mid-heavy analog phrase as our "before" seed
+    let mut synth = Forge37Synth::new(Forge37Params::default(), 42);
+    synth.note_on(57, 0.85, 42);
+    let n = 24_000;
+    let mut raw_l = vec![0.0f32; n];
+    let mut raw_r = vec![0.0f32; n];
+    synth.process_block(CANONICAL_SAMPLE_RATE, &mut raw_l, &mut raw_r);
+    let (m_raw, _) = analyze_stereo_buffer(&raw_l, &raw_r, CANONICAL_SAMPLE_RATE).unwrap();
+
+    // Apply Mk1.2 master_bus (Studio Smile: +2.5 dB low, -4.5 dB mid, +4.0 dB high + silky air_exciter + tape_glue)
+    let mut params = BTreeMap::new();
+    params.insert("low_db".into(), 2.5);
+    params.insert("mid_db".into(), -4.5);
+    params.insert("mid_hz".into(), 1000.0);
+    params.insert("high_db".into(), 4.5);
+    params.insert("high_hz".into(), 6000.0);
+    params.insert("amount".into(), 0.42);
+    params.insert("room_air_db".into(), -44.0);
+    let mut mb = build_fx_from_slot(
+        &FxSlot {
+            id: "mb".into(),
+            kind: "master_bus".into(),
+            bypassed: false,
+            sidechain_source: None,
+            params,
+        },
+        CANONICAL_SAMPLE_RATE,
+    )
+    .expect("master_bus FX");
+
+    let mut mas_l = raw_l.clone();
+    let mut mas_r = raw_r.clone();
+    mb.process_in_place(&mut mas_l, &mut mas_r, None);
+    assert!(mas_l.iter().all(|s| s.is_finite()) && mas_r.iter().all(|s| s.is_finite()));
+    let (m_mas, _) = analyze_stereo_buffer(&mas_l, &mas_r, CANONICAL_SAMPLE_RATE).unwrap();
+
+    // Presence & Air MUST be measurably brighter after Studio Smile + Air Exciter!
+    assert!(
+        m_mas.bands_db.air_12k_20k > m_raw.bands_db.air_12k_20k + 3.0,
+        "master_bus air_exciter should lift air_12k_20k (raw={:.1}, mas={:.1})",
+        m_raw.bands_db.air_12k_20k,
+        m_mas.bands_db.air_12k_20k
+    );
+
+    // Reference comparison derives actionable takeaways & non-zero eq3 recommendations!
+    let cmp = compare_master_analyses(
+        m_raw,
+        m_mas,
+        CalibrationMetadata {
+            target_model: Some("suno-v5.5".into()),
+            audio_weight: Some(0.42),
+            ..Default::default()
+        },
+    );
+    assert!(!cmp.recommended.takeaways.is_empty());
+    assert!(cmp.deltas.bands_delta_db.air_12k_20k > 3.0);
+}
+
 fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32

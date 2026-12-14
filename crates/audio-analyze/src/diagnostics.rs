@@ -243,7 +243,7 @@ pub fn run_diagnostics(
         }
     }
 
-    // 6. Spectral mud / harshness balance check
+    // 6. Mk1.2 Studio Smile Mix Coach: spectral mud, boxy 500–2k Hz buildup & dark air vacuum!
     if master.rms_dbfs > -55.0 {
         let mud_diff = master.bands_db.low_mid_250_500 - master.bands_db.mid_500_2k;
         if mud_diff > 9.0 && master.bands_db.low_mid_250_500 > -22.0 {
@@ -258,6 +258,45 @@ pub fn run_diagnostics(
                 ),
                 suggested_action: Some(
                     "Open filter cutoff or attenuate 250–500 Hz buildup on bass/pad layers.".into(),
+                ),
+            });
+        }
+
+        let boxy_diff = master.bands_db.mid_500_2k - master.bands_db.bass_60_250;
+        if boxy_diff > 2.5 && master.bands_db.mid_500_2k > -21.0 {
+            out.push(MixDiagnostic {
+                severity: DiagnosticSeverity::Info,
+                code: "boxy_mid_buildup".into(),
+                tracks: Vec::new(),
+                band: Some("mid_500_2k".into()),
+                detail: format!(
+                    "Mid-range (500–2k Hz at {:.1} dB) sits +{:.1} dB above bass ({:.1} dB); can sound congested or 'toy synth'.",
+                    master.bands_db.mid_500_2k,
+                    round2(boxy_diff),
+                    master.bands_db.bass_60_250
+                ),
+                suggested_action: Some(format!(
+                    "Add eq3/master_bus with mid_db={:.1} (mid_hz=1050) or trim mid-heavy synth leads.",
+                    -(boxy_diff + 1.5).clamp(2.0, 6.0)
+                )),
+            });
+        }
+
+        if master.bands_db.presence_6k_12k < -42.5 && master.bands_db.air_12k_20k < -50.0 {
+            out.push(MixDiagnostic {
+                severity: DiagnosticSeverity::Info,
+                code: "dark_air_vacuum".into(),
+                tracks: Vec::new(),
+                band: Some("presence_6k_12k".into()),
+                detail: format!(
+                    "Presence ({:.1} dB) and Air ({:.1} dB) are very dark (flatness {:.3}); mix may feel muffled or sterile.",
+                    master.bands_db.presence_6k_12k,
+                    master.bands_db.air_12k_20k,
+                    master.spectral_flatness
+                ),
+                suggested_action: Some(
+                    "Add air_exciter (amount=0.35, room_air_db=-44) or eq3 high_db=+3.5 (high_hz=6500) for silky studio sheen."
+                        .into(),
                 ),
             });
         }

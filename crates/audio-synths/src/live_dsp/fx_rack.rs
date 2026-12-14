@@ -73,6 +73,11 @@ pub fn build_fx_from_slot(slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn Tra
             )))
         }
         "tape_glue" | "bus_glue" | "tape" => Some(Box::new(TapeGlueFx::new(slot, sample_rate))),
+        "eq3" | "baxandall" => Some(Box::new(Eq3BaxandallFx::new(slot, sample_rate))),
+        "air_exciter" | "silk_air" | "exciter" => {
+            Some(Box::new(AirExciterFx::new(slot, sample_rate)))
+        }
+        "master_bus" | "studio_master" => Some(Box::new(MasterBusFx::new(slot, sample_rate))),
         "chorus" => {
             let mix = slot
                 .params
@@ -624,5 +629,329 @@ impl TrackFx for FilterFx {
                 *s = (if self.highpass { x - k * v1 - v2 } else { v2 }) as f32;
             }
         }
+    }
+}
+
+/// Pure-Rust RBJ/Audio-EQ-Cookbook biquad filter (zero-alloc, stereo pair).
+#[derive(Clone, Copy)]
+struct Biquad {
+    b0: f64,
+    b1: f64,
+    b2: f64,
+    a1: f64,
+    a2: f64,
+    z1: f64,
+    z2: f64,
+}
+
+impl Biquad {
+    fn identity() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn low_shelf(sr: f64, freq: f64, gain_db: f64) -> Self {
+        if gain_db.abs() < 0.05 {
+            return Self::identity();
+        }
+        let a = 10.0f64.powf(gain_db / 40.0);
+        let w0 = std::f64::consts::TAU * freq.clamp(25.0, sr * 0.4) / sr;
+        let cw = w0.cos();
+        let sw = w0.sin();
+        let alpha = sw / 2.0 * 2.0f64.sqrt(); // S=1 gentle Baxandall slope
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+        let a0 = (a + 1.0) + (a - 1.0) * cw + two_sqrt_a_alpha;
+        Self {
+            b0: (a * ((a + 1.0) - (a - 1.0) * cw + two_sqrt_a_alpha)) / a0,
+            b1: (2.0 * a * ((a - 1.0) - (a + 1.0) * cw)) / a0,
+            b2: (a * ((a + 1.0) - (a - 1.0) * cw - two_sqrt_a_alpha)) / a0,
+            a1: (-2.0 * ((a - 1.0) + (a + 1.0) * cw)) / a0,
+            a2: ((a + 1.0) + (a - 1.0) * cw - two_sqrt_a_alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn peaking(sr: f64, freq: f64, q: f64, gain_db: f64) -> Self {
+        if gain_db.abs() < 0.05 {
+            return Self::identity();
+        }
+        let a = 10.0f64.powf(gain_db / 40.0);
+        let w0 = std::f64::consts::TAU * freq.clamp(60.0, sr * 0.42) / sr;
+        let cw = w0.cos();
+        let alpha = w0.sin() / (2.0 * q.clamp(0.3, 8.0));
+        let a0 = 1.0 + alpha / a;
+        Self {
+            b0: (1.0 + alpha * a) / a0,
+            b1: (-2.0 * cw) / a0,
+            b2: (1.0 - alpha * a) / a0,
+            a1: (-2.0 * cw) / a0,
+            a2: (1.0 - alpha / a) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    fn high_shelf(sr: f64, freq: f64, gain_db: f64) -> Self {
+        if gain_db.abs() < 0.05 {
+            return Self::identity();
+        }
+        let a = 10.0f64.powf(gain_db / 40.0);
+        let w0 = std::f64::consts::TAU * freq.clamp(1000.0, sr * 0.44) / sr;
+        let cw = w0.cos();
+        let sw = w0.sin();
+        let alpha = sw / 2.0 * 2.0f64.sqrt();
+        let two_sqrt_a_alpha = 2.0 * a.sqrt() * alpha;
+        let a0 = (a + 1.0) - (a - 1.0) * cw + two_sqrt_a_alpha;
+        Self {
+            b0: (a * ((a + 1.0) + (a - 1.0) * cw + two_sqrt_a_alpha)) / a0,
+            b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * cw)) / a0,
+            b2: (a * ((a + 1.0) + (a - 1.0) * cw - two_sqrt_a_alpha)) / a0,
+            a1: (2.0 * ((a - 1.0) - (a + 1.0) * cw)) / a0,
+            a2: ((a + 1.0) - (a - 1.0) * cw - two_sqrt_a_alpha) / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline(always)]
+    fn tick(&mut self, x: f64) -> f64 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
+/// Mk1.2 Baxandall Console 3-Band EQ (`"eq3"` / `"baxandall"`):
+/// smooth low shelf (`low_db`, `low_hz`), wide mid sculpt bell (`mid_db`, `mid_hz`, `mid_q`),
+/// and silky high shelf (`high_db`, `high_hz`) — ideal for sculpting the Studio Smile curve!
+struct Eq3BaxandallFx {
+    lo_l: Biquad,
+    lo_r: Biquad,
+    mid_l: Biquad,
+    mid_r: Biquad,
+    hi_l: Biquad,
+    hi_r: Biquad,
+}
+
+impl Eq3BaxandallFx {
+    fn new(slot: &FxSlot, sample_rate: u32) -> Self {
+        let sr = f64::from(sample_rate.max(8_000));
+        let low_db = slot
+            .params
+            .get("low_db")
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(-15.0, 15.0);
+        let low_hz = slot.params.get("low_hz").copied().unwrap_or(120.0);
+        let mid_db = slot
+            .params
+            .get("mid_db")
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(-15.0, 15.0);
+        let mid_hz = slot.params.get("mid_hz").copied().unwrap_or(1050.0);
+        let mid_q = slot.params.get("mid_q").copied().unwrap_or(0.72);
+        let high_db = slot
+            .params
+            .get("high_db")
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(-15.0, 15.0);
+        let high_hz = slot.params.get("high_hz").copied().unwrap_or(6500.0);
+        let lo = Biquad::low_shelf(sr, low_hz, low_db);
+        let mid = Biquad::peaking(sr, mid_hz, mid_q, mid_db);
+        let hi = Biquad::high_shelf(sr, high_hz, high_db);
+        Self {
+            lo_l: lo,
+            lo_r: lo,
+            mid_l: mid,
+            mid_r: mid,
+            hi_l: hi,
+            hi_r: hi,
+        }
+    }
+}
+
+impl TrackFx for Eq3BaxandallFx {
+    fn process_in_place(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        for i in 0..left.len().min(right.len()) {
+            let l = self
+                .hi_l
+                .tick(self.mid_l.tick(self.lo_l.tick(f64::from(left[i]))));
+            let r = self
+                .hi_r
+                .tick(self.mid_r.tick(self.lo_r.tick(f64::from(right[i]))));
+            left[i] = if l.is_finite() { l as f32 } else { 0.0 };
+            right[i] = if r.is_finite() { r as f32 } else { 0.0 };
+        }
+    }
+}
+
+/// Mk1.2 Psychoacoustic Silky Air Exciter & Organic Stereo Room-Air Bed (`"air_exciter"` / `"silk_air"`):
+/// generates non-harsh 6–18 kHz even-harmonic sheen from upper-mid content + blends an ultra-subtle
+/// stereo acoustic room-air floor (`room_air_db`, default `-48 dB`) so pure-Rust mixes live in real air!
+struct AirExciterFx {
+    amount: f32,
+    drive: f32,
+    room_air_lin: f32,
+    hp_a: f32,
+    lp_a: f32,
+    hp_l1: f32,
+    hp_l2: f32,
+    hp_r1: f32,
+    hp_r2: f32,
+    lp_l: f32,
+    lp_r: f32,
+    air_lp_l: f32,
+    air_lp_r: f32,
+    rng: audio_core::SeededRng,
+}
+
+impl AirExciterFx {
+    fn new(slot: &FxSlot, sample_rate: u32) -> Self {
+        let sr = sample_rate.max(8_000) as f32;
+        let hp_hz = slot
+            .params
+            .get("hp_hz")
+            .copied()
+            .unwrap_or(3600.0)
+            .clamp(1200.0, 10_000.0) as f32;
+        let amount = slot
+            .params
+            .get("amount")
+            .copied()
+            .unwrap_or(0.28)
+            .clamp(0.0, 1.5) as f32;
+        let drive = slot
+            .params
+            .get("drive")
+            .copied()
+            .unwrap_or(1.8)
+            .clamp(0.2, 6.0) as f32;
+        let room_air_db = slot
+            .params
+            .get("room_air_db")
+            .copied()
+            .unwrap_or(-48.0)
+            .clamp(-96.0, -24.0) as f32;
+        let room_air_lin = if room_air_db <= -90.0 {
+            0.0
+        } else {
+            10.0f32.powf(room_air_db / 20.0)
+        };
+        let hp_a = (1.0 - (-std::f32::consts::TAU * hp_hz / sr).exp()).clamp(0.02, 0.85);
+        let lp_a = (1.0 - (-std::f32::consts::TAU * 16_500.0f32.min(sr * 0.44) / sr).exp())
+            .clamp(0.1, 0.98);
+        Self {
+            amount,
+            drive,
+            room_air_lin,
+            hp_a,
+            lp_a,
+            hp_l1: 0.0,
+            hp_l2: 0.0,
+            hp_r1: 0.0,
+            hp_r2: 0.0,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            air_lp_l: 0.0,
+            air_lp_r: 0.0,
+            rng: audio_core::SeededRng::new(0xA1E0_0012),
+        }
+    }
+}
+
+impl TrackFx for AirExciterFx {
+    fn process_in_place(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        _sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        let mut active_env = 0.0f32;
+        for i in 0..left.len().min(right.len()) {
+            let l = left[i];
+            let r = right[i];
+            active_env = active_env * 0.997 + l.abs().max(r.abs()) * 0.003;
+
+            // 2-pole HPF isolates upper-mid/presence harmonics for clean excitation
+            self.hp_l1 += self.hp_a * (l - self.hp_l1);
+            let h1_l = l - self.hp_l1;
+            self.hp_l2 += self.hp_a * (h1_l - self.hp_l2);
+            let hi_l = h1_l - self.hp_l2;
+
+            self.hp_r1 += self.hp_a * (r - self.hp_r1);
+            let h1_r = r - self.hp_r1;
+            self.hp_r2 += self.hp_a * (h1_r - self.hp_r2);
+            let hi_r = h1_r - self.hp_r2;
+
+            // Gentle asymmetric even-harmonic tube sheen (zero metallic fuzz)
+            let sh_l = ((hi_l * self.drive + 0.06).tanh() - 0.06f32.tanh()) / self.drive.sqrt();
+            let sh_r = ((hi_r * self.drive + 0.06).tanh() - 0.06f32.tanh()) / self.drive.sqrt();
+            self.lp_l += self.lp_a * (sh_l - self.lp_l);
+            self.lp_r += self.lp_a * (sh_r - self.lp_r);
+
+            // Subtle program-gated stereo room-air floor (soft pink-tinted acoustic air, gated on silence!)
+            let mut air_l = 0.0f32;
+            let mut air_r = 0.0f32;
+            if self.room_air_lin > 0.0 {
+                let gate = (active_env * 40.0).clamp(0.0, 1.0);
+                let wl = self.rng.next_f32() * 2.0 - 1.0;
+                let wr = self.rng.next_f32() * 2.0 - 1.0;
+                self.air_lp_l += 0.35 * (wl - self.air_lp_l);
+                self.air_lp_r += 0.35 * (wr - self.air_lp_r);
+                // High-pass the room air gently so it adds silky shimmer without sub-rumble
+                air_l = (wl - self.air_lp_l) * self.room_air_lin * gate;
+                air_r = (wr - self.air_lp_r) * self.room_air_lin * gate;
+            }
+
+            left[i] = l + self.lp_l * self.amount + air_l;
+            right[i] = r + self.lp_r * self.amount + air_r;
+        }
+    }
+}
+
+/// Mk1.2 All-in-One Studio Mastering Strip (`"master_bus"` / `"studio_master"`):
+/// chains Baxandall `eq3` -> silky `air_exciter` -> warm `tape_glue` in one clean bus/track slot!
+struct MasterBusFx {
+    eq: Eq3BaxandallFx,
+    air: AirExciterFx,
+    glue: TapeGlueFx,
+}
+
+impl MasterBusFx {
+    fn new(slot: &FxSlot, sample_rate: u32) -> Self {
+        Self {
+            eq: Eq3BaxandallFx::new(slot, sample_rate),
+            air: AirExciterFx::new(slot, sample_rate),
+            glue: TapeGlueFx::new(slot, sample_rate),
+        }
+    }
+}
+
+impl TrackFx for MasterBusFx {
+    fn process_in_place(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    ) {
+        self.eq.process_in_place(left, right, sidechain);
+        self.air.process_in_place(left, right, sidechain);
+        self.glue.process_in_place(left, right, sidechain);
     }
 }
