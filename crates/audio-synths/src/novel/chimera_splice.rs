@@ -446,15 +446,25 @@ pub fn analyze_acoustic_dna(
     };
     let mut pitch_contour_semis = [0.0f32; CHIMERA_FRAMES];
     let mut dev_acc = 0.0f32;
+    let mut valid_count = 0.0f32;
     for f in 0..CHIMERA_FRAMES {
         if frame_f0s[f] > 30.0 {
-            let semi = (12.0 * (frame_f0s[f] / detected_f0_hz).log2()).clamp(-6.0, 6.0);
+            let semi = (12.0 * (frame_f0s[f] / detected_f0_hz).log2()).clamp(-2.0, 2.0);
             pitch_contour_semis[f] = semi;
-            dev_acc += semi.abs();
+            dev_acc += semi;
+            valid_count += 1.0;
         }
     }
-    let mean_dev_semis = dev_acc / CHIMERA_FRAMES as f32;
-    let vibrato_depth_cents = (mean_dev_semis * 28.0).clamp(4.0, 35.0);
+    // Mk1.1 Intonation Fix: zero-center pitch contour so bred Chimera never inherits a static off-key offset!
+    if valid_count > 0.0 {
+        let mean_semi = dev_acc / valid_count;
+        for s in &mut pitch_contour_semis {
+            *s = (*s - mean_semi).clamp(-0.45, 0.45);
+        }
+    }
+    let mean_dev_semis =
+        pitch_contour_semis.iter().map(|s| s.abs()).sum::<f32>() / CHIMERA_FRAMES as f32;
+    let vibrato_depth_cents = (mean_dev_semis * 24.0).clamp(4.0, 18.0);
     let vibrato_hz = 4.8;
 
     // 3. Gene 3 & Gene 4: 4096-pt realfft averaged magnitude spectrum -> Cepstral Body + Harmonics
@@ -549,17 +559,36 @@ pub fn analyze_acoustic_dna(
             harmonic_amps[i] = 0.18 / ((i + 1) as f32).powf(1.3);
         }
     }
-    // Sort harmonics ascending by ratio for clean additive readout
+    // Sort harmonics ascending by ratio, pin fundamental ratio[0] = 1.0 (Mk1.1 Intonation Lock!),
+    // and ensure fundamental carries strong anchor amplitude so bred Chimeras always track MIDI pitch!
     let mut pairs: [(f32, f32); CHIMERA_HARMONICS] = [(1.0, 0.0); CHIMERA_HARMONICS];
     for i in 0..CHIMERA_HARMONICS {
         pairs[i] = (harmonic_ratios[i], harmonic_amps[i]);
     }
     pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for i in 0..CHIMERA_HARMONICS {
-        harmonic_ratios[i] = pairs[i].0;
-        harmonic_amps[i] = pairs[i].1;
+    let fund_anchor = pairs
+        .iter()
+        .filter(|(r, _)| *r >= 0.72 && *r <= 1.38)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(r, _)| *r)
+        .unwrap_or(1.0);
+    for (i, (r, a)) in pairs.iter().enumerate() {
+        if i == 0 {
+            harmonic_ratios[0] = 1.0;
+            harmonic_amps[0] = a.max(0.88);
+        } else {
+            let norm_r = (r / fund_anchor).clamp(1.0, 24.0);
+            let nearest = norm_r.round().max(2.0);
+            let snapped = if (norm_r - nearest).abs() < 0.14 {
+                norm_r * 0.25 + nearest * 0.75
+            } else {
+                norm_r
+            };
+            harmonic_ratios[i] = snapped;
+            harmonic_amps[i] = *a;
+        }
     }
-    let phase_roughness = (inharm_acc / (CHIMERA_HARMONICS as f32 * 0.35)).clamp(0.04, 0.95);
+    let phase_roughness = (inharm_acc / (CHIMERA_HARMONICS as f32 * 0.35)).clamp(0.04, 0.55);
 
     AcousticDna {
         label,
@@ -601,19 +630,22 @@ pub fn breed_chimera_genome(
             *x = (*x + (rng.next_f32() - 0.5) * 0.35 * mut_r).clamp(0.0, 1.0);
         }
         for x in &mut pitch_contour_semis {
-            *x = (*x + (rng.next_f32() - 0.5) * 0.6 * mut_r).clamp(-6.0, 6.0);
+            *x = (*x + (rng.next_f32() - 0.5) * 0.25 * mut_r).clamp(-0.45, 0.45);
         }
         for x in &mut spectral_envelope {
             *x = (*x + (rng.next_f32() - 0.5) * 0.3 * mut_r).clamp(0.05, 1.0);
         }
         for i in 1..CHIMERA_HARMONICS {
             harmonic_ratios[i] = (harmonic_ratios[i]
-                * (1.0 + (rng.next_f32() - 0.5) * 0.08 * mut_r))
-                .clamp(0.5, 26.0);
+                * (1.0 + (rng.next_f32() - 0.5) * 0.04 * mut_r))
+                .clamp(1.0, 24.0);
             harmonic_amps[i] =
-                (harmonic_amps[i] * (1.0 + (rng.next_f32() - 0.5) * 0.45 * mut_r)).clamp(0.01, 1.0);
+                (harmonic_amps[i] * (1.0 + (rng.next_f32() - 0.5) * 0.40 * mut_r)).clamp(0.01, 1.0);
         }
     }
+    // Always lock Gene 4 fundamental to 1.0 so bred instruments stay dead-in-tune!
+    harmonic_ratios[0] = 1.0;
+    harmonic_amps[0] = harmonic_amps[0].max(0.88);
 
     let mut g = ChimeraGenome {
         name: name.into(),
@@ -648,6 +680,7 @@ struct ChimeraVoice {
     env: Dahdsr,
     time_s: f32,
     phases: [f32; CHIMERA_HARMONICS],
+    phases_det: [f32; CHIMERA_HARMONICS],
     vib_phase: f32,
     noise_lp: f32,
     noise_hp: f32,
@@ -664,6 +697,7 @@ impl ChimeraVoice {
             env: Dahdsr::new(),
             time_s: 0.0,
             phases: [0.0; CHIMERA_HARMONICS],
+            phases_det: [0.0; CHIMERA_HARMONICS],
             vib_phase: 0.0,
             noise_lp: 0.0,
             noise_hp: 0.0,
@@ -677,6 +711,7 @@ impl ChimeraVoice {
         self.env = Dahdsr::new();
         self.time_s = 0.0;
         self.phases.fill(0.0);
+        self.phases_det.fill(0.0);
         self.vib_phase = 0.0;
         self.noise_lp = 0.0;
         self.noise_hp = 0.0;
@@ -791,7 +826,10 @@ impl ChimeraSpliceSynth {
         v.vib_phase = 0.0;
         v.rng = SeededRng::new(seed ^ (slot as u64).wrapping_mul(0x9E37_79B9));
         for ph in &mut v.phases {
-            *ph = v.rng.next_f32() * self.harmonic_roughness * 0.4;
+            *ph = v.rng.next_f32() * self.harmonic_roughness * 0.35;
+        }
+        for ph in &mut v.phases_det {
+            *ph = v.rng.next_f32();
         }
         let ep = DahdsrParams {
             attack_s: self.attack_s,
@@ -1040,31 +1078,41 @@ impl UniversalSynth for ChimeraSpliceSynth {
                     if amp0 < 1e-4 {
                         continue;
                     }
-                    // Roughness gently stretches upper partials away from pure integers
+                    // Mk1.1 Lush Studio Unison + Acoustic High-Partial Damping:
+                    // Fundamental (h=0) stays razor-locked in tune; upper harmonics bloom with gentle
+                    // ±5.5¢ stereo chorusing and warm exponential damping over sustain!
                     let raw_ratio = self.genome.harmonic_ratios[h];
-                    let stretched = raw_ratio
-                        * (1.0
-                            + self.harmonic_roughness
-                                * 0.025
-                                * (h as f32)
-                                * ((h as f32) * 1.7).sin());
+                    let stretched = if h == 0 {
+                        1.0
+                    } else {
+                        raw_ratio
+                            * (1.0
+                                + self.harmonic_roughness
+                                    * 0.014
+                                    * (h as f32)
+                                    * ((h as f32) * 1.7).sin())
+                    };
                     let hz = base_hz * stretched;
                     if hz >= nyq {
                         continue;
                     }
+                    let detune =
+                        1.0 + 0.0032 * self.stereo_spread * if h % 2 == 0 { 1.0 } else { -1.0 };
                     v.phases[h] = (v.phases[h] + hz * inv_sr).fract();
+                    v.phases_det[h] = (v.phases_det[h] + hz * detune * inv_sr).fract();
                     let body_gain = self.genome.sample_body_gain(hz, self.body_shift_oct);
                     let shaped_body = 1.0 - self.body_depth + self.body_depth * body_gain;
-                    // Natural high-partial damping over sustain time (organic decay)
-                    let partial_decay = (-v.time_s * 0.08 * (h as f32)).exp();
-                    let s = (v.phases[h] * TAU).sin() * amp0 * shaped_body * partial_decay * 0.24;
+                    let partial_decay = (-v.time_s * 0.22 * (h as f32)).exp();
+                    let scale = amp0 * shaped_body * partial_decay * 0.22;
+                    let s_main = (v.phases[h] * TAU).sin() * scale;
+                    let s_uni = (v.phases_det[h] * TAU).sin() * scale * (0.45 * self.stereo_spread);
 
-                    let pan = (((h as f32) * 1.618_034).sin()) * self.stereo_spread;
+                    let pan = (((h as f32) * 1.618_034).sin()) * self.stereo_spread * 0.85;
                     let ang = (pan * 0.5 + 0.5) * (PI * 0.5);
-                    vl += s * ang.cos();
-                    vr += s * ang.sin();
+                    vl += s_main * ang.cos() + s_uni * ang.sin();
+                    vr += s_main * ang.sin() + s_uni * ang.cos();
                     body_acc += body_gain;
-                    ov_acc += s.abs();
+                    ov_acc += s_main.abs();
                 }
 
                 g_bo = g_bo.max(body_acc / CHIMERA_HARMONICS as f32);

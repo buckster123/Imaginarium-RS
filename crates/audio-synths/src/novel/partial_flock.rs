@@ -452,9 +452,18 @@ impl PartialFlockSynth {
                 b.pan_vel += (well_pan - b.pan) * self.well_strength * 2.4 * dt_ctrl;
             }
 
-            // 5. Zero-EQ Spectral Anti-Collision Repulsor Field (sidechain FFT peaks + manual wall)
+            // 5. Zero-EQ Spectral Anti-Collision Repulsor Field (Mk1.1 Intonation-Safe Carving):
+            //    Strongly ducks colliding partials in amplitude (up to -14 dB clean pocket!) while
+            //    keeping fundamental/low-rank partials locked in tune so sustained chords stay lush & musical!
             let mut rep_atten = 1.0f32;
             let mut rep_force = 0.0f32;
+            let pitch_nudge_scale = if b.harmonic_rank <= 2 {
+                0.08
+            } else if b.harmonic_rank <= 4 {
+                0.28
+            } else {
+                0.65
+            };
             if self.repulsor_strength > 0.01 {
                 for p in 0..self.repulsor_peak_count {
                     let pk_log2 = self.repulsor_peaks_log2[p];
@@ -464,11 +473,16 @@ impl PartialFlockSynth {
                     if d2 < rep_w2 * 9.0 {
                         let sign = if d >= 0.0 { 1.0 } else { -1.0 };
                         let falloff = (-d2 / (2.0 * rep_w2)).exp();
-                        rep_force += sign * self.repulsor_strength * pk_w * 42.0 * falloff
-                            / (d.abs() + 0.04);
+                        rep_force += sign
+                            * pitch_nudge_scale
+                            * self.repulsor_strength
+                            * pk_w
+                            * 18.0
+                            * falloff
+                            / (d.abs() + 0.06);
                         rep_atten *= 1.0
-                            - (0.55 * self.repulsor_strength * pk_w.min(1.0) * falloff)
-                                .clamp(0.0, 0.72);
+                            - (0.78 * self.repulsor_strength * pk_w.min(1.0) * falloff)
+                                .clamp(0.0, 0.84);
                     }
                 }
                 if let Some(m_log2) = manual_repulsor_log2 {
@@ -478,9 +492,10 @@ impl PartialFlockSynth {
                         let sign = if d >= 0.0 { 1.0 } else { -1.0 };
                         let falloff = (-d2 / (2.0 * rep_w2)).exp();
                         rep_force +=
-                            sign * self.repulsor_strength * 36.0 * falloff / (d.abs() + 0.04);
+                            sign * pitch_nudge_scale * self.repulsor_strength * 16.0 * falloff
+                                / (d.abs() + 0.06);
                         rep_atten *=
-                            1.0 - (0.52 * self.repulsor_strength * falloff).clamp(0.0, 0.68);
+                            1.0 - (0.75 * self.repulsor_strength * falloff).clamp(0.0, 0.82);
                     }
                 }
             }
