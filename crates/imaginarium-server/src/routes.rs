@@ -47,6 +47,7 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/videos/edits", post(video_edit))
         .route("/v1/videos/extensions", post(video_extend))
         .route("/v1/videos/extract-frame", post(video_extract_frame))
+        .route("/v1/videos/qa", post(video_qa_handler))
         .route("/v1/audio/analyze", post(audio_analyze))
         .route("/v1/audio/slice", post(audio_slice))
         .route("/v1/audio/speech", post(audio_speech))
@@ -113,6 +114,10 @@ async fn models(State(state): State<AppState>) -> impl IntoResponse {
         obj.insert(
             "svg".into(),
             json!(imaginarium_core::detect_svg_renderer(&state.cfg)),
+        );
+        obj.insert(
+            "video_qa".into(),
+            json!(imaginarium_core::detect_video_qa_capability(&state.cfg)),
         );
     }
     Json(doc)
@@ -1128,6 +1133,63 @@ async fn video_extract_frame(
         Ok(Ok(job)) => Json(job).into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn video_qa_handler(
+    State(state): State<AppState>,
+    identity: Option<axum::Extension<imaginarium_core::AuthIdentity>>,
+    Json(body): Json<imaginarium_core::VideoQaRequest>,
+) -> Response {
+    let want_vlm = body
+        .escalate_vlm
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || state
+            .cfg
+            .video_qa
+            .escalate_vlm_model
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty());
+    if want_vlm {
+        if let Some(axum::Extension(id)) = identity {
+            if !id.scope.allows(TokenScope::Write) {
+                return err_response(
+                    StatusCode::FORBIDDEN,
+                    "video QA with VLM escalation requires write scope (makes a Google Gemini API call)",
+                );
+            }
+        }
+    }
+    let (vid_path, _vid_id) =
+        match resolve_remote_library_ref(&body.video, &state.cfg.library_dir()) {
+            Ok(v) => v,
+            Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+        };
+    let ref_path = match body.reference_video.as_deref() {
+        Some(r) if !r.trim().is_empty() => {
+            match resolve_remote_library_ref(r, &state.cfg.library_dir()) {
+                Ok((p, _)) => Some(p),
+                Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+            }
+        }
+        _ => None,
+    };
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match imaginarium_core::run_video_qa(
+        &state.cfg,
+        &vid_path,
+        ref_path.as_deref(),
+        &body,
+        Some(&jobs),
+    )
+    .await
+    {
+        Ok(report) => Json(json!({ "ok": true, "report": report })).into_response(),
+        Err(e) => client_err(e),
     }
 }
 

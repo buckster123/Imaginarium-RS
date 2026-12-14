@@ -391,6 +391,25 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_video_qa",
+            "Run the 3-tier Video Quality & Motion Gate on a generated clip ($0.00 local Tier 0 pure-Rust optical-flow motion-guide matcher + temporal stability/freeze/jump detector; optional Tier 1 Vast.ai V-JEPA 2 GPU sidecar physics surprise when IMAGINARIUM_JEPA_URL is set; optional Tier 2 Gemini Flash 4-frame semantic judge when escalate_vlm is requested). Returns structured accept|retry|escalate_to_vlm verdict.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "video": { "type": "string", "description": "Target clip: library:{job_id}, bare job_id, or local video path (local MCP)" },
+                    "reference_video": { "type": "string", "description": "Optional reference clip (e.g. Blender motion_guide) for texture-invariant camera & spatial motion matching" },
+                    "prompt": { "type": "string", "description": "Optional generation prompt (used only when Tier 2 VLM escalation runs)" },
+                    "sample_frames": { "type": "integer", "minimum": 16, "maximum": 64, "default": 32, "description": "Frames sampled by Tier 1 V-JEPA 2 sidecar (16..=64)" },
+                    "min_motion_similarity": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Override minimum motion_similarity when reference_video is provided" },
+                    "min_stability_score": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Override minimum Tier 0 temporal stability_score" },
+                    "min_physics_score": { "type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Override minimum Tier 1 V-JEPA 2 physics_score" },
+                    "escalate_vlm": { "type": "string", "description": "Optional Tier 2 Gemini VLM model (e.g. 'gemini-3.8-flash') for borderline/failed clips" },
+                    "always_run_vlm": { "type": "boolean", "default": false, "description": "Force Tier 2 VLM check even when Tier 0/1 clearly pass" }
+                },
+                "required": ["video"]
+            }),
+        ),
+        tool(
             "imaginarium_job_status",
             "One-shot status for a local job_id (polls upstream if pending).",
             json!({

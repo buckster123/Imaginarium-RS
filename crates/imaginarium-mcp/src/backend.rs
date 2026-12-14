@@ -60,6 +60,8 @@ pub trait Backend: Send + Sync {
     async fn slice_audio(&self, args: &Value) -> Result<Value>;
     /// Extract a lossless PNG frame (first/last/timestamp) into the media library.
     async fn extract_frame(&self, args: &Value) -> Result<Value>;
+    /// Run the 3-tier Video Quality & Motion Gate (`imaginarium_video_qa`).
+    async fn video_qa(&self, args: &Value) -> Result<Value>;
     /// Publish a local LAN Screening Room batch.
     async fn review_create(&self, args: &Value) -> Result<Value>;
     /// Check or wait for a Screening Room verdict.
@@ -184,6 +186,10 @@ impl Backend for LocalBackend {
             obj.insert(
                 "svg".into(),
                 json!(imaginarium_core::detect_svg_renderer(&self.cfg)),
+            );
+            obj.insert(
+                "video_qa".into(),
+                json!(imaginarium_core::detect_video_qa_capability(&self.cfg)),
             );
         }
         Ok(doc)
@@ -933,6 +939,32 @@ impl Backend for LocalBackend {
         Ok(job_json(r))
     }
 
+    async fn video_qa(&self, args: &Value) -> Result<Value> {
+        let req: imaginarium_core::VideoQaRequest =
+            serde_json::from_value(args.clone()).context("invalid imaginarium_video_qa payload")?;
+        let vid_path =
+            imaginarium_core::resolve_local_or_library_video(&req.video, &self.library.root)
+                .map_err(|e| anyhow!(e))?;
+        let ref_path = match req.reference_video.as_deref() {
+            Some(r) if !r.trim().is_empty() => Some(
+                imaginarium_core::resolve_local_or_library_video(r, &self.library.root)
+                    .map_err(|e| anyhow!(e))?,
+            ),
+            _ => None,
+        };
+        let jobs = self.jobs()?;
+        let report = imaginarium_core::run_video_qa(
+            &self.cfg,
+            &vid_path,
+            ref_path.as_deref(),
+            &req,
+            Some(&jobs),
+        )
+        .await
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "report": report }))
+    }
+
     async fn review_create(&self, args: &Value) -> Result<Value> {
         let req: imaginarium_core::reviews::CreateReviewRequest =
             serde_json::from_value(args.clone())
@@ -1183,6 +1215,10 @@ impl Backend for ProxyBackend {
 
     async fn extract_frame(&self, args: &Value) -> Result<Value> {
         self.post("/v1/videos/extract-frame", args.clone()).await
+    }
+
+    async fn video_qa(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/videos/qa", args.clone()).await
     }
 
     async fn review_create(&self, args: &Value) -> Result<Value> {

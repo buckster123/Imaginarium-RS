@@ -97,6 +97,7 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         "imaginarium_analyze_audio" => backend.analyze_audio(args).await,
         "imaginarium_slice_audio" => backend.slice_audio(args).await,
         "imaginarium_extract_frame" => backend.extract_frame(args).await,
+        "imaginarium_video_qa" => backend.video_qa(args).await,
         "imaginarium_job_status" => {
             let job_id = args["job_id"]
                 .as_str()

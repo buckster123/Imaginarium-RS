@@ -462,6 +462,37 @@ enum VideoCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Run 3-tier Video Quality & Motion Gate ($0 Tier 0 optical flow + optional Tier 1 V-JEPA 2 sidecar + optional Tier 2 VLM)
+    Qa {
+        /// Target video path, library:{job_id}, or bare job_id
+        video: String,
+        /// Optional reference clip (e.g. Blender motion_guide) for trajectory alignment
+        #[arg(long = "ref-video")]
+        reference_video: Option<String>,
+        /// Optional prompt text (used only when --escalate-vlm fires)
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Frames sampled by Tier 1 V-JEPA 2 sidecar (16..=64)
+        #[arg(long)]
+        sample_frames: Option<u32>,
+        /// Override minimum motion_similarity threshold
+        #[arg(long = "min-motion")]
+        min_motion_similarity: Option<f32>,
+        /// Override minimum Tier 0 stability_score threshold
+        #[arg(long = "min-stability")]
+        min_stability_score: Option<f32>,
+        /// Override minimum Tier 1 physics_score threshold
+        #[arg(long = "min-physics")]
+        min_physics_score: Option<f32>,
+        /// Optional Tier 2 VLM model (e.g. gemini-3.8-flash) for borderline/failed clips
+        #[arg(long = "escalate-vlm")]
+        escalate_vlm: Option<String>,
+        /// Force Tier 2 VLM even when Tier 0/1 pass
+        #[arg(long)]
+        always_run_vlm: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// One-shot status poll (also checks upstream if pending)
     Status {
         job_id: String,
@@ -1589,6 +1620,63 @@ async fn main() -> Result<()> {
                     )
                     .context("extract frame failed")?;
                     print_job_result(&result, *json)?;
+                }
+                VideoCmd::Qa {
+                    video,
+                    reference_video,
+                    prompt,
+                    sample_frames,
+                    min_motion_similarity,
+                    min_stability_score,
+                    min_physics_score,
+                    escalate_vlm,
+                    always_run_vlm,
+                    json,
+                } => {
+                    let lib_root = cfg.library_dir();
+                    let vid_path =
+                        imaginarium_core::resolve_local_or_library_video(video, &lib_root)?;
+                    let ref_path = match reference_video.as_deref() {
+                        Some(r) if !r.trim().is_empty() => Some(
+                            imaginarium_core::resolve_local_or_library_video(r, &lib_root)?,
+                        ),
+                        _ => None,
+                    };
+                    let store = JobStore::open(&cfg.db_path())?;
+                    let req = imaginarium_core::VideoQaRequest {
+                        video: video.clone(),
+                        reference_video: reference_video.clone(),
+                        prompt: prompt.clone(),
+                        sample_frames: *sample_frames,
+                        min_motion_similarity: *min_motion_similarity,
+                        min_stability_score: *min_stability_score,
+                        min_physics_score: *min_physics_score,
+                        escalate_vlm: escalate_vlm.clone(),
+                        always_run_vlm: *always_run_vlm,
+                    };
+                    let report = imaginarium_core::run_video_qa(
+                        &cfg,
+                        &vid_path,
+                        ref_path.as_deref(),
+                        &req,
+                        Some(&store),
+                    )
+                    .await?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&report)?);
+                    } else {
+                        println!("{}", report.summary);
+                        println!(
+                            "  tiers={}  ms={}  dur={:.2}s  glitches={:?}",
+                            report.tiers_executed.join("+"),
+                            report.inference_ms,
+                            report.duration_s,
+                            report.glitch_timestamps_s
+                        );
+                    }
+                    if !report.passed {
+                        std::process::exit(2);
+                    }
                 }
                 VideoCmd::Status { job_id, json } => {
                     let store = JobStore::open(&cfg.db_path())?;
