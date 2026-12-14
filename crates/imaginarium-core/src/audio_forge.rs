@@ -76,10 +76,126 @@ pub struct ForgeAuditionLibraryResult {
     pub spectrogram_local_path: Option<String>,
 }
 
-/// Open the Audio Forge project store under `{data_home}/audio-forge`.
+/// Open the Audio Forge project store under `{data_home}/audio-forge` and ensure
+/// all Phase 4 built-in synths (`Forge-37`, `Macro-24`, `LiveDsp`, `SoundFont`) and
+/// `fundsp` FX + sidechains are registered with `audio-core`.
 pub fn open_forge_store(cfg: &Config) -> Result<AudioForgeStore> {
+    audio_synths::register_builtin_synths();
     AudioForgeStore::open(cfg.data_home.join("audio-forge"))
         .map_err(|e| Error::other(format!("open audio-forge store: {e}")))
+}
+
+/// Result of hot-evaluating a Live Runtime DSP script onto an Audio Forge track.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeLiveDspResult {
+    pub project_id: String,
+    pub track_id: String,
+    pub script: String,
+    pub ast_nodes: usize,
+    pub manifest: audio_core::InstrumentManifest,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audition: Option<ForgeAuditionLibraryResult>,
+}
+
+/// Smoothly morph two named `Forge-37` presets (`alpha` in `0.0..=1.0`) and mount
+/// the resulting `NativeSynth` patch onto `track_id`.
+pub fn morph_forge37_into_track(
+    cfg: &Config,
+    project_id: &str,
+    track_id: &str,
+    preset_a: &str,
+    preset_b: &str,
+    alpha: f64,
+) -> Result<audio_synths::Forge37Params> {
+    let morphed =
+        audio_synths::morph_forge37_presets(preset_a, preset_b, alpha).ok_or_else(|| {
+            Error::invalid_mode(format!(
+                "unknown Forge-37 preset in morph ('{preset_a}' -> '{preset_b}')"
+            ))
+        })?;
+    let store = open_forge_store(cfg)?;
+    store
+        .apply_commands(
+            project_id,
+            audio_core::Actor::Agent,
+            vec![audio_core::AudioCommand::CreateTrack {
+                track_id: track_id.to_string(),
+                name: format!("Forge-37 ({preset_a}->{preset_b} {:.0}%)", alpha * 100.0),
+                source: audio_core::SoundSource::NativeSynth {
+                    model_id: "forge37".into(),
+                    preset: None,
+                    params: morphed.to_param_map(),
+                },
+                bus_id: None,
+            }],
+        )
+        .map_err(|e| Error::other(format!("mount morphed Forge-37 preset: {e}")))?;
+    Ok(morphed)
+}
+
+/// Validate, compile, and mount a sandboxed Live Runtime DSP algebraic script onto
+/// `track_id`, returning its auto-extracted `InstrumentManifest` and optional sub-50ms audition.
+#[allow(clippy::too_many_arguments)]
+pub fn eval_live_dsp_on_track(
+    cfg: &Config,
+    project_id: &str,
+    track_id: &str,
+    script: &str,
+    params: BTreeMap<String, f64>,
+    run_audition: bool,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<ForgeLiveDspResult> {
+    let compiled = audio_synths::compile_dsp_script(script)
+        .map_err(|e| Error::invalid_mode(format!("live DSP script compile error: {e}")))?;
+    let ast_nodes = compiled.node_count();
+    let mut merged = compiled.params.clone();
+    for (k, v) in params {
+        merged.insert(k, v);
+    }
+    let synth = audio_synths::LiveDspSynth::compile(script, &merged, 42)
+        .map_err(|e| Error::other(format!("init live DSP synth: {e}")))?;
+    let manifest = audio_core::UniversalSynth::manifest(&synth);
+
+    let store = open_forge_store(cfg)?;
+    store
+        .apply_commands(
+            project_id,
+            audio_core::Actor::Agent,
+            vec![audio_core::AudioCommand::CreateTrack {
+                track_id: track_id.to_string(),
+                name: format!("Live DSP ({track_id})"),
+                source: audio_core::SoundSource::LiveDsp {
+                    script: script.trim().to_string(),
+                    params: merged,
+                },
+                bus_id: None,
+            }],
+        )
+        .map_err(|e| Error::other(format!("mount LiveDsp track '{track_id}': {e}")))?;
+
+    let audition = if run_audition {
+        Some(audition_track_to_library(
+            cfg,
+            project_id,
+            track_id,
+            &AuditionRequest::default(),
+            false,
+            library,
+            jobs,
+        )?)
+    } else {
+        None
+    };
+
+    Ok(ForgeLiveDspResult {
+        project_id: project_id.to_string(),
+        track_id: track_id.to_string(),
+        script: script.trim().to_string(),
+        ast_nodes,
+        manifest,
+        audition,
+    })
 }
 
 /// Render an Audio Forge project deterministically at 48 kHz stereo 24-bit WAV and

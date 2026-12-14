@@ -123,3 +123,40 @@ pub trait UniversalSynth: Send {
     /// Reset all voices, envelopes, and filter states cleanly for deterministic re-renders.
     fn reset(&mut self);
 }
+
+/// Stereo track/bus effect processor with optional latency-aligned sidechain key input.
+pub trait TrackFx: Send {
+    fn process_in_place(
+        &mut self,
+        left: &mut [f32],
+        right: &mut [f32],
+        sidechain: Option<(&[f32], &[f32])>,
+    );
+}
+
+/// Pluggable factory registered by `crates/audio-synths` (and future `crates/audio-clap`)
+/// so `audio-core` can instantiate native VA synths, live DSP scripts, SoundFonts, and
+/// `fundsp` FX without circular crate dependencies.
+pub trait AudioPluginFactory: Send + Sync {
+    fn build_synth(
+        &self,
+        project: &crate::types::AudioProject,
+        track: &crate::types::Track,
+        project_dir: &std::path::Path,
+    ) -> Option<anyhow::Result<Box<dyn UniversalSynth>>>;
+
+    fn build_fx(&self, slot: &crate::types::FxSlot, sample_rate: u32) -> Option<Box<dyn TrackFx>>;
+}
+
+static PLUGIN_FACTORY: std::sync::OnceLock<Box<dyn AudioPluginFactory>> =
+    std::sync::OnceLock::new();
+
+/// Register the workspace's synth & FX factory (idempotent; first registration wins).
+pub fn register_plugin_factory(factory: Box<dyn AudioPluginFactory>) {
+    let _ = PLUGIN_FACTORY.set(factory);
+}
+
+/// Access the registered plugin factory, if any.
+pub fn plugin_factory() -> Option<&'static dyn AudioPluginFactory> {
+    PLUGIN_FACTORY.get().map(|b| b.as_ref())
+}

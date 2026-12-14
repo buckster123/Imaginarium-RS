@@ -1,0 +1,529 @@
+//! Automated DSP Verification Harness (`AUDIO_FORGE_VA_SYNTH_ADDENDUM.md` §5).
+//!
+//! 4 mandatory mathematical DSP gates + Phase 4 Exit Gate integration test:
+//! 1. Aliasing Floor Test (`realfft`): 1760 Hz sawtooth + Hard Sync @ 48 kHz (4x OS) < -75 dBc.
+//! 2. Filter Slope Verification (`realfft`): `ZdfLadder` @ 1000 Hz matches -6/-12/-18/-24 dB/oct (±1.5 dB).
+//! 3. Self-Oscillation Chromatic Tracking (`pitch-core` SWIPE'): C2 -> C5 within ±3 cents.
+//! 4. Chaos Stability Torture Test: 10s maxed feedback/multidrive/res + 1 kHz FM -> 0 NaN/Inf, |DC| < 0.02.
+//! 5. Phase 4 Exit Gate: Live Runtime DSP script synth + Macro-24 + Kick-to-Forge37 sidechain ducking!
+
+use audio_core::{
+    render_project_with_buffers, Actor, Adsr, AudioCommand, AudioForgeStore, BasicSynthWaveform,
+    FxSlot, NoteEvent, Pattern, RenderOptions, SoundSource, UniversalSynth, CANONICAL_SAMPLE_RATE,
+};
+use audio_synths::primitives::{MorphVco, NoiseGen, Oversampler4x, ZdfLadder};
+use audio_synths::{
+    morph_forge37_presets, register_builtin_synths, Forge37Params, Forge37Synth, LiveDspSynth,
+    MacroSynth24,
+};
+use pitch_core::{PitchTracker, PraatAcEstimator};
+use realfft::RealFftPlanner;
+
+/// Gate 1: Aliasing Floor Test (`realfft`) — 1760 Hz PolyBLEP sawtooth + Hard Sync sweep
+/// running inside 4x oversampling @ 48 kHz must keep non-harmonic alias spurs < -75 dBc!
+#[test]
+fn gate1_aliasing_floor_below_minus_75_dbc() {
+    let sr = f64::from(CANONICAL_SAMPLE_RATE);
+    let os_sr = sr * 4.0;
+    let fft_len = 16_384usize;
+    let warmup = 1024usize;
+    let f0 = 1760.0f64;
+
+    let mut osc1 = MorphVco::new(42);
+    let mut osc2 = MorphVco::new(99);
+    let mut os = Oversampler4x::new();
+
+    // Test both pure 1760 Hz sawtooth AND 1760 Hz leader hard-syncing a 2640 Hz follower!
+    for &(label, hard_sync, f2) in &[
+        ("saw_1760hz", false, 1760.0),
+        ("hard_sync_1760_2640hz", true, 2640.0),
+    ] {
+        osc1.reset(42);
+        osc2.reset(99);
+        os.reset();
+        let mut samples = Vec::with_capacity(fft_len);
+
+        for idx in 0..(warmup + fft_len) {
+            let mut y = [0.0f64; 4];
+            for slot in &mut y {
+                let (o1, _, wrap1) = osc1.tick(f0, 0.0, 0.3333, 0.0, os_sr, None);
+                if hard_sync {
+                    let (o2, _, _) = osc2.tick(f2, 0.0, 0.3333, 0.0, os_sr, wrap1);
+                    *slot = o2;
+                } else {
+                    *slot = o1;
+                }
+            }
+            let out = os.decimate_4(y[0], y[1], y[2], y[3]);
+            if idx >= warmup {
+                samples.push(out as f32);
+            }
+        }
+
+        // Apply Blackman-Harris window (sidelobes < -92 dB so measurement floor is ultra-clean!)
+        let mut windowed = vec![0.0f32; fft_len];
+        for (i, &s) in samples.iter().enumerate() {
+            let w = blackman_harris(i, fft_len);
+            windowed[i] = s * w;
+        }
+        let mut planner = RealFftPlanner::<f32>::new();
+        let r2c = planner.plan_fft_forward(fft_len);
+        let mut spectrum = r2c.make_output_vec();
+        r2c.process(&mut windowed, &mut spectrum).unwrap();
+
+        let mags: Vec<f64> = spectrum
+            .iter()
+            .map(|c| (f64::from(c.re) * f64::from(c.re) + f64::from(c.im) * f64::from(c.im)).sqrt())
+            .collect();
+        let bin_hz = sr / fft_len as f64;
+        let fund_bin = (f0 / bin_hz).round() as usize;
+        let fund_peak = mags[fund_bin.saturating_sub(3)..=(fund_bin + 3)]
+            .iter()
+            .copied()
+            .fold(0.0f64, f64::max);
+
+        // Find worst non-harmonic alias spur across 200 Hz .. 20_000 Hz (skipping ±6 bins around harmonics k*f0)
+        let mut max_spur = 1e-12f64;
+        let mut worst_hz = 0.0f64;
+        let max_bin = ((20_000.0 / bin_hz) as usize).min(mags.len() - 1);
+        for (b, &m) in mags.iter().enumerate().take(max_bin).skip(70) {
+            let hz = b as f64 * bin_hz;
+            let nearest_harm = (hz / f0).round().max(1.0) * f0;
+            if (hz - nearest_harm).abs() < bin_hz * 8.0 {
+                continue;
+            }
+            if m > max_spur {
+                max_spur = m;
+                worst_hz = hz;
+            }
+        }
+        let spur_dbc = 20.0 * (max_spur / fund_peak.max(1e-12)).log10();
+        eprintln!(
+            "[Gate 1] {label}: worst non-harmonic alias = {spur_dbc:.1} dBc at {worst_hz:.1} Hz"
+        );
+        assert!(
+            spur_dbc < -75.0,
+            "Gate 1 FAILED for {label}: alias spur {spur_dbc:.1} dBc at {worst_hz:.1} Hz (limit < -75 dBc)"
+        );
+    }
+}
+
+/// Gate 2: Filter Slope Verification (`realfft`) — white noise through `ZdfLadder` at
+/// `cutoff = 1000 Hz`, `res = 0.0` must match -6, -12, -18, and -24 dB/oct (±1.5 dB).
+#[test]
+fn gate2_zdf_ladder_slopes_match_6_12_18_24_db_per_octave() {
+    let sr = f64::from(CANONICAL_SAMPLE_RATE);
+    let os_sr = sr * 4.0;
+    let fft_len = 8192usize;
+    let num_blocks = 32usize;
+
+    let mut planner = RealFftPlanner::<f32>::new();
+    let r2c = planner.plan_fft_forward(fft_len);
+    let mut hann = vec![0.0f32; fft_len];
+    for (i, w) in hann.iter_mut().enumerate() {
+        *w = 0.5 * (1.0 - (2.0 * std::f32::consts::PI * i as f32 / fft_len as f32).cos());
+    }
+
+    for poles in 1u8..=4 {
+        let mut ladder = ZdfLadder::new(os_sr);
+        ladder.cutoff_hz = 1000.0;
+        ladder.resonance = 0.0;
+        ladder.drive = 0.25; // small-signal linear regime
+        ladder.slope_poles = poles;
+
+        let mut noise = NoiseGen::new(12345);
+        let mut os = Oversampler4x::new();
+        let mut avg_pow = vec![0.0f64; fft_len / 2 + 1];
+
+        for blk in 0..num_blocks {
+            let mut buf = vec![0.0f32; fft_len];
+            for slot in &mut buf {
+                // Generate oversampled white noise directly & filter at 4x rate
+                let y0 = ladder.tick(noise.tick_white());
+                let y1 = ladder.tick(noise.tick_white());
+                let y2 = ladder.tick(noise.tick_white());
+                let y3 = ladder.tick(noise.tick_white());
+                *slot = os.decimate_4(y0, y1, y2, y3) as f32;
+            }
+            if blk == 0 {
+                continue; // skip warmup transient
+            }
+            for i in 0..fft_len {
+                buf[i] *= hann[i];
+            }
+            let mut spec = r2c.make_output_vec();
+            r2c.process(&mut buf, &mut spec).unwrap();
+            for (b, c) in spec.iter().enumerate() {
+                avg_pow[b] += f64::from(c.re) * f64::from(c.re) + f64::from(c.im) * f64::from(c.im);
+            }
+        }
+
+        let bin_hz = sr / fft_len as f64;
+        let band_db = |center_hz: f64| -> f64 {
+            let lo = ((center_hz * 0.92) / bin_hz).round() as usize;
+            let hi = ((center_hz * 1.08) / bin_hz).round() as usize;
+            let mean_p = avg_pow[lo..=hi].iter().sum::<f64>() / (hi - lo + 1) as f64;
+            10.0 * mean_p.max(1e-20).log10()
+        };
+
+        // Measure exact slope between 4 kHz (2 octaves above fc) and 8 kHz (3 octaves above fc)
+        // where asymptotic slope of (1 + (f/fc)^2)^(-poles/2) is within 0.2 dB of -6*poles dB/oct!
+        let db_4k = band_db(4000.0);
+        let db_8k = band_db(8000.0);
+        let measured_slope = db_8k - db_4k;
+        let expected_slope = -6.0 * f64::from(poles);
+        eprintln!(
+            "[Gate 2] ZdfLadder {poles}-pole ({:.0} dB/oct expected): measured {measured_slope:.2} dB/oct (4k={db_4k:.1}, 8k={db_8k:.1})",
+            expected_slope
+        );
+        assert!(
+            (measured_slope - expected_slope).abs() <= 1.5,
+            "Gate 2 FAILED for {poles}-pole slope: expected {expected_slope:.1} dB/oct, got {measured_slope:.2} dB/oct"
+        );
+    }
+}
+
+/// Gate 3: Self-Oscillation Chromatic Tracking (`pitch-core` SWIPE') — muted oscillators,
+/// `resonance = 0.99`, `kb_track = 100%`, C2 (36) -> C5 (72) stays within ±3 cents!
+#[test]
+fn gate3_self_oscillation_chromatic_tracking_within_3_cents() {
+    let p = Forge37Params {
+        osc1_level: 0.0,
+        osc2_level: 0.0,
+        sub_level: 0.0,
+        noise_level: 0.0,
+        analog_drift: 0.0,
+        feedback: 0.0,
+        multidrive: 0.0,
+        filter_env_amt: 0.0,
+        lfo1_filter_amt: 0.0,
+        lfo2_filter_amt: 0.0,
+        // Reference C4 (MIDI 60 = 261.625565 Hz) with 100% KB track -> exact chromatic 1V/oct!
+        cutoff_hz: 261.625565,
+        resonance: 0.99,
+        kb_track: 1.0,
+        slope_poles: 4,
+        a_attack_s: 0.001,
+        a_sustain: 1.0,
+        ..Default::default()
+    };
+
+    // Test across 3 full octaves: C2 (36), C3 (48), C4 (60), C5 (72)
+    for &midi in &[36u8, 48, 60, 72] {
+        let mut synth = Forge37Synth::new(p.clone(), 42);
+        synth.note_on(midi, 1.0, 42);
+        let n = CANONICAL_SAMPLE_RATE as usize; // 1.0 s
+        let mut out_l = vec![0.0f32; n];
+        let mut out_r = vec![0.0f32; n];
+        for chunk in 0..(n / 256) {
+            let s = chunk * 256;
+            synth.process_block(
+                CANONICAL_SAMPLE_RATE,
+                &mut out_l[s..s + 256],
+                &mut out_r[s..s + 256],
+            );
+        }
+
+        // Analyze steady-state second half (0.35s .. 0.95s) via BOTH pitch-core PraatAcEstimator
+        // (continuous parabolic autocorrelation!) AND exact sub-sample rising zero-crossing period!
+        let slice = &out_l[(n * 35 / 100)..(n * 95 / 100)];
+        let est = PraatAcEstimator::new(false).unwrap();
+        let mut tracker = PitchTracker::new(est, CANONICAL_SAMPLE_RATE, 1024).unwrap();
+        let mut frames = Vec::new();
+        for c in slice.chunks(2048) {
+            frames.extend(tracker.process(c).unwrap());
+        }
+        let mut pitches: Vec<f64> = frames
+            .iter()
+            .filter(|f| f.confidence > 0.3 && f.pitch_hz > 30.0)
+            .map(|f| f64::from(f.pitch_hz))
+            .collect();
+        assert!(
+            !pitches.is_empty(),
+            "Gate 3 FAILED: no self-oscillation detected at MIDI {midi}"
+        );
+        pitches.sort_by(|a, b| a.total_cmp(b));
+        let praat_hz = pitches[pitches.len() / 2];
+
+        // Exact sub-sample rising zero-crossing frequency (sub-0.05 cent resolution on pure sine!)
+        let mut zcs = Vec::new();
+        for i in 1..slice.len() {
+            if slice[i - 1] <= 0.0 && slice[i] > 0.0 {
+                let frac = f64::from(-slice[i - 1]) / f64::from(slice[i] - slice[i - 1]);
+                zcs.push((i - 1) as f64 + frac);
+            }
+        }
+        assert!(
+            zcs.len() >= 10,
+            "Gate 3 FAILED: too few zero-crossings at MIDI {midi}"
+        );
+        let avg_period_samples = (zcs[zcs.len() - 1] - zcs[0]) / (zcs.len() - 1) as f64;
+        let exact_hz = f64::from(CANONICAL_SAMPLE_RATE) / avg_period_samples;
+
+        let target_hz = 440.0 * (2.0f64).powf((f64::from(midi) - 69.0) / 12.0);
+        let praat_cents = 1200.0 * (praat_hz / target_hz).log2();
+        let exact_cents = 1200.0 * (exact_hz / target_hz).log2();
+        eprintln!(
+            "[Gate 3] MIDI {midi}: target={target_hz:.2} Hz | exact={exact_hz:.3} Hz ({exact_cents:+.2} cents) | pitch-core={praat_hz:.3} Hz ({praat_cents:+.2} cents)"
+        );
+        assert!(
+            exact_cents.abs() <= 3.0 && praat_cents.abs() <= 3.0,
+            "Gate 3 FAILED at MIDI {midi}: exact={exact_cents:+.2}c, pitch-core={praat_cents:+.2}c (limit ±3.0 cents)"
+        );
+    }
+}
+
+/// Gate 4: Chaos Stability Torture Test — 10 full seconds with maxed feedback, multidrive,
+/// resonance = 1.05, and 1 kHz audio-rate filter FM: zero NaN/Inf, |DC| < 0.02, bounded peak!
+#[test]
+fn gate4_chaos_stability_10s_torture_test() {
+    let p = Forge37Params {
+        osc1_level: 1.0,
+        osc2_level: 1.0,
+        sub_level: 1.0,
+        noise_level: 0.5,
+        hard_sync: true,
+        mixer_drive: 1.0,
+        feedback: 1.0,
+        multidrive: 1.0,
+        resonance: 1.05,
+        lfo1_rate_hz: 1000.0, // 1 kHz audio-rate filter FM!
+        lfo1_filter_amt: 4.0,
+        lfo2_rate_hz: 730.0,
+        lfo2_filter_amt: -3.5,
+        a_sustain: 1.0,
+        ..Default::default()
+    };
+
+    let mut synth = Forge37Synth::new(p, 777);
+    synth.note_on(36, 1.0, 777);
+
+    let total_samples = CANONICAL_SAMPLE_RATE as usize * 10; // 10 full seconds = 480_000 frames!
+    let mut blk_l = [0.0f32; 256];
+    let mut blk_r = [0.0f32; 256];
+    let mut sum = 0.0f64;
+    let mut peak = 0.0f32;
+    let mut processed = 0usize;
+
+    while processed < total_samples {
+        let len = 256.min(total_samples - processed);
+        blk_l[..len].fill(0.0);
+        blk_r[..len].fill(0.0);
+        synth.process_block(CANONICAL_SAMPLE_RATE, &mut blk_l[..len], &mut blk_r[..len]);
+        for i in 0..len {
+            let l = blk_l[i];
+            let r = blk_r[i];
+            assert!(
+                l.is_finite() && r.is_finite(),
+                "Gate 4 FAILED: NaN/Inf at sample {}",
+                processed + i
+            );
+            peak = peak.max(l.abs()).max(r.abs());
+            sum += f64::from(l);
+        }
+        processed += len;
+    }
+
+    let mean_dc = (sum / total_samples as f64).abs();
+    eprintln!("[Gate 4] 10s chaos torture: peak={peak:.4}, |DC|={mean_dc:.6}, NaN/Inf=0");
+    assert!(
+        mean_dc < 0.02,
+        "Gate 4 FAILED: DC latch-up {mean_dc:.5} >= 0.02"
+    );
+    assert!(
+        peak <= 1.05 && peak > 0.1,
+        "Gate 4 FAILED: unbounded or dead peak {peak:.4}"
+    );
+}
+
+/// Gate 5 (Phase 4 Exit Gate): Hot-evaluate a custom Live DSP script synth, render Macro-24,
+/// morph two Forge-37 presets, and verify latency-aligned Kick -> Forge-37 Bass sidechain ducking!
+#[test]
+fn phase4_exit_gate_live_dsp_macro24_preset_morph_and_sidechain_ducking() {
+    register_builtin_synths();
+
+    // 1. Live Runtime DSP script hot-evaluation + auto-extracted param() controls
+    let script = r#"
+        let mod_sig = sine(freq * param("ratio", 2.0)) * param("index", 180.0) * env();
+        (sine(freq + mod_sig) + 0.35 * saw(freq * 0.5)) >> moog(param("cutoff", 1400.0), param("q", 0.35)) * env()
+    "#;
+    let mut live = LiveDspSynth::compile(script, &Default::default(), 42).unwrap();
+    let manifest = live.manifest();
+    assert!(manifest.controls.iter().any(|c| c.id == "ratio"));
+    assert!(manifest.controls.iter().any(|c| c.id == "cutoff"));
+    live.note_on(48, 0.9, 42);
+    let mut l = vec![0.0f32; 256];
+    let mut r = vec![0.0f32; 256];
+    live.process_block(CANONICAL_SAMPLE_RATE, &mut l, &mut r);
+    assert!(l.iter().any(|&x| x.abs() > 0.01));
+
+    // 2. Macro-24 (mi-plaits-dsp) renders cleanly
+    let mut macro24 = MacroSynth24::new(0);
+    macro24.note_on(48, 0.9, 42);
+    let mut ml = vec![0.0f32; 256];
+    let mut mr = vec![0.0f32; 256];
+    macro24.process_block(CANONICAL_SAMPLE_RATE, &mut ml, &mut mr);
+    assert!(ml.iter().any(|&x| x.abs() > 0.01));
+
+    // 3. Preset morphing
+    let morphed = morph_forge37_presets("deep_warehouse_sub", "squelchy_acid_bass", 0.5).unwrap();
+    assert!(morphed.resonance > 0.3 && morphed.resonance < 0.7);
+
+    // 4. Full project sidechain ducking verification: Kick ducks Forge-37 bass on beats 0,1,2,3!
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("audio-synths-sc-{stamp}"));
+    let store = AudioForgeStore::open(&dir).unwrap();
+    let proj = store
+        .create_project("Sidechain Gate", 120.0, None, Some(42))
+        .unwrap();
+    let proj_dir = store.project_dir(&proj.id).unwrap();
+
+    // Build project: 4-on-the-floor kick + continuous sustained Forge-37 bass + sidechain_comp!
+    store
+        .apply_commands(
+            &proj.id,
+            Actor::Agent,
+            vec![
+                AudioCommand::CreateTrack {
+                    track_id: "kick".into(),
+                    name: "Kick".into(),
+                    source: SoundSource::BasicSynth {
+                        waveform: BasicSynthWaveform::KickDrum,
+                        adsr: Adsr::default(),
+                        cutoff: 0.9,
+                        params: Default::default(),
+                    },
+                    bus_id: None,
+                },
+                AudioCommand::CreateTrack {
+                    track_id: "bass".into(),
+                    name: "Forge-37 Bass".into(),
+                    source: SoundSource::NativeSynth {
+                        model_id: "forge37".into(),
+                        preset: Some("punchy_reese_bass".into()),
+                        params: Default::default(),
+                    },
+                    bus_id: None,
+                },
+                AudioCommand::UpsertPattern {
+                    pattern: Pattern {
+                        id: "p_k".into(),
+                        length_beats: 4.0,
+                        steps_per_beat: 4,
+                        events: (0..4)
+                            .map(|b| NoteEvent {
+                                beat: f64::from(b),
+                                duration_beats: 0.25,
+                                note: 36,
+                                velocity: 0.98,
+                                probability: 1.0,
+                                ratchet: 1,
+                                expression: None,
+                            })
+                            .collect(),
+                        automation: Default::default(),
+                    },
+                },
+                AudioCommand::UpsertPattern {
+                    pattern: Pattern {
+                        id: "p_b".into(),
+                        length_beats: 4.0,
+                        steps_per_beat: 4,
+                        events: vec![NoteEvent {
+                            beat: 0.0,
+                            duration_beats: 4.0,
+                            note: 36,
+                            velocity: 0.9,
+                            probability: 1.0,
+                            ratchet: 1,
+                            expression: None,
+                        }],
+                        automation: Default::default(),
+                    },
+                },
+                AudioCommand::PlaceClip {
+                    track_id: "kick".into(),
+                    pattern_id: "p_k".into(),
+                    start_beat: 0.0,
+                    repeats: 1,
+                },
+                AudioCommand::PlaceClip {
+                    track_id: "bass".into(),
+                    pattern_id: "p_b".into(),
+                    start_beat: 0.0,
+                    repeats: 1,
+                },
+            ],
+        )
+        .unwrap();
+
+    let opts = RenderOptions {
+        start_beat: 0.0,
+        end_beat: 4.0,
+        render_stems: false,
+    };
+    let dry_proj = store.load_project(&proj.id).unwrap();
+    let (_, dry_bufs) = render_project_with_buffers(&dry_proj, &opts, &proj_dir, true).unwrap();
+
+    // Now attach latency-aligned sidechain compressor keyed by `"kick"` onto `"bass"`!
+    store
+        .apply_commands(
+            &proj.id,
+            Actor::Agent,
+            vec![AudioCommand::UpsertTrackFx {
+                track_id: "bass".into(),
+                slot: FxSlot {
+                    id: "sc_duck".into(),
+                    kind: "sidechain_comp".into(),
+                    bypassed: false,
+                    sidechain_source: Some("kick".into()),
+                    params: [
+                        ("threshold_db".into(), -28.0),
+                        ("ratio".into(), 12.0),
+                        ("attack_ms".into(), 1.5),
+                        ("release_ms".into(), 90.0),
+                        ("max_duck_db".into(), 20.0),
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+            }],
+        )
+        .unwrap();
+
+    let sc_proj = store.load_project(&proj.id).unwrap();
+    let (_, sc_bufs) = render_project_with_buffers(&sc_proj, &opts, &proj_dir, true).unwrap();
+
+    // Measure bass stem RMS right on Beat 2 kick hit (0.50s..0.56s) vs off-beat recovery (0.85s..0.95s)!
+    let rms_slice = |buf: &[f32], s_sec: f64, e_sec: f64| -> f64 {
+        let s = (s_sec * 48_000.0) as usize;
+        let e = (e_sec * 48_000.0) as usize;
+        let slice = &buf[s..e];
+        (slice.iter().map(|&x| f64::from(x * x)).sum::<f64>() / slice.len() as f64).sqrt()
+    };
+    let dry_hit = rms_slice(&dry_bufs.stems_pcm["bass"].0, 0.505, 0.56);
+    let sc_hit = rms_slice(&sc_bufs.stems_pcm["bass"].0, 0.505, 0.56);
+    let sc_off = rms_slice(&sc_bufs.stems_pcm["bass"].0, 0.85, 0.95);
+    let duck_db = 20.0 * (sc_hit / dry_hit.max(1e-6)).log10();
+    eprintln!(
+        "[Gate 5] Sidechain ducking on Forge-37 bass: dry_hit={dry_hit:.4}, sc_hit={sc_hit:.4} ({duck_db:.1} dB duck!), sc_offbeat_recovery={sc_off:.4}"
+    );
+    assert!(
+        duck_db < -6.0,
+        "expected >= 6 dB sidechain duck on kick hit, got {duck_db:.1} dB"
+    );
+    assert!(
+        sc_off > sc_hit * 1.8,
+        "expected bass to pump back up cleanly on off-beat"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn blackman_harris(i: usize, n: usize) -> f32 {
+    let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
+    (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32
+}

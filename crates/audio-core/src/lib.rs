@@ -20,7 +20,8 @@ pub use rng::{derive_event_seed, SeededRng};
 pub use sampler::{load_wav_48k, BasicSynth, LoadedSample, SamplerSynth};
 pub use store::{AudioForgeStore, ProjectSummary};
 pub use synth::{
-    ControlSpec, ControlValue, InstrumentManifest, MacroSpec, ProbeSpec, UniversalSynth,
+    plugin_factory, register_plugin_factory, AudioPluginFactory, ControlSpec, ControlValue,
+    InstrumentManifest, MacroSpec, ProbeSpec, TrackFx, UniversalSynth,
 };
 pub use telemetry::{LiveTelemetryFrame, LookaheadCue};
 pub use types::*;

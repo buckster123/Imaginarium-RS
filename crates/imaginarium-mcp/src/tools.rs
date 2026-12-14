@@ -619,6 +619,29 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_forge_synth",
+            "Discover and program native Audio Forge synths & live DSP scripts: list_models (Forge-37 VA, Macro-24, Live DSP, SoundFont), inspect InstrumentManifest (controls/macros/probes), list_presets (30 Forge-37 patches or 24 Macro engines), morph_presets between two named patches, or hot-evaluate a sandboxed algebraic Live Runtime DSP script onto a track.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["list_models", "manifest", "list_presets", "morph_presets", "eval_dsp"]
+                    },
+                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID for manifest/list_presets ('forge37', 'macro24', 'live_dsp')" },
+                    "project_id": { "type": "string", "description": "Required for morph_presets and eval_dsp" },
+                    "track_id": { "type": "string", "description": "Target track_id for morph_presets and eval_dsp" },
+                    "preset_a": { "type": "string", "description": "Start preset name (morph_presets)" },
+                    "preset_b": { "type": "string", "description": "End preset name (morph_presets)" },
+                    "alpha": { "type": "number", "default": 0.5, "description": "Morph factor 0.0..1.0 (morph_presets)" },
+                    "script": { "type": "string", "description": "Algebraic Live DSP expression e.g. '(saw(freq) + 0.5*sine(freq*0.5)) >> moog(param(\"cutoff\", 1200), 0.5) * env()' (eval_dsp)" },
+                    "params": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Initial param values (eval_dsp)" },
+                    "audition": { "type": "boolean", "default": false, "description": "Run instant sub-50ms patch audition right after mounting live DSP script" }
+                },
+                "required": ["action"]
+            }),
+        ),
+        tool(
             "imaginarium_forge_events",
             "Read or drain unread full-duplex DuplexEvents (human knob nudges, LockMode changes/rejections, checkpoints, renders) from an Audio Forge project inbox.",
             json!({

@@ -82,6 +82,13 @@ pub enum AudioCommand {
     },
     /// Pin or release a `LockMode` on any canonical path (`track.<id>`, `track.<id>.inst.cutoff`, etc.).
     SetLock { path: String, mode: LockMode },
+    /// Insert or replace an FX slot (e.g. `sidechain_comp`, `reverb`, `delay`, `chorus`) on a track.
+    UpsertTrackFx {
+        track_id: TrackId,
+        slot: crate::types::FxSlot,
+    },
+    /// Remove an FX slot by ID from a track.
+    RemoveTrackFx { track_id: TrackId, fx_id: String },
 }
 
 fn default_repeats() -> u32 {
@@ -166,6 +173,10 @@ pub fn apply_command(
         AudioCommand::SetParam { target, .. } => target.clone(),
         AudioCommand::SetMixer { track_id, .. } => format!("track.{track_id}.mixer"),
         AudioCommand::SetLock { path, .. } => path.clone(),
+        AudioCommand::UpsertTrackFx { track_id, slot } => {
+            format!("track.{track_id}.fx.{}", slot.id)
+        }
+        AudioCommand::RemoveTrackFx { track_id, fx_id } => format!("track.{track_id}.fx.{fx_id}"),
     };
 
     // Agents cannot unlock or downgrade a HardLock via SetLock.
@@ -383,6 +394,27 @@ pub fn apply_command(
             gesture_detail = format!("updated mixer on '{track_id}'");
         }
         AudioCommand::SetLock { .. } => unreachable!(),
+        AudioCommand::UpsertTrackFx { track_id, slot } => {
+            let tr = project
+                .tracks
+                .get_mut(&track_id)
+                .ok_or_else(|| anyhow::anyhow!("track not found: {track_id}"))?;
+            let fid = slot.id.clone();
+            if let Some(existing) = tr.fx.iter_mut().find(|f| f.id == fid) {
+                *existing = slot;
+            } else {
+                tr.fx.push(slot);
+            }
+            gesture_detail = format!("upserted fx '{fid}' on track '{track_id}'");
+        }
+        AudioCommand::RemoveTrackFx { track_id, fx_id } => {
+            let tr = project
+                .tracks
+                .get_mut(&track_id)
+                .ok_or_else(|| anyhow::anyhow!("track not found: {track_id}"))?;
+            tr.fx.retain(|f| f.id != fx_id);
+            gesture_detail = format!("removed fx '{fx_id}' from track '{track_id}'");
+        }
     }
 
     project.updated_at = now;
@@ -452,6 +484,12 @@ fn apply_canonical_param(
                         }
                         return Ok(());
                     }
+                    SoundSource::NativeSynth { params, .. }
+                    | SoundSource::LiveDsp { params, .. }
+                    | SoundSource::SoundFont { params, .. } => {
+                        params.insert(key, value);
+                        return Ok(());
+                    }
                     SoundSource::Sampler { adsr, .. } => {
                         match key.as_str() {
                             "attack_s" => adsr.attack_s = (value as f32).clamp(0.0005, 5.0),
@@ -466,6 +504,19 @@ fn apply_canonical_param(
                         anyhow::bail!("use SetParam on track.{tid}.gain_db/pan or edit slices");
                     }
                 }
+            }
+            "fx" if parts.len() >= 5 => {
+                let fx_id = parts[3];
+                let param_key = parts[4..].join(".");
+                if let Some(slot) = tr.fx.iter_mut().find(|f| f.id == fx_id) {
+                    if param_key == "bypassed" {
+                        slot.bypassed = value >= 0.5;
+                    } else {
+                        slot.params.insert(param_key, value);
+                    }
+                    return Ok(());
+                }
+                anyhow::bail!("fx slot '{fx_id}' not found on track '{tid}'");
             }
             _ => {}
         }

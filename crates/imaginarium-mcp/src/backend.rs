@@ -80,6 +80,8 @@ pub trait Backend: Send + Sync {
     async fn forge_audition(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 3: Sample Forge & Mic Capture (ingest/inspect/recipe/auto_slice/pitch_to_midi/bounce).
     async fn forge_sample(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 4: VA Synth Fleet, Manifests, Preset Morphing & Sandboxed Live DSP Script Eval.
+    async fn forge_synth(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1346,6 +1348,96 @@ impl Backend for LocalBackend {
         .map_err(|e| anyhow!("forge sample task failed: {e}"))?
     }
 
+    async fn forge_synth(&self, args: &Value) -> Result<Value> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("action required"))?
+            .to_string();
+        match action.as_str() {
+            "list_models" => {
+                let models = imaginarium_core::audio_synths::list_synth_models();
+                Ok(json!({ "ok": true, "models": models }))
+            }
+            "manifest" => {
+                let model_id = args["model_id"].as_str().unwrap_or("forge37");
+                let m = imaginarium_core::audio_synths::inspect_synth_manifest(model_id)
+                    .ok_or_else(|| anyhow!("unknown synth model '{model_id}'"))?;
+                Ok(json!({ "ok": true, "manifest": m }))
+            }
+            "list_presets" => {
+                let model_id = args["model_id"].as_str().unwrap_or("forge37");
+                if model_id.eq_ignore_ascii_case("macro24") {
+                    Ok(json!({
+                        "ok": true,
+                        "model_id": "macro24",
+                        "engines": imaginarium_core::audio_synths::MACRO_ENGINE_NAMES
+                    }))
+                } else {
+                    Ok(json!({
+                        "ok": true,
+                        "model_id": "forge37",
+                        "presets": imaginarium_core::audio_synths::list_forge37_presets()
+                    }))
+                }
+            }
+            "morph_presets" => {
+                let pid = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for morph_presets"))?;
+                let tid = args["track_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("track_id required for morph_presets"))?;
+                let pa = args["preset_a"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("preset_a required"))?;
+                let pb = args["preset_b"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("preset_b required"))?;
+                let alpha = args["alpha"].as_f64().unwrap_or(0.5);
+                let morphed =
+                    imaginarium_core::morph_forge37_into_track(&self.cfg, pid, tid, pa, pb, alpha)
+                        .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "track_id": tid, "params": morphed }))
+            }
+            "eval_dsp" => {
+                let pid = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for eval_dsp"))?
+                    .to_string();
+                let tid = args["track_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("track_id required for eval_dsp"))?
+                    .to_string();
+                let script = args["script"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("script required for eval_dsp"))?
+                    .to_string();
+                let params: std::collections::BTreeMap<String, f64> =
+                    if let Some(obj) = args["params"].as_object() {
+                        obj.iter()
+                            .filter_map(|(k, v)| v.as_f64().map(|fv| (k.clone(), fv)))
+                            .collect()
+                    } else {
+                        Default::default()
+                    };
+                let run_aud = args["audition"].as_bool().unwrap_or(false);
+                let cfg = self.cfg.clone();
+                let library = self.library.clone();
+                let jobs = self.jobs()?;
+                let res = tokio::task::spawn_blocking(move || {
+                    imaginarium_core::eval_live_dsp_on_track(
+                        &cfg, &pid, &tid, &script, params, run_aud, &library, &jobs,
+                    )
+                })
+                .await
+                .map_err(|e| anyhow!("forge synth eval_dsp failed: {e}"))?
+                .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "live_dsp": res }))
+            }
+            other => Err(anyhow!("unknown forge_synth action: {other}")),
+        }
+    }
+
     async fn forge_events(&self, args: &Value) -> Result<Value> {
         let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
         let project_id = args["project_id"]
@@ -1742,6 +1834,43 @@ impl Backend for ProxyBackend {
                 .await
             }
             other => Err(anyhow!("unknown forge_sample action: {other}")),
+        }
+    }
+
+    async fn forge_synth(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("") {
+            "list_models" => self.get("/v1/audio-forge/synths").await,
+            "manifest" => {
+                let m = args["model_id"].as_str().unwrap_or("forge37");
+                self.get(&format!("/v1/audio-forge/synths/{m}/manifest"))
+                    .await
+            }
+            "list_presets" => {
+                let m = args["model_id"].as_str().unwrap_or("forge37");
+                self.get(&format!("/v1/audio-forge/synths/{m}/presets"))
+                    .await
+            }
+            "morph_presets" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/synths/morph"),
+                    args.clone(),
+                )
+                .await
+            }
+            "eval_dsp" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/synths/eval-dsp"),
+                    args.clone(),
+                )
+                .await
+            }
+            other => Err(anyhow!("unknown forge_synth action: {other}")),
         }
     }
 

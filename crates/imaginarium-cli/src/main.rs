@@ -810,6 +810,53 @@ enum ForgeCmd {
         #[command(subcommand)]
         cmd: ForgeSampleCmd,
     },
+    /// Native VA Synths, Manifests, Preset Morphing & Sandboxed Live DSP Scripts
+    Synth {
+        #[command(subcommand)]
+        cmd: ForgeSynthCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ForgeSynthCmd {
+    /// List registered native synth models (Forge-37, Macro-24, Live DSP, SoundFont)
+    Models {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect full self-describing InstrumentManifest (controls, macros, probes)
+    Manifest {
+        #[arg(default_value = "forge37")]
+        model_id: String,
+    },
+    /// List curated presets (30 Forge-37 patches or 24 Macro engines)
+    Presets {
+        #[arg(default_value = "forge37")]
+        model_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Smoothly morph two named Forge-37 presets onto a track
+    Morph {
+        project_id: String,
+        track_id: String,
+        preset_a: String,
+        preset_b: String,
+        #[arg(long, default_value_t = 0.5)]
+        alpha: f64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Hot-evaluate a sandboxed Live Runtime DSP algebraic script onto a track
+    EvalDsp {
+        project_id: String,
+        track_id: String,
+        script: String,
+        #[arg(long)]
+        audition: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2832,6 +2879,112 @@ async fn main() -> Result<()> {
                                 res.inspect.recommended_root_midi,
                                 res.sampler_track_id
                             );
+                        }
+                    }
+                },
+                ForgeCmd::Synth { cmd: scmd } => match scmd {
+                    ForgeSynthCmd::Models { json } => {
+                        let models = imaginarium_core::audio_synths::list_synth_models();
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&models)?);
+                        } else {
+                            for m in models {
+                                println!(
+                                    "{:<12} {:<28} poly={:<2} presets={:<2} {}",
+                                    m.model_id,
+                                    m.display_name,
+                                    m.max_polyphony,
+                                    m.preset_count,
+                                    m.description
+                                );
+                            }
+                        }
+                    }
+                    ForgeSynthCmd::Manifest { model_id } => {
+                        let m = imaginarium_core::audio_synths::inspect_synth_manifest(model_id)
+                            .ok_or_else(|| anyhow::anyhow!("unknown synth model '{model_id}'"))?;
+                        println!("{}", serde_json::to_string_pretty(&m)?);
+                    }
+                    ForgeSynthCmd::Presets { model_id, json } => {
+                        if model_id.eq_ignore_ascii_case("macro24") {
+                            let engines = imaginarium_core::audio_synths::MACRO_ENGINE_NAMES;
+                            if *json {
+                                println!("{}", serde_json::to_string_pretty(&engines)?);
+                            } else {
+                                for (i, e) in engines.iter().enumerate() {
+                                    println!("{i:02}  {e}");
+                                }
+                            }
+                        } else {
+                            let presets = imaginarium_core::audio_synths::list_forge37_presets();
+                            if *json {
+                                println!("{}", serde_json::to_string_pretty(&presets)?);
+                            } else {
+                                for p in presets {
+                                    println!("{:<22} [{:<5}]  {}", p.id, p.category, p.description);
+                                }
+                            }
+                        }
+                    }
+                    ForgeSynthCmd::Morph {
+                        project_id,
+                        track_id,
+                        preset_a,
+                        preset_b,
+                        alpha,
+                        json,
+                    } => {
+                        let morphed = imaginarium_core::morph_forge37_into_track(
+                            &cfg, project_id, track_id, preset_a, preset_b, *alpha,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&morphed)?);
+                        } else {
+                            println!(
+                                "morphed '{preset_a}' -> '{preset_b}' ({:.0}%) onto track '{track_id}' (cutoff={:.0}Hz res={:.2} drive={:.2})",
+                                alpha * 100.0,
+                                morphed.cutoff_hz,
+                                morphed.resonance,
+                                morphed.multidrive
+                            );
+                        }
+                    }
+                    ForgeSynthCmd::EvalDsp {
+                        project_id,
+                        track_id,
+                        script,
+                        audition,
+                        json,
+                    } => {
+                        let library = Library::new(cfg.library_dir());
+                        let jobs = JobStore::open(&cfg.db_path())?;
+                        let res = imaginarium_core::eval_live_dsp_on_track(
+                            &cfg,
+                            project_id,
+                            track_id,
+                            script,
+                            Default::default(),
+                            *audition,
+                            &library,
+                            &jobs,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "live_dsp track='{}' ast_nodes={} params={}",
+                                res.track_id,
+                                res.ast_nodes,
+                                res.manifest.controls.len()
+                            );
+                            if let Some(a) = &res.audition {
+                                println!(
+                                    "  audition: {:.2}ms · {:.1} LUFS · centroid={:.0}Hz",
+                                    a.elapsed_ms,
+                                    a.analysis.integrated_lufs,
+                                    a.analysis.spectral_centroid_hz
+                                );
+                            }
                         }
                     }
                 },
