@@ -2,28 +2,31 @@
 name: imaginarium
 description: >-
   Use this skill when generating, editing, or extending images and videos, running
-  MiniMax H3 lip-sync or Ref2VA (cloud fal.ai or self-hosted vLLM-Omni), rendering
-  local Blender 5.2 3D scenes/motion guides, synthesizing speech (Gemini 3.8 TTS,
-  Grok TTS, or local Kokoro/Pocket-TTS), running the 3-Stage Hybrid Musical Engine
-  audio analyzer, slicing audio, extracting frames, or assembling multi-clip video
-  timelines with Imaginarium-RS (via MCP tools, CLI, or HTTP API).
+  MiniMax H3 lip-sync or Ref2VA (cloud fal.ai or self-hosted vLLM-Omni), composing
+  and mastering music in Audio Forge Mk1.2 (20 pure-Rust synths, MIR ears, calibration),
+  generating open-weight music/SFX (Music3, ACE Music v1 Flash, ACE-Step, Stable Audio 3),
+  running 3-tier V-JEPA 2 Video QA, publishing LAN Screening Room reviews, rendering
+  local Blender 5.2 3D or animated SVG motion graphics, synthesizing speech, running
+  the 3-Stage Hybrid Musical Engine, slicing audio, extracting frames, or assembling
+  multi-clip video timelines with Imaginarium-RS (via 38 MCP tools, CLI, or HTTP API).
 ---
 
 # Imaginarium-RS Media Studio
 
-Imaginarium-RS is a multi-provider Rust media studio spanning **xAI Grok Imagine**, **Google Gemini** (Nano Banana 3, Omni 1.2 Flash, Gemini 3.8 TTS, Gemini 4 Neon / 3.8 Flash Hybrid Musical Engine), **MiniMax H3** (`fal.ai` cloud & zero-ComfyUI self-hosted `vLLM-Omni`), **local Blender 5.2 3D**, and a local **ffmpeg `craft_video`** mastering engine — all anchored to a durable SQLite/disk media library (`library:{job_id}`).
+Imaginarium-RS is a local-first, multi-provider Rust media studio &amp; pure-Rust AI DAW spanning **xAI Grok Imagine**, **Google Gemini** (Nano Banana 3, Omni 1.2 Flash, Gemini 3.8 TTS, Gemini 4 Neon HME), **MiniMax H3** (`fal.ai` &amp; self-hosted `vLLM-Omni`), **Open-Weight Commercial Audio** (Music3, ACE Music v1 Flash, ACE-Step 1.5/XL, Stable Audio 3.0), **Audio Forge Mk1.2** (20 pure-Rust synths, CLAP host, Studio Smile mastering, MIR calibration), **local Blender 5.2 3D &amp; animated SVG**, **3-tier V-JEPA 2 Video QA**, **LAN Screening Room**, and zero-drift **ffmpeg `craft_video`** mastering — all anchored to `library:{job_id}`.
 
 > **Companion workflow skills:**
-> - Full **music video production** (Sonus + HME + H3 Lip-Sync + Blender V2V + mastering): load **`imaginarium-music-video`**.
+> - Full **music video production** (Audio Forge / Open Music / Sonus + HME + H3 Lip-Sync + Blender V2V + Video QA + mastering): load **`imaginarium-music-video`**.
 > - **Short films, talking-character reels, 2.5D parallax & surreal latent-space shorts**: load **`imaginarium-short-film`**.
 >
 > **Deep reference manuals (load only the one you need):**
-> - Full 26-model & 24-tool catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
+> - Full 26-model & **38-tool** catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
+> - **Audio Forge Mk1.2** pure-Rust AI DAW (20 synths, 13 tools, Studio Smile mastering, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` curve): [references/audio-forge.md](./references/audio-forge.md)
+> - Open-weight commercial Music & SFX stack (`MiniMax-Music3`, `ACE Music v1 Flash`, `ACE-Step 1.5/XL`, `Stable Audio 3.0`): [references/open-audio-music-and-sfx.md](./references/open-audio-music-and-sfx.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & Minimal Slot-Packing: [references/character-lock-and-refs.md](./references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & self-hosted Vast.ai batching: [references/minimax-h3-and-self-hosted.md](./references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting, `fully_copy` vs `reference` audio, multi-speaker lip-lock & camera grammar: [references/minimax-h3-prompt-mastery.md](./references/minimax-h3-prompt-mastery.md)
-> - Open-weight commercial Music & SFX stack (`MiniMax-Music3`, `ACE Music v1 Flash`, `ACE-Step 1.5/XL`, `Stable Audio 3.0`): [references/open-audio-music-and-sfx.md](./references/open-audio-music-and-sfx.md)
-> - Local Blender 5.2 3D (`parallax_3d`, `motion_guide`, `audio_reactive`, `emblem_3d`) → `video_edit` V2V / H3 `Ref2VA`: [references/blender-3d-and-v2v.md](./references/blender-3d-and-v2v.md)
+> - Local Blender 5.2 3D (`parallax_3d`, `motion_guide` w/ `subject_proxy` dance/DJ choreos, `audio_reactive`, `emblem_3d`) → `video_edit` V2V / H3 `Ref2VA`: [references/blender-3d-and-v2v.md](./references/blender-3d-and-v2v.md)
 
 ---
 
@@ -52,7 +55,9 @@ Imaginarium-RS is a multi-provider Rust media studio spanning **xAI Grok Imagine
 | **Expressive narration / voiceover** | `gemini-3.8-flash-tts` (`gemini-tts`), `grok-tts`, `local-tts` | Google / xAI / Local | Acting-directed `style` (Google), inline `[whisper]`/`[pause]` (xAI), or `$0` offline Kokoro/Pocket-TTS |
 | **Open-weight vocal songs & instrumental scores (`$0` API)** | `minimax-music-3` (`music3`), `ace-music-v1-flash` (`ace-flash`), `acestep-1.5-xl` (`acestep-xl`), `stable-audio-3-medium` (`sa3-medium`) | Self-hosted (`:8814`–`:8816`, `:23765`) | `imaginarium_music_generate`: 3-tier Structured Captions (`Music3` <$20M/yr), 48 kHz `ACE Music v1 Flash` (10 min on 8–24 GB GPU), MIT `ACE-Step 1.5/XL`, licensed-data `SA3` scores; `n=1..8` parallel seed sweeps straight into `library:{job_id}`! |
 | **Open-weight SFX, foley, risers & beds (`$0` API)** | `stable-audio-3-small-sfx` (`sa3-sfx`), `stable-audio-3-medium` | Local CPU / GPU (`:8816`) | `imaginarium_sfx_generate`: 433M CPU-capable `small-sfx` (~2 GB RAM, 5s in ~0.7s) & 1.4B `medium` trained on licensed Freesound/AudioSparx data |
-| **LAN Human Screening Room (audio/video/still A/B sign-off)** | `imaginarium_review_create` / `imaginarium_review_wait` | Local LAN (`$0`) | Serves a zero-auth local screening UI (`http://<host>:8792/review`) so the user can audition candidates on big speakers and send structured votes/notes back |
+| **Pure-Rust AI DAW (compose, 20 synths, Studio Smile master, calibration)** | `imaginarium_forge_*` (13 tools) | Local Rust (`$0`) | Deterministic 48 kHz DAW, sub-50ms pitch/harmonicity audition, `partial_flock`/`eigen_mesh`/`chimera_splice`/`hyper_matrix`, live Vue `/ws/audio/{id}`, `imaginarium_forge_compare` → `calibration_log.jsonl` |
+| **3-Tier Video Quality &amp; Motion Gate (`accept\|retry\|escalate_to_vlm`)** | `imaginarium_video_qa` | Local (`$0`) + optional GPU/VLM | Tier-0 pure-Rust optical-flow motion-guide matcher + freeze/jump detector; optional Tier-1 Vast.ai **V-JEPA 2** physics sidecar (`IMAGINARIUM_JEPA_URL`); optional Tier-2 Gemini Flash VLM judge |
+| **LAN Human Screening Room (audio/video/still A/B sign-off)** | `imaginarium_review_create` / `imaginarium_review_wait` | Local LAN (`$0`) | Zero-auth local screening UI (`http://<host>:8792/#/screening/<id>`) w/ synced A/B compare so the user can audition on big speakers and send structured votes/notes back |
 | **Deep musical/lyrical & lip-sync cut analysis** | `imaginarium_analyze_audio` (`semantic: true`) | Local DSP + `gemini-4-neon` | 3-Stage Hybrid Musical Engine: BPM + stereo vocal-pause VAD + unbroken stanza `lipsync_blocks` + facial acting cues |
 
 ---

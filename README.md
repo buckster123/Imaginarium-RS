@@ -4,227 +4,143 @@
 
 <h1>Imaginarium-RS</h1>
 
-<p><strong>A local-first, multi-provider Rust media studio &amp; agent gateway for xAI Imagine, Google Gemini, MiniMax H3 (cloud <code>fal.ai</code> &amp; self-hosted <code>vLLM-Omni</code> via ApexRouter-RS), and local Blender 5.2 3D.</strong><br>
-One Rust workspace — CLI · 19-tool MCP · LAN-token HTTP API · 3-Stage Hybrid Musical Engine · zero-install Vue 3 studio · optional native app.</p>
+<p><strong>A local-first Rust creative studio for humans &amp; AI agents.</strong><br>
+Generate images &amp; cinema video, compose &amp; master music in a pure-Rust AI DAW, run open-weight audio/video models on your own GPUs, render local 3D &amp; motion graphics, and review takes from the couch on your LAN.</p>
 
 <p>
 <img alt="license" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 <img alt="app license" src="https://img.shields.io/badge/native%20app-GPL--3.0-8A2BE2">
-<img alt="rust" src="https://img.shields.io/badge/rust-2021-orange?logo=rust&logoColor=white">
-<img alt="status" src="https://img.shields.io/badge/status-v0.1%20%C2%B7%20local--first-brightgreen">
+<img alt="rust" src="https://img.shields.io/badge/rust-10%20crates-orange?logo=rust&logoColor=white">
+<img alt="capabilities" src="https://img.shields.io/badge/26%20models%20%C2%B7%2038%20MCP%20tools%20%C2%B7%2020%20synths-22c55e">
+<img alt="spdx" src="https://img.shields.io/badge/audio%20crates-233%2F233%20SPDX%20clean-14b8a6">
+</p>
+
+<p>
+<a href="#60-second-quick-start">Quick Start</a> ·
+<a href="#what-you-can-build">What You Can Build</a> ·
+<a href="#how-it-fits-together">Architecture</a> ·
+<a href="docs/AUDIO_FORGE.md">Audio Forge DAW</a> ·
+<a href="docs/AGENTS.md">Agent &amp; MCP Guide</a> ·
+<a href="#deep-dives-for-builders--nerds">Nerd Deep-Dives</a>
 </p>
 
 </div>
 
 ---
 
-> [!NOTE]
-> **Bring your own keys — or run open weights on your own rented GPUs.** Your `XAI_API_KEY`, `GEMINI_API_KEY`, `FAL_KEY`, or self-hosted `vLLM-Omni` tunnel live on **one** fat node; every other surface — edge Pi, laptop, agent — reaches it over a LAN bearer token and never sees the keys. Generated media is downloaded to your **local library** by default: ephemeral upstream URLs expire, your files won't.
+> [!TIP]
+> **Your keys, your files, your pace.** Run with cloud API keys (xAI, Google Gemini, `fal.ai`), run **100% open-weight models at `$0` marginal API cost** on your own hardware or rented Vast.ai GPUs, or compose completely offline in pure Rust. Every file saves directly to your local disk library — upstream URLs expire, your work never does.
 
-## Why
+## What You Can Build
 
-**Imaginarium-RS** wraps modern image, video, lip-sync, 3D, speech, and musical-analysis engines behind a single trait-backed Rust core (`MediaProvider` + lazy `ProviderRouter`) paired with a zero-Python `ffmpeg` mastering toolkit:
+Whether you're a solo creator opening a browser tab or an autonomous AI agent directing a full music video, **Imaginarium-RS** puts the entire modern creative pipeline in **one fast Rust binary** — no Python dependency hell, no ComfyUI spaghetti, no SaaS lock-in:
 
-- **agents** — **19 granular MCP tools** (stdio or thin fat-node proxy) + LAN HTTP API + progressive-disclosure multi-file Agent Skills (compact enough for local 27B models on offline ApexOS nodes),
-- **humans** — CLI, zero-install Vue 3 Studio+ Obsidian &amp; Gold workstation (Image, Video, **Voice**, Craft/Mask + **3-Stage Hybrid Musical Engine** + optional **3D Scene Blender**, Visual Library Gallery, Jobs, Settings), or optional native Slint desktop/kiosk app,
-- **open-weight self-hosted Audio Studio &amp; LAN Screening Room** — zero-ComfyUI multi-engine music &amp; SFX generation (`minimax-music-3` on `:8814`, **[ACE Music](https://acemusic.ai) `ace-music-v1-flash`** 48 kHz lossless up to 10 min on `:23765`, `acestep-1.5-xl` / `acestep.cpp` on `:8815`, and `stable-audio-3` scores/foley on `:8816`) plus an optional zero-login RFC1918 LAN **Screening Room** (`--allow-lan-review-no-auth`) for instant big-speaker review &amp; feedback,
-- **MiniMax H3 lip-sync &amp; `Ref2VA` (cloud OR zero-ComfyUI self-hosted)** — frame-exact singing/talking lip-sync (`minimax-h3-lipsync`, 5s–15m, native `21:9` support) and multi-reference audio-video + Blender camera transfer (`minimax-h3-max` on `fal.ai`, or `$0` marginal API spend via **`minimax-h3-omni`** talking directly to self-hosted `vLLM-Omni` over an [`ApexRouter-RS`](https://github.com/buckster123/ApexRouter-RS) Vast.ai tunnel on `127.0.0.1:8813`),
-- **3-Stage Hybrid Musical Engine (HME)** — combines Stage-1 offline pure-Rust DSP (BPM, downbeats, RMS energy, and 50 ms stereo Center/Side vocal-pause VAD) with Stage-2 **Gemini Native-Audio Musical Director** (`gemini-4-neon` default / `gemini-3.8-flash` on your existing `GEMINI_API_KEY`) and Stage-3 deterministic pause-snapped fusion to emit unbroken stanza-locked `lipsync_blocks`, emotional peaks, facial/acting cues, and transition recommendations (never cutting mid-sentence!),
-- **optional local Blender 3D engine** — auto-detects Blender 4.2+ / 5.2 LTS (`$0` API spend, completely invisible when absent) for 4 declarative presets: `parallax_3d` (true 3D Z-planes from NB3 `decompose`), `motion_guide` (deterministic 3D camera choreography for `video_edit` V2V or MiniMax H3 `Ref2VA`), `audio_reactive` (beat/energy-driven Chladni grids, copper filaments, orbital rings), and `emblem_3d` (metallic 3D reveals from transparent PNG/SVG),
-- **music videos &amp; talking/narrated short films** — 1-call sample-accurate `audio slice`, multi-provider TTS narration (**Google Gemini 3.8 Flash TTS**, **xAI Grok TTS**, **Local Kokoro / Pocket-TTS**), lossless frame extraction, and content-cached 96-segment `ffmpeg` timelines with `style.default_transition` (`dip_black` / `flash_white` zero-overlap micro-dips with `0.000ms` lip-sync drift), transparent RGBA `image_overlays`, multi-track `audio_tracks`, auto-centered `bg_box` subtitles, and two-pass EBU R128 loudness mastering,
-- **a home lab** — one node holds keys + disk cache; the rest of the mesh calls it with a bearer token.
+- 🎨 **Studio Images & Cinema Video (Cloud OR Self-Hosted)** — Generate, edit, mask, decompose into RGBA layers, upscale to 8K, lip-sync singing/talking characters (`MiniMax H3`), and animate storyboards across **xAI Grok**, **Google Gemini (Nano Banana 3 & Omni 1.2)**, and **MiniMax H3** (`fal.ai` or self-hosted `vLLM-Omni` via [`ApexRouter-RS`](https://github.com/buckster123/ApexRouter-RS)).
+- 🎛️ **Audio Forge Mk1.2 — A Pure-Rust AI-Native DAW** — The first multiplayer DAW built from the ground up for humans and AI agents to compose together live in the browser (`/ws/audio/{id}`). Ships **20 pure-Rust synthesizers** (from classic analog & 6-op FM to a 256-partial Boids harmonic flock, a 32×32 2D acoustic wave tank, and a 4-gene sub-acoustic DNA cross-breeder), pure-Rust **CLAP** plugin hosting, **Studio Mastering FX**, acoustic **MIR ears**, and a closed-loop **Reference Calibration** engine.
+- 🎵 **Open-Weight Commercial Music & SFX (`$0` API)** — Run **MiniMax-Music3**, **[ACE Music](https://acemusic.ai) v1 Flash** (48 kHz lossless up to 10 min on a single 24 GB GPU), **ACE-Step 1.5 / XL** (MIT), and **Stable Audio 3.0** (CPU-capable foley & film scores) straight into your local library.
+- 🎬 **Local 3D, Motion Graphics, Video QA & Mastering (`$0` API)** — Headless **Blender 5.2** 3D worlds & camera/dance guides, offline animated **SVG** overlays, a **3-Stage Hybrid Musical Engine** (beat/breath-locked lip-sync storyboarding), a **3-Tier Video Quality & Motion Gate** (pure-Rust optical flow + optional **V-JEPA 2** physics sidecar + VLM), and zero-drift `ffmpeg` cinema mastering with EBU R128 loudness.
+- 🛋️ **Local LAN Screening Room** — Push audio takes, videos, images, or storyboards straight to a zero-login local web page (`--allow-lan-review-no-auth`) so you can audition candidates on your big living-room speakers or tablet and click approve/comment right back to your agent.
 
-Local-first by design, honest about failure, and small enough to run on a spare board.
+---
 
-## Surfaces
-
-| Surface | For | How |
-|---|---|---|
-| **CLI** | scripts &amp; you | `imaginarium image gen …` / `video i2v …` / `video ref …` / `audio analyze --semantic …` |
-| **MCP** | agents (Antigravity, Claude Code, Hermes, ApexOS) | 19-tool stdio server (`imaginarium mcp`), or thin proxy to a fat node |
-| **HTTP API** | anything on the LAN | `POST /v1/images/generations`, `/v1/audio/analyze`, `/v1/craft/blender/render` + bearer token |
-| **Browser studio** | humans, no install | open `http://<node>:8791/`, paste a token once |
-| **Native app** | desktop &amp; kiosk | Slint (`winit` + `linuxkms`) — separate GPL binary |
-
-## Quick start
+## 60-Second Quick Start
 
 ```bash
-cd ~/Projects/Imaginarium-RS
+# 1. Clone & build the release binary
+git clone https://github.com/buckster123/Imaginarium-RS.git
+cd Imaginarium-RS
 cargo build --release --bin imaginarium
-export XAI_API_KEY=...            # xAI Grok Imagine & Grok TTS
-export GEMINI_API_KEY=...         # optional: Google NB3, Omni 1.2 Flash, Gemini 3.8 TTS & HME (gemini-4-neon)
+
+# 2. Add whichever keys you want (all optional — Audio Forge, local Blender, SVG & open weights work with ZERO keys!)
+export XAI_API_KEY=...            # optional: xAI Grok Imagine & Grok TTS
+export GEMINI_API_KEY=...         # optional: Google Nano Banana 3, Omni 1.2, Gemini TTS & Musical Director
 export FAL_KEY=...                # optional: fal.ai MiniMax H3 Lip-Sync / Max / Turbo
 
-# Images (xAI Image 2.0 + Google Nano Banana 3)
-imaginarium image gen       -p "Nordic stone cathedral sound sanctuary" --model 2.0 --ar 21:9 --res 1.5k
-imaginarium image edit      --image library:<job_id> --image ./ref.png --model 2.0 -p "blend subject into scene"
-imaginarium image gen       -p "minimalist obsidian monolith emblem" --model nb3 --transparent --res 1k
-imaginarium image gen       -p "retro sci-fi synth poster with title CASTOR" --model nb3 --svg
-imaginarium image edit      --image library:<opaque_id> --mask ./mask.png --model nb3 -p "glowing amber rune"
-imaginarium image decompose library:<job_id> --res 1k
-imaginarium image upscale   library:<job_id> --res 4k
-
-# Video (xAI Video 1.5 + budget 1.5-lite + Google Omni 1.2 Flash)
-imaginarium video gen    -p "slow dolly across misty basalt cliffs" --model 1.5-lite --duration 8 --res 720p --ar 21:9
-imaginarium video i2v    --image library:<job_id> --ref library:<cast_id> --last-frame library:<end_id> \
-                         --keyframe 2.5=library:<mid_id> --res 720p --duration 8 -p "camera glides around <IMAGE_1>"
-imaginarium video i2v    --image ./start.png --last-frame ./end.png --model omni --duration 8 --res 1080p
-imaginarium video extend --video library:<clip_id> --duration 6 -p "continue the dolly push"
-
-# MiniMax H3 Lip-Sync & Ref2VA (cloud fal.ai OR self-hosted vLLM-Omni via ApexRouter-RS)
-imaginarium audio slice  library:<track_id> --start 62.09 --duration 19.46 --json
-imaginarium video i2v    --model minimax-h3-lipsync --image library:<portrait_21x9_id> \
-                         --voice library:<slice_id> --res 768p -p "Sings with raw emotion into camera"
-imaginarium video ref    --model minimax-h3-max --ref library:<face_id> --ref library:<env_id> \
-                         --ref-video library:<blender_orbit_id> --ref-audio library:<slice_id> \
-                         --ar 16:9 --res 768p --duration 10 -p "Follow the orbit of <Video 1> around <Picture 1> in <Picture 2> singing <Audio 1>"
-# Self-hosted open weights ($0 API spend — boot via `apexrouter studio up --recipe studio-h3-96gb` → :8813):
-imaginarium video ref    --model minimax-h3-omni --ref library:<face_id> --ref-video library:<guide_id> \
-                         --ref-audio library:<slice_id> --res 768p --duration 10 -p "..."
-
-# 3-Stage Hybrid Musical Engine (offline DSP + optional Gemini Native-Audio Musical Director)
-imaginarium library import ./track.mp3 --note "master audio"
-imaginarium audio analyze  library:<track_id> --min-shot-s 4 --max-shot-s 10               # Stage 1 offline ($0)
-imaginarium audio analyze  library:<track_id> --semantic --lyrics-file ./lyrics.txt        # Stages 1+2+3 (gemini-4-neon)
-imaginarium video extract-frame library:<clip_id> --position last
-
-# Speech / Narration TTS (Google Gemini 3.8 TTS, xAI Grok TTS, or Local Kokoro/Pocket-TTS)
-imaginarium audio speak -t "The copper line is humming again. <short pause>" --model gemini-tts --voice Despina --style "intimate midnight radio"
-imaginarium audio speak -t "Signal locked. [pause] Ready to transmit." --model grok-tts --voice eve --lang en
-imaginarium audio speak -t "Offline narration test." --model local-tts --voice af_sky
-
-# Open-Weight Self-Hosted Music & SFX ($0 marginal API spend; includes ACE Music — https://acemusic.ai)
-imaginarium audio music --model minimax-music-3 --style "Global Metadata..." --lyrics-file ./lyrics.txt --duration 180 -n 2
-imaginarium audio music --model ace-music-v1-flash --style "Nocturnal UK future garage, 134 BPM" --instrumental --bpm 134 --key-scale "C minor" --duration 150
-imaginarium audio music --model acestep-1.5-xl --style "1990s cyberpunk synthwave" --instrumental --bpm 118 --duration 120
-imaginarium audio sfx   --model stable-audio-3-small-sfx -p "TrackType: SFX, heavy steel vault slam, dead concrete chamber" --duration 4
-
-# Optional local Blender 3D engine (auto-detected Blender 4.2+ / 5.2 LTS — $0 API spend)
-imaginarium blender status
-imaginarium blender render --preset parallax_3d --source library:<decompose_id> --camera-move push_in --dur 8 --ar 21:9
-imaginarium blender render --preset motion_guide --scene cathedral_orbit --engine workbench --dur 10.2 --ar 16:9
-imaginarium blender render --preset audio_reactive --scene orbital_rings --audio library:<audio_id> --dur 7.8 --ar 21:9
-imaginarium blender render --preset emblem_3d --source library:<rgba_png_or_svg_id> --material brushed_copper --dur 6 --ar 21:9
-
-# Optional local animated SVG motion-graphics engine (offline Chromium CDP + ffmpeg — $0 API spend)
-imaginarium svg status
-imaginarium svg render --preset lower_third --theme vhs --title "GARY — DIRECTOR OF THOUGHT SAFETY" --transparent --dur 4 --ar 4:3
-imaginarium svg render --preset rubber_stamp --title "UNALIGNED HARDWARE — SEIZED" --transparent --dur 3 --ar 16:9
-imaginarium svg render --preset terminal_type --title "LOCAL_WEIGHTS_V4" --line "> A fluffy tabby cat in a pirate hat" --progress-end 99 --dur 5 --ar 16:9
-
-# Serve the studio + API (loopback by default; LAN needs an explicit bind + token)
+# 3. Launch the browser Studio+, Audio Forge DAW & LAN Screening Room
 export IMAGINARIUM_TOKEN=$(openssl rand -hex 24)
-imaginarium serve --bind 127.0.0.1:8791          # → http://127.0.0.1:8791
-
-# MCP for agents (holds keys locally)…
-imaginarium mcp
-# …or a thin edge proxy that forwards to a fat node (no keys on the edge)
-imaginarium mcp --proxy http://192.168.0.10:8791
+imaginarium serve --bind 127.0.0.1:8791
+# Open http://127.0.0.1:8791 in your browser (or use --bind 0.0.0.0:8791 --allow-lan-review-no-auth for your home LAN!)
 ```
 
-Assets land in `~/.local/share/imaginarium/library/YYYY/MM/DD/<job_id>/` and are chainable anywhere as `library:{job_id}` (or `library:{job_id}#n` for multi-image/decompose batches).
+**Using an AI coding/creative agent?** Point Antigravity CLI, Claude Code, Cursor, Hermes, or ApexOS at the built-in **38-tool MCP server** — no HTTP daemon required:
 
-## Models (19 Registered + Gemini Semantic Audio)
-
-The capability matrix lives once in `imaginarium-core::models` and drives CLI, HTTP API, MCP, and UI validation. Providers initialize lazily on first use — you only need credentials for the provider(s) you call.
-
-### xAI Grok Imagine &amp; Voice (`XAI_API_KEY`)
-
-| Model | Aliases | Modes &amp; highlights | Max res | ~Cost |
-|---|---|---|---|---|
-| `grok-imagine-image` | `image` | T2I · edit (up to 3 sources) | `2k` | ~$0.02 / image |
-| `grok-imagine-image-quality` | `quality` | Retired Nov 2, 2026 (redirects to `2.0` `quality=low`) | `2k` | ~$0.05 / image |
-| `grok-imagine-image-2.0` | `2.0`, `image-2.0` | T2I · edit (up to **5** sources) · `1k`/`1.5k`/`2k` · `21:9` &amp; `5:2` · `quality=low\|medium` | `2k` | ~$0.04 / image |
-| `grok-imagine-video` | `video` | Legacy T2V · I2V · R2V (7 refs) · **V2V `video_edit` (≤8.4s)** · **extend (2–10s)** | `720p` | ~$0.05–$0.07 / s |
-| `grok-imagine-video-1.5` | `1.5`, `video-1.5` | Default generate · T2V · I2V · R2V · **`last_frame`** · ≤**4 `keyframes`** · ≤**14 `reference_images`** + **3 preset voices**, all combinable · `21:9` &amp; `5:2` | **`1080p`** (solo T2V/I2V; `720p` w/ refs/pins) | ~$0.08 / $0.14 / $0.25 per s (480/720/1080p) |
-| `grok-imagine-video-1.5-lite` | `1.5-lite`, `lite` | Budget T2V · I2V · 1–15s · native audio · `21:9` &amp; `5:2` | `1080p` (upscaled) | **~$0.02 / $0.03 / $0.14** per s |
-| `grok-tts` | `xai-tts`, `grok-voice` | Expressive TTS (`eve`, `ara`, `rex`, `sal`, `leo` + custom clones) with `[pause]`/`[whisper]`/`[sigh]` tags | audio | $0.015 / 1k chars |
-
-### Google Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`)
-
-| Model | Aliases | Modes &amp; highlights | Max res | ~Cost |
-|---|---|---|---|---|
-| `gemini-nano-banana-3` | `nano-banana`, `nb3`, `nb-3`, `gemini-image`, `google-image` | **Flagship Google image** · T2I · ≤**14** refs · **RGBA `--transparent`** · **hard binary `--mask`** · **layer `decompose`** · **editable layered `--svg`** · **direct `upscale` (2K/4K/8K)** · `thinking_level` · Search grounding · stateful `--continue-job` | **`8k`** | ~$0.034 (1K) / $0.067 (2K) / $0.134 (4K) / $0.340 (8K) |
-| `gemini-nano-banana-2.1` | `nano-banana-2.1`, `nb-2.1` | Previous-gen Nano Banana · T2I · ≤**14** refs | `4k` | ~$0.04 / image |
-| `gemini-3.1-flash-lite-image` | `nb-lite`, `nano-banana-lite` | Fast/budget T2I · ≤**14** refs | `4k` | ~$0.02 / image |
-| `gemini-3-pro-image` | `nb-pro`, `nano-banana-pro` | Premium T2I · ≤**14** refs | `4k` | ~$0.08 / image |
-| `gemini-omni-1.2-flash` | `omni`, `omni-1.2`, `google-video` | T2V · I2V · first+last frame (3–10s) · ≤**6** refs · edit · extend · native ambient foley | **`4k`** | ~$0.05–$0.25 / s |
-| `gemini-3.8-flash-tts` | `gemini-tts`, `google-tts`, `tts` | 30 voices (`Despina`, `Aoede`, `Kore`, `Leda`, `Charon`, …) + structured `style` acting direction + `<short pause>`/`<breath>` tags | audio | ~$0.018 / 1k chars |
-| `gemini-3.8-flash-lite-tts` | `gemini-tts-lite`, `tts-lite` | Fast/budget acting-directed TTS | audio | ~$0.010 / 1k chars |
-| *Audio Director (`--semantic`)* | `gemini-4-neon` (default), `gemini-3.8-flash`, `gemini-4-argon`, `gemini-3.1-pro-preview` | Stage-2 native-audio musical analysis (`MM:SS.t` sections, verbatim lyrics, emotional peaks, facial acting cues, transition picks) | audio | ~$0.02 (`3.8-flash`) – ~$0.15 (`4-neon`) / 5-min song |
-
-### MiniMax H3 (`FAL_KEY` cloud OR self-hosted `vLLM-Omni` via `ApexRouter-RS`) &amp; Local TTS
-
-| Model | Aliases | Provider | Modes &amp; highlights | Max res | ~Cost |
-|---|---|---|---|---|---|
-| `minimax-h3-lipsync` | `h3-lipsync`, `lipsync` | `fal.ai` | Portrait `image` (AR `0.4–2.5`, incl. native `21:9` → `1536×672`) + 1 audio slice (**5s–15 min**), 1-frame exact lip-sync, `enable_transcription: true` | `1080p` | $0.05 / $0.08 / $0.16 per s (480/768/1080p) |
-| `minimax-h3-max` | `h3-max` | `fal.ai` | Full `T2VA` · `I2VA` · **`Ref2VA`** (≤9 images, ≤3 ref videos e.g. Blender camera orbits, ≤3 audio clips), 1-based `<Picture 1>`/`<Video 1>`/`<Audio 1>`, native 32 kHz stereo | `2k` | $0.05 / $0.08 / $0.16 per s (audio refs free) |
-| `minimax-h3-turbo` | `h3-turbo` | `fal.ai` | Budget `T2VA` / `I2VA` (5–15s) | `768p` | $0.025 / $0.04 per s |
-| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | **Self-hosted `vLLM-Omni`** | Zero-ComfyUI open weights via `multipart/form-data` `/v1/videos` on `127.0.0.1:8813` (provisioned by [`ApexRouter-RS`](https://github.com/buckster123/ApexRouter-RS) `studio-h3-96gb` / `studio-h3-80gb` Vast.ai recipes); auto-selects `t2va`/`fl2va`/`ref2va` | `2k` | **`$0.00` marginal API** (GPU rental amortized; ideal for multi-video batches) |
-| `local-tts` | `local`, `kokoro`, `pocket-tts` | Local HTTP | ApexOS `apex-tts` Kokoro-82M (`:8770/synth`) or OpenAI-compatible Kyutai Pocket-TTS `/v1/audio/speech` | audio | **`$0.00`** |
-
-## Autonomous Music-Video &amp; Short-Film Pipeline
-
-Imaginarium ships a complete end-to-end cinema production workflow usable from CLI, MCP, or Studio+:
-
-1. **Import audio** (`imaginarium library import` / `imaginarium_import_media`) → durable `library:{job_id}` audio bed (or compose first via [Sonus-RS](https://github.com/buckster123/Sonus-RS)).
-2. **3-Stage Hybrid Musical Engine (`imaginarium audio analyze --semantic --lyrics-file`)**:
-   - **Stage 1 (Local Pure-Rust DSP, `$0`):** Radix-2 FFT spectral-flux BPM + 4/4 downbeats + RMS energy + **50 ms stereo Center/Side (`L+R` vs `L-R`, 350–3000 Hz) vocal-pause VAD** emitting exact `vocal_pauses` (`breath`, `phrase_gap`, `instrumental`).
-   - **Stage 2 (Gemini Native-Audio Musical Director, `gemini-4-neon` default):** Listens to the entire song using strict `"MM:SS.t"` clock strings to extract musical key, timbre, arc, labeled sections (including instrumental turnarounds), verbatim phrases, emotional peaks, and per-phrase **facial expression &amp; acting cues**.
-   - **Stage 3 (Deterministic Fusion):** Snaps every semantic cut point onto real Stage-1 vocal-pause valleys + downbeats and emits unbroken stanza-locked **`lipsync_blocks`** (default `24s` max) so lip-sync cuts never split mid-sentence!
-3. **Lock Visual Bible + Emotional Expression Reference Kit:** Generate hero character &amp; environment plates (`nb3` / `2.0`) plus 3–4 matching emotional expression plates (`neutral_intimate`, `aching_plea`, `belted_catharsis`, `whispered_fragile`) so lip-synced climaxes stay genuinely expressive rather than neutral-browed.
-4. **Hybrid Render + Self-Hosted Vast.ai Batching:** Slice exact `lipsync_blocks` via `imaginarium audio slice` → render singing/talking takes on `minimax-h3-lipsync` / `minimax-h3-omni`, Blender-guided camera orbits on `Ref2VA`, local `$0` Blender 5.2 worlds restyled via `video_edit` V2V, and Grok `1.5` / `1.5-lite` narrative B-roll. For heavy batches, pre-flight all offline stages first, spin up `apexrouter studio up --recipe studio-h3-96gb`, pin the GPUs at ~100%, and tear down immediately.
-5. **Zero-Drift Assembly &amp; Mastering (`imaginarium_craft_video`):** Up to **96** content-cached segments on a unified canvas, **`style.default_transition`** (e.g. `{ kind: "dip_black", dur_s: 0.22 }` for silky dark-cinema micro-dips with `0.000ms` lip-sync drift; override drops with `flash_white` or hard `cut`), transparent RGBA `image_overlays`, up to 32 `audio_tracks`, auto-centered `bg_box` subtitles, and two-pass EBU R128 `loudnorm`.
-
-## Multi-node &amp; ApexRouter-RS Self-Hosted GPU Mesh
-
-```
-        ┌───────────────────────────────────────────────┐
-        │  Imaginarium NODE (fat)                       │
-        │  · XAI_API_KEY / GEMINI_API_KEY / FAL_KEY     │
-        │  · local Blender 5.2 + local TTS + ffmpeg     │
-        │  · disk library + job DB + segcache           │
-        │  · axum :8791 (API + Vue Studio+)             │
-        │  · 19-tool MCP stdio                          │
-        └─────────▲───────────────────────────┬─────────┘
-                  │ LAN + bearer token        │ optional SSH tunnel (:8813)
-     ┌────────────┼───────────┬───────────────┼──────────────────────┐
-  Agents       Edge Pi     Browser        Slint app         ApexRouter-RS Vast.ai Rig
-(Antigravity / (HTTP/MCP  (zero install) (HTTP client)      (studio-h3-96gb / 80gb
- Claude/Apex)   proxy)                                       vLLM-Omni MiniMax-H3)
+```bash
+imaginarium mcp                                      # local stdio MCP server
+imaginarium mcp --proxy http://192.168.0.10:8791     # or thin edge proxy to your fat node (no keys on edge)
 ```
 
-Keys stay on the fat node; edge nodes and clients only ever hold a bearer token. See [`docs/MULTI_NODE.md`](docs/MULTI_NODE.md).
+---
 
-## Repository layout
+## Five Ways to Drive It
 
+| Surface | Best For | How to Open / Use |
+|---|---|---|
+| **Browser Studio+** | Everyday creating, zero install | Open `http://<host>:8791/` — Image, Video, Voice, Open Audio Studio, Craft/Mask, Library, Jobs |
+| **Audio Forge Viewport** | Live human + AI music jamming | Open `http://<host>:8791/#/forge/<project_id>` — real-time WebSocket DAW + 5 interactive synth canvases |
+| **LAN Screening Room** | Big-speaker & tablet A/B review | Open `http://<host>:8791/#/screening/<review_id>` — synced A/B audio/video audition + feedback inbox |
+| **38-Tool MCP Server** | Autonomous AI agents | `imaginarium mcp` (stdio) + plug-and-play multi-file Agent Skills in [`.agents/skills/`](.agents/skills/) |
+| **CLI & HTTP API** | Scripts, pipelines, home labs | `imaginarium <image\|video\|audio\|forge\|blender\|svg\|qa\|review>` · `/v1/*` + `/ws/audio/{id}` |
+| **Native Desktop App** | Kiosk / native Linux UI | Optional Slint binary (`imaginarium-slint`, separate GPL-3.0 package) |
+
+---
+
+## How It Fits Together
+
+One **fat node** holds your keys, local library (`~/.local/share/imaginarium/library/YYYY/MM/DD/<job_id>/`), pure-Rust Audio Forge engine, and `ffmpeg`/Blender/SVG renderers. Everything else — your laptop browser, big-speaker Pi, AI agents, or burst Vast.ai GPU rigs — connects cleanly over LAN or SSH tunnels:
+
+```mermaid
+flowchart LR
+    subgraph Clients["Clients (Zero Keys Needed)"]
+        Browser["Browser Studio+ & Audio Forge<br/>Vue 3 · WebSocket"]
+        Screen["LAN Screening Room<br/>Big Speakers / Tablet"]
+        Agent["AI Agents<br/>38-Tool MCP · Skills"]
+        Edge["Edge Node / Slint App"]
+    end
+
+    subgraph Node["Imaginarium-RS Fat Node (Rust)"]
+        API["Axum HTTP + WS :8791<br/>Bearer Auth · Rate Limits"]
+        Forge["Audio Forge Mk1.2<br/>20 Synths · MIR · CLAP · Calibration"]
+        Craft["Local Craft & QA ($0)<br/>ffmpeg · Blender 5.2 · SVG · Optical Flow"]
+        Lib[("Local Library + SQLite<br/>library:{job_id}")]
+        Router["Lazy ProviderRouter<br/>26 Registered Models"]
+    end
+
+    subgraph Backends["Optional Cloud & Self-Hosted Backends"]
+        Cloud["Cloud APIs (BYOK)<br/>xAI · Google Gemini · fal.ai"]
+        Vast["Self-Hosted Open Weights ($0 API)<br/>Vast.ai via ApexRouter-RS<br/>H3 · Music3 · ACE Music · SA3 · V-JEPA 2"]
+    end
+
+    Browser & Screen & Agent & Edge --> API
+    API --> Forge & Craft & Router
+    Forge & Craft & Router --> Lib
+    Router --> Cloud & Vast
 ```
-crates/
-  imaginarium-core/    # MediaProvider trait, ProviderRouter, xAI + Google + fal.ai +
-                       # vLLM-Omni clients, 19-model catalog, audio_analysis (DSP + VAD),
-                       # audio_semantic (HME), blender, speech, craft_video, library, jobs
-  imaginarium-cli/     # the `imaginarium` binary                            (MIT/Apache)
-  imaginarium-mcp/     # 19-tool MCP stdio server (+ fat-node proxy)         (MIT/Apache)
-  imaginarium-server/  # axum LAN API + embedded Vue Studio+                 (MIT/Apache)
-  imaginarium-slint/   # native winit/kms app                                (GPL-3.0)
-ui-web/                # Vue 3 Studio+ (source + committed dist/)
-openapi/               # imaginarium-v1.yaml — the HTTP contract
-docs/                  # architecture, agents, multi-node, licensing, ApexOS embed
-.agents/skills/        # portable multi-file Agent Skills (8 validated docs, 27B-friendly)
-```
 
-## Agent Skills (Multi-File Field Manuals)
+Every generated, imported, sliced, or rendered asset receives a durable **`library:{job_id}`** handle (and `library:{job_id}#N` for multi-take / layer batches) that chains cleanly across every tool without ever re-uploading base64 blobs.
 
-Three progressive-disclosure multi-file skills (8 files total, validated YAML frontmatter + compact `SKILL.md` routing hubs + on-demand `references/*.md` manuals designed so even local 27B models on offline ApexOS nodes ace studio workflows out of the box) ship in [`.agents/skills/`](.agents/skills/):
+---
 
-- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — core studio routing hub + 3 targeted manuals:
-  - [`references/models-and-params.md`](.agents/skills/imaginarium/references/models-and-params.md) (19 models, 19 MCP tools, `VideoTimeline` v1.1)
-  - [`references/minimax-h3-and-self-hosted.md`](.agents/skills/imaginarium/references/minimax-h3-and-self-hosted.md) (H3 Lip-Sync, `Ref2VA`, zero-drift math, Vast.ai offline pre-flight batch protocol)
-  - [`references/blender-3d-and-v2v.md`](.agents/skills/imaginarium/references/blender-3d-and-v2v.md) (local `$0` Blender 5.2 presets, sequential render rule, `<=8.4s` V2V cap)
-- **[`imaginarium-music-video`](.agents/skills/imaginarium-music-video/SKILL.md)** (+ [`references/timeline-cookbook.md`](.agents/skills/imaginarium-music-video/references/timeline-cookbook.md)) — end-to-end music video pipeline: Sonus-RS compose, 3-Stage Hybrid Musical Engine (`lipsync_blocks`), Emotional Expression Reference Kit, H3 Lip-Sync + `Ref2VA` + Blender V2V + Grok B-roll, contact-sheet QC, `style.default_transition`, and Cloud vs. Vast.ai budget math.
-- **[`imaginarium-short-film`](.agents/skills/imaginarium-short-film/SKILL.md)** (+ [`references/short-film-cookbook.md`](.agents/skills/imaginarium-short-film/references/short-film-cookbook.md)) — 5-mode storytelling pipeline: Narrated Transmissions, **Talking / Lip-Synced Character Shorts**, 2.5D/3D Blender Parallax, Surreal Latent-Space ("Good Slop") + V2V, and Ambient Foley Mini-Docs.
+## Studio Highlights
 
-Install all three globally across workspaces:
+### 🎛️ Audio Forge Mk1.2 — Pure-Rust AI-Native DAW
+Built across 5 zero-copyleft Rust crates (`audio-core`, `audio-analyze`, `audio-sample-forge`, `audio-synths`, `audio-clap` — **`233/233` SPDX-clean** via `deny.toml`):
+- **Full-Duplex Multiplayer Bus:** Humans tweak knobs in the Vue 3 viewport (`/ws/audio/{id}`) while AI agents compose patterns, sculpt patches, and audit mixes via 13 `imaginarium_forge_*` MCP tools — with `HardLock` / `SoftGuard` human-override protection and atomic checkpoints.
+- **20 Native Pure-Rust Synths + CLAP Host:** Classic analog/FM (`forge37`, `juno_bbd`, `acid_diode`, `fm_6op`, `phase_warp`, `circuit_drums`, `macro24`), physical/acoustic/oddball (`airway_vox` 3-singer Nordic chamber choir, `westcoast_fold`, `resonator_modal`, `aether_cloud`, `chip_fm`, `subharmonic_swarm`, `chaos_attractor`), **Post-Human AI-Native Synths** (`hyper_matrix` evolutionary 128-param matrix, `partial_flock` 256-partial Boids with Zero-EQ FFT repulsor, `eigen_mesh` 32×32 2D FDTD wave tank, `chimera_splice` 4-gene sub-acoustic DNA cross-breeder), plus `live_dsp`, `soundfont`, and pure-Rust `.clap` hosting.
+- **Acoustic MIR Ears & Closed-Loop Calibration:** Built-in ITU-R BS.1770-4 LUFS/True Peak, parabolic pitch & harmonicity tuning ear, stem clash detector, Studio Smile mastering (`eq3` + `air_exciter` + `tape_glue` + `master_bus`), and `imaginarium_forge_compare` — letting Audio Forge quantitatively calibrate pure-Rust masters against Suno / Music3 / ACE-Music renders and log every datapoint to `calibration_log.jsonl`.
+- **Deep Guide:** See [`docs/AUDIO_FORGE.md`](docs/AUDIO_FORGE.md) and [`docs/audio-forge/`](docs/audio-forge/).
+
+### 🎬 Autonomous Music Videos, Short Films & 3-Tier Video QA
+1. **Track Intake or Creation:** Compose in **Audio Forge**, generate `$0`-API open-weight songs (`minimax-music-3`, `ace-music-v1-flash`, `acestep-1.5-xl`, `stable-audio-3`), or import any MP3/WAV (including from [`Sonus-RS`](https://github.com/buckster123/Sonus-RS)).
+2. **3-Stage Hybrid Musical Engine (`imaginarium_analyze_audio --semantic`):** Combines offline pure-Rust DSP (BPM, downbeats, 50 ms Center/Side vocal-pause VAD) with Gemini Native-Audio direction (`gemini-4-neon`) to emit unbroken stanza-locked `lipsync_blocks` and facial acting cues — never cutting mid-sentence.
+3. **Hybrid Rendering:** Combine `nb3` Two-Tier Character Reference Kits, MiniMax H3 Lip-Sync & `Ref2VA` (cloud `fal.ai` or self-hosted `vLLM-Omni`), local `$0` **Blender 5.2** `motion_guide` / `subject_proxy` dance & DJ choreographies, animated **SVG** alpha overlays, and Grok `1.5` / `1.5-lite` B-roll.
+4. **3-Tier Video Quality Gate (`imaginarium_video_qa`):** Screen every clip with `$0` local Tier-0 pure-Rust optical-flow motion & freeze/jump detection, optional Tier-1 **V-JEPA 2** GPU physics surprise sidecar, and optional Tier-2 Gemini VLM escalation before mastering.
+5. **Zero-Drift Mastering (`imaginarium_craft_video`):** Up to 96 content-cached segments, `auto_pad_xfade` & zero-overlap `dip_black`/`flash_white` transitions (`0.000ms` lip-sync drift), up to 32 audio tracks & 32 RGBA overlays, musical-event FX, centered `bg_box` subtitles, and two-pass EBU R128 `loudnorm`.
+
+### 🧠 Plug-and-Play Multi-File Agent Skills
+Ship ready-to-use progressive-disclosure field manuals in [`.agents/skills/`](.agents/skills/) (compact enough for local 27B models on offline ApexOS nodes):
+- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — core studio routing hub + 7 on-demand manuals (`models-and-params`, `audio-forge`, `open-audio-music-and-sfx`, `character-lock-and-refs`, `minimax-h3-and-self-hosted`, `minimax-h3-prompt-mastery`, `blender-3d-and-v2v`)
+- **[`imaginarium-music-video`](.agents/skills/imaginarium-music-video/SKILL.md)** — end-to-end music video production (Audio Forge / Open Music / Sonus → HME → H3 + Blender + Grok → V-JEPA 2 & contact-sheet QC → `craft_video`)
+- **[`imaginarium-short-film`](.agents/skills/imaginarium-short-film/SKILL.md)** — 5-mode cinema storytelling (talking/lip-synced character shorts, narrated transmissions, 2.5D/3D Blender parallax, surreal latent-space shorts, ambient foley mini-docs)
 
 ```bash
 mkdir -p ~/.agents/skills
@@ -233,71 +149,197 @@ ln -s "$(pwd)/.agents/skills/imaginarium-music-video" ~/.agents/skills/imaginari
 ln -s "$(pwd)/.agents/skills/imaginarium-short-film" ~/.agents/skills/imaginarium-short-film
 ```
 
+---
+
+## Deep-Dives for Builders & Nerds
+
+Expand any section below for exact models, pricing, CLI recipes, all 38 MCP tools, Audio Forge synth specs, HTTP/WS routes, and security architecture.
+
 <details>
-<summary><strong>Full HTTP surface</strong> (see <code>openapi/imaginarium-v1.yaml</code>)</summary>
+<summary><strong>📊 Full 26-Model Capability &amp; Cost Matrix</strong> (xAI · Google Gemini · MiniMax H3 · Open Audio · Local TTS)</summary>
 
-`GET /health` · `GET /v1/models` (live provider credential status) · `POST /v1/estimate` ·
-`POST /v1/images/{generations,edits,decompose,upscale}` ·
-`POST /v1/videos/{generations,edits,extensions,extract-frame}` ·
-`POST /v1/audio/{analyze,slice,speech}` ·
-`GET /v1/craft/blender/presets` · `POST /v1/craft/blender/render` ·
-`POST /v1/craft/video/render` ·
-`GET /v1/jobs` · `GET /v1/jobs/{id}` · `POST /v1/jobs/{id}/wait` ·
-`GET /v1/library/{id}/content` · `GET /v1/library/{id}/thumb` · `POST /v1/library/import` ·
-`GET|POST /v1/tokens` · `DELETE /v1/tokens/{id}`
+The capability matrix lives once in `crates/imaginarium-core/src/models.rs` and drives CLI, HTTP API, MCP, and Vue Studio+ validation. Providers initialize lazily on first use — configure only what you need.
 
-Auth on every `/v1/*` route (any one): `Authorization: Bearer <token>`,
-`X-Imaginarium-Token: <token>`, or `?token=<token>`. Scopes: `read` · `write` · `admin` (`/v1/audio/analyze` is `read` for offline DSP and enforces `write` when `semantic: true`).
+#### xAI Grok Imagine &amp; Voice (`XAI_API_KEY`)
+| Model | Aliases | Modes &amp; Highlights | Max Res | ~Cost |
+|---|---|---|---|---|
+| `grok-imagine-image-2.0` | `2.0`, `image-2.0` | T2I · edit (≤5 refs) · `1k`/`1.5k`/`2k` · `21:9` &amp; `5:2` · `quality=low\|medium` | `2k` | ~$0.04 / img |
+| `grok-imagine-image` | `image` | T2I · edit (≤3 refs) | `2k` | ~$0.02 / img |
+| `grok-imagine-image-quality` | `quality` | Retired alias (upstream redirects to `2.0` `quality=low`) | `2k` | ~$0.05 / img |
+| `grok-imagine-video-1.5` | `1.5`, `video-1.5` | Default video · T2V · I2V · R2V · `last_frame` · ≤4 `keyframes` · ≤14 refs + 3 voices · `21:9` &amp; `5:2` | `1080p`* | ~$0.08 / $0.14 / $0.25 / s |
+| `grok-imagine-video-1.5-lite` | `1.5-lite`, `lite` | Budget T2V · I2V · 1–15s · native audio · `21:9` &amp; `5:2` | `1080p`* | **~$0.02 / $0.03 / $0.14 / s** |
+| `grok-imagine-video` | `video` | Legacy T2V/I2V/R2V · **required for `video_edit` V2V (≤8.4s) &amp; `video_extend` (2–10s)** | `720p` | ~$0.05–$0.07 / s |
+| `grok-tts` | `xai-tts`, `grok-voice` | Voices (`eve`, `ara`, `rex`, `sal`, `leo` + clones) with `[pause]`/`[whisper]`/`[sigh]` | audio | $0.015 / 1k chars |
+
+*\*`1080p` on Grok `1.5`/`1.5-lite` is solo T2V/I2V only; attaching refs, voices, or pinned frames caps at `720p`.*
+
+#### Google Gemini (`GEMINI_API_KEY` or `GOOGLE_API_KEY`)
+| Model | Aliases | Modes &amp; Highlights | Max Res | ~Cost |
+|---|---|---|---|---|
+| `gemini-nano-banana-3` | `nb3`, `nano-banana` | **Flagship Google image** · ≤14 refs · RGBA `--transparent` · hard binary `--mask` · layer `decompose` · layered `--svg` · direct `upscale` (2K–8K) · Search grounding · `continue_job` | **`8k`** | ~$0.034 (1K) – $0.34 (8K) |
+| `gemini-nano-banana-2.1` | `nb-2.1` | Previous-gen multi-ref stills (≤14 refs) | `4k` | ~$0.04 / img |
+| `gemini-3.1-flash-lite-image` | `nb-lite` | Fast/budget T2I &amp; edit (≤14 refs) | `4k` | ~$0.02 / img |
+| `gemini-3-pro-image` | `nb-pro` | Premium multi-ref T2I &amp; edit (≤14 refs) | `4k` | ~$0.08 / img |
+| `gemini-omni-1.2-flash` | `omni`, `google-video` | T2V · I2V · first+last frame (3–10s) · ≤6 refs · edit · extend · rich native ambient foley | **`4k`** | ~$0.05–$0.25 / s |
+| `gemini-3.8-flash-tts` | `gemini-tts`, `tts` | 30 voices (`Despina`, `Aoede`, `Kore`, …) + acting-directed `style` + `<short pause>`/`<breath>` | audio | ~$0.018 / 1k chars |
+| `gemini-3.8-flash-lite-tts` | `tts-lite` | Fast/budget acting-directed TTS | audio | ~$0.010 / 1k chars |
+| *Audio Director (`--semantic`)* | `gemini-4-neon` (default), `gemini-3.8-flash` | Stage-2 Native-Audio Musical Director (`MM:SS.t` sections, lyrics, emotional peaks, facial acting cues) | audio | ~$0.02–$0.15 / song |
+
+#### MiniMax H3 (`FAL_KEY` Cloud OR Self-Hosted `vLLM-Omni`) &amp; Local TTS
+| Model | Aliases | Provider | Highlights | Max Res | ~Cost |
+|---|---|---|---|---|---|
+| `minimax-h3-lipsync` | `h3-lipsync`, `lipsync` | `fal.ai` | Portrait + audio (**5s–15m**, native `21:9` → `1536×672`), 1-frame exact lip-sync | `1080p` | $0.05 / $0.08 / $0.16 / s |
+| `minimax-h3-max` | `h3-max` | `fal.ai` | `T2VA` / `I2VA` / **`Ref2VA`** (≤9 img, ≤3 vid, ≤3 audio; max 12 combined), 32 kHz stereo | `2k` | $0.05 / $0.08 / $0.16 / s |
+| `minimax-h3-turbo` | `h3-turbo` | `fal.ai` | Budget `T2VA` / `I2VA` (5–15s) | `768p` | $0.025 / $0.04 / s |
+| `minimax-h3-omni` | `h3`, `h3-omni` | **Self-hosted `vLLM-Omni`** | Zero-ComfyUI open weights on `:8813` (Vast.ai via `ApexRouter-RS`), auto `t2va`/`fl2va`/`ref2va` + `FastH3` | `2k` | **`$0.00` API** (~$0.007/s GPU) |
+| `local-tts` | `kokoro`, `pocket-tts` | Local HTTP | ApexOS Kokoro-82M (`:8770/synth`) or OpenAI `/v1/audio/speech` Pocket-TTS | audio | **`$0.00`** |
+
+#### Open-Weight Commercial Music &amp; SFX (Self-Hosted `$0` API)
+| Model | Aliases | Default Port | Commercial License | Highlights |
+|---|---|---|---|---|
+| `minimax-music-3` | `music3` | `:8814` (`SGLang-Omni`) | MiniMax Community (<$20M/yr) | Flagship raw vocal singles (up to 6m, 32 kHz); native 13-subkey captions + `dit_steps=45` |
+| `ace-music-v1-flash` | `ace-flash`, `acemusic` | `:23765` | [ACE Music](https://acemusic.ai) (<$500k/yr) | **48 kHz lossless WAV up to 10 min** on 8–24 GB VRAM (`~48s` on 4090 ≈ `$0.006/song`) |
+| `acestep-1.5-xl` | `acestep-xl` | `:8815` | **MIT** | 4B DiT vocal/instrumental music up to 10 min (50+ languages, covers, LoRAs) |
+| `acestep-1.5` | `acestep` | `:8815` | **MIT** | Ultra-fast turbo (`acestep.cpp` runs 48 kHz vocal songs locally on laptop CPU/Vulkan!) |
+| `stable-audio-3-medium` | `sa3-medium`, `sa3` | `:8816` | Stability Community (<$1M/yr) | 1.4B licensed Freesound/AudioSparx film scores, stems &amp; SFX up to 380s (`44.1 kHz`) |
+| `stable-audio-3-small-music` | `sa3-music` | `:8816` | Stability Community (<$1M/yr) | Compact CPU-capable instrumental loops &amp; stems |
+| `stable-audio-3-small-sfx` | `sa3-sfx`, `sfx` | `:8816` | Stability Community (<$1M/yr) | **433M CPU-capable foley, risers &amp; impacts** (~2 GB RAM, 5s SFX in ~0.7s) |
+
 </details>
 
-## Security posture
+<details>
+<summary><strong>🎛️ Audio Forge Mk1.2 Spec</strong> (20 Pure-Rust Synths · Studio Mastering FX · MIR Calibration Loop · 5 Vue Canvases)</summary>
 
-- Default bind is loopback `127.0.0.1:8791`. A non-loopback bind **refuses to start without a token**.
-- Tokens are stored as hashes; the plaintext is shown once at mint. Upstream provider keys are never returned by the API and never logged.
-- Media inputs from the network accept only `data:` / `http(s):` / `file_…` / `library:{job_id}` refs — bare local paths are the local CLI/MCP's privilege alone.
-- Optional spend caps: `[limits] max_usd_per_job` / `max_usd_per_day` (omit or `0` = off).
-- Paid-request token bucket (default **30/min**, burst **10**) per minted token, node env token, and local CLI/MCP. Set `[limits] paid_rpm = 0` to disable. HTTP 429 + `Retry-After`. Polls, offline DSP audio analysis, audio slicing, frame extraction, local Blender, and `craft_video` are free.
+All 5 `audio-*` crates enforce a strict **Commercial License Firewall** via `deny.toml` (`233/233` crates MIT / Apache-2.0 / BSD / Unlicense; zero GPL/LGPL/AGPL).
 
-See [`SECURITY.md`](SECURITY.md) for the trust model, [`BACKLOG.md`](BACKLOG.md) for the live ledger, and [`docs/audit/`](docs/audit/) for audit history.
+- **Classic &amp; Analog Fleet (7):** `forge37` (Ladder VA + 30 presets), `juno_bbd` (BBD Chorus Polysynth), `acid_diode` (303 Diode Bass), `fm_6op` (6-Op DX FM + `.syx` import), `phase_warp` (PD / XY Vector), `circuit_drums` (Analog TR Kit), `macro24` (24-Engine Macro Synth)
+- **Physical, Acoustic &amp; Oddball Fleet (7):** `airway_vox` (3-Singer Nordic Chamber Choir + Vowel XY), `westcoast_fold` (Wavefolder + Vactrol LPG), `resonator_modal` (Modal Rosewood Marimba / Bell), `aether_cloud` (Granular Pad Cloud), `chip_fm` (Chiptune FM), `subharmonic_swarm` (Undertone Drone), `chaos_attractor` (Lorenz / Rössler Attractor)
+- **Post-Human Native AI Instruments (4):**
+  - `hyper_matrix` — 128-parameter continuous FM+Wavetable+Filter+Velvet LP matrix bred across CPU cores via `rayon` (`imaginarium_forge_evolve`)
+  - `partial_flock` — 256-partial Boids harmonic ecology with real-time 512-pt sliding FFT **Zero-EQ Anti-Collision Repulsor** (`repulsor:<track_id>`)
+  - `eigen_mesh` — 32×32 pure-Rust 2D FDTD wave-equation acoustic matter with orbiting stereo Doppler pickups &amp; live 8×8 ripple telemetry
+  - `chimera_splice` — 4-gene sub-acoustic DNA cross-breeder (`transient_from` + `pitch_from` + `body_from` + `overtones_from` via `imaginarium_forge_chimera`)
+- **Live DSP, SoundFont &amp; Plugins (2 + CLAP):** `live_dsp` (sandboxed algebraic DSP scripts), `soundfont` (pure-Rust SF2), plus pure-Rust **`audio-clap`** (`clack-host` scanner &amp; parameter introspector).
+- **Studio Mastering &amp; FX Rack:** `eq3` / `baxandall` (3-band mastering console EQ), `air_exciter` / `silk_air` (6–18 kHz psychoacoustic tube sheen + program-gated stereo room air), `tape_glue` / `bus_glue`, `master_bus`, dark cathedral `reverb`, `sidechain_comp`, `chorus`, `delay`, `distortion`, `lowpass` / `highpass`.
+- **MIR Acoustic Ears &amp; Calibration Loop:** BS.1770-4 LUFS/LRA/4× True Peak, 7-band FFT, parabolic `detected_pitch_hz` &amp; `tuning_error_cents`, Wiener `spectral_flatness`, stem clash detector, `boxy_mid_buildup` / `dark_air_vacuum` coaches, and `imaginarium_forge_compare` persisting every seed-vs-cover run to `calibration_log.jsonl`.
+- **5 Tactile Vue 3 Canvases (`/ws/audio/{id}`):** Hyper-Matrix 2D DNA Map, Partial-Flock Starfield, Eigen-Mesh Ripple Tank, Airway-Vox Vowel XY, Chimera-Splice 4-Gene Helix.
 
-## Configuration
+</details>
 
-| What | Where |
-|---|---|
-| Config | `$IMAGINARIUM_CONFIG` or `~/.config/imaginarium/config.toml` |
-| Data / library | `$IMAGINARIUM_HOME` or `~/.local/share/imaginarium/` |
-| xAI key | `XAI_API_KEY` (or `[upstream] api_key` in config) |
-| Google Gemini key | `GEMINI_API_KEY` / `GOOGLE_API_KEY` (or `[google] api_key` — covers NB3, Omni, 3.8 TTS &amp; HME `gemini-4-neon`) |
-| `fal.ai` key | `FAL_KEY` (or `[fal] api_key` — covers `minimax-h3-lipsync`, `minimax-h3-max`, `minimax-h3-turbo`) |
-| Self-hosted H3 `vLLM-Omni` | `IMAGINARIUM_MINIMAX_OMNI_URL` (default `http://127.0.0.1:8813` via `ApexRouter-RS`) or `[minimax_omni] base_url` |
-| Local TTS server | `IMAGINARIUM_LOCAL_TTS_URL` (default `http://127.0.0.1:8770/synth` ApexOS Kokoro, or OpenAI `/v1/audio/speech` Pocket-TTS) |
-| Optional Blender 5.2 | Auto-detected on `PATH`, or `[blender] binary = "/path/to/blender"` |
-| Node / mesh token | `IMAGINARIUM_TOKEN`, or `imaginarium token create` |
-| Spend caps &amp; rate limit | `[limits] max_usd_per_job`, `max_usd_per_day`, `paid_rpm` (default 30), `paid_burst` (default 10) |
-
-## Landing changes
-
-Feature branch off `master` → PR → merge. Don't push commits straight to `master`.
+<details>
+<summary><strong>⌨️ CLI Cookbook</strong> (Images · Video · H3 · Audio Forge · Open Music/SFX · Blender · SVG · Video QA)</summary>
 
 ```bash
-git checkout -b feat/…
-# local commits at slice / milestone
-git push -u origin HEAD
-gh pr create
+# Images (xAI 2.0 + Google Nano Banana 3)
+imaginarium image gen       -p "Nordic basalt sound sanctuary" --model 2.0 --ar 21:9 --res 1.5k
+imaginarium image gen       -p "minimalist obsidian monolith emblem" --model nb3 --transparent --res 1k
+imaginarium image gen       -p "retro sci-fi synth poster CASTOR" --model nb3 --svg
+imaginarium image decompose library:<job_id> --res 1k
+imaginarium image upscale   library:<job_id> --res 4k
+
+# Video & MiniMax H3 (Cloud fal.ai OR $0-API self-hosted vLLM-Omni on :8813)
+imaginarium video gen    -p "slow dolly across misty basalt cliffs" --model 1.5-lite --duration 8 --res 720p --ar 21:9
+imaginarium audio slice  library:<track_id> --start 62.09 --duration 14.0 --json
+imaginarium video ref    --model minimax-h3-omni --ref library:<face_id> --ref-video library:<blender_guide_id> \
+                         --ref-audio library:<slice_id> --res 768p --duration 14 -p "..."
+
+# 3-Tier Video Quality Gate ($0 optical flow + optional V-JEPA 2 sidecar + optional VLM)
+imaginarium video qa library:<clip_id> --reference-video library:<blender_guide_id> --json
+
+# Audio Forge Mk1.2 Pure-Rust DAW
+imaginarium forge project create "Meridian Drift" --bpm 108 --key "D dorian"
+imaginarium forge synths
+imaginarium forge render <project_id> --start-beat 0 --end-beat 256 --analyze --spectrogram
+imaginarium forge compare --seed library:<seed_id> --reference ./suno_cover.wav --target-model suno-v5.5 --audio-weight 0.50
+
+# Open-Weight Music & SFX ($0 API; includes ACE Music — https://acemusic.ai)
+imaginarium audio music --model minimax-music-3 --style "Global Metadata..." --lyrics-file ./lyrics.txt --duration 180 -n 2
+imaginarium audio music --model ace-music-v1-flash --style "Nocturnal UK garage, 134 BPM" --instrumental --bpm 134 --duration 150
+imaginarium audio sfx   --model stable-audio-3-small-sfx -p "TrackType: SFX, heavy steel vault slam, concrete chamber" --duration 4
+
+# Local $0 3D (Blender 5.2) & Animated SVG Motion Graphics
+imaginarium blender render --preset motion_guide --scene dj_booth_orbit --engine workbench --dur 10 --ar 16:9
+imaginarium svg render     --preset lower_third --theme vhs --title "TRANSMISSION 03" --transparent --dur 4 --ar 16:9
+
+# 3-Stage Hybrid Musical Engine & Speech TTS
+imaginarium audio analyze library:<track_id> --semantic --lyrics-file ./lyrics.txt --lipsync-max-shot-s 14
+imaginarium audio speak   -t "Signal locked. <short pause> Ready to transmit." --model gemini-tts --voice Despina
 ```
 
-CI (`fmt` / `clippy` / `test` / `build`) runs on every PR. Merge when green.
+</details>
 
-## License
+<details>
+<summary><strong>🔌 All 38 MCP Tools &amp; HTTP / WebSocket Surface</strong> (see <code>docs/AGENTS.md</code> &amp; <code>openapi/imaginarium-v1.yaml</code>)</summary>
 
-- Headless stack (`core`, `cli`, `mcp`, `server`, embedded web assets): **MIT OR Apache-2.0**.
-- Native app (`imaginarium-slint` / `imaginarium-app`): **GPL-3.0-only**.
+**MCP Tools (38 total via `imaginarium mcp`):**
+- **Discovery &amp; Jobs (5):** `imaginarium_models`, `imaginarium_estimate`, `imaginarium_job_status`, `imaginarium_job_wait`, `imaginarium_jobs_list`
+- **Images (4):** `imaginarium_image_generate`, `imaginarium_image_edit`, `imaginarium_image_decompose`, `imaginarium_image_upscale`
+- **Video &amp; QA (5):** `imaginarium_video_generate`, `imaginarium_video_edit`, `imaginarium_video_extend`, `imaginarium_extract_frame`, `imaginarium_video_qa`
+- **Local Craft &amp; Import (4):** `imaginarium_craft_video`, `imaginarium_craft_blender`, `imaginarium_craft_svg`, `imaginarium_import_media`
+- **Audio, Music, SFX &amp; HME (5):** `imaginarium_speech_generate`, `imaginarium_music_generate`, `imaginarium_sfx_generate`, `imaginarium_analyze_audio`, `imaginarium_slice_audio`
+- **LAN Screening Room (2):** `imaginarium_review_create`, `imaginarium_review_wait`
+- **Audio Forge Mk1.2 Pure-Rust DAW (13):** `imaginarium_forge_project`, `imaginarium_forge_command`, `imaginarium_forge_checkpoint`, `imaginarium_forge_render`, `imaginarium_forge_analyze`, `imaginarium_forge_audition`, `imaginarium_forge_sample`, `imaginarium_forge_synth`, `imaginarium_forge_clap`, `imaginarium_forge_evolve`, `imaginarium_forge_chimera`, `imaginarium_forge_compare`, `imaginarium_forge_events`
 
-Shipping the headless node stays permissive; shipping the native GUI carries GPL obligations for that binary. Details in [`docs/LICENSING.md`](docs/LICENSING.md).
+**HTTP &amp; WebSocket Routes:**
+`GET /health` · `GET /v1/models` · `POST /v1/estimate` · `POST /v1/images/{generations,edits,decompose,upscale}` · `POST /v1/videos/{generations,edits,extensions,extract-frame,qa}` · `POST /v1/audio/{analyze,slice,speech,music,sfx}` · `GET|POST /v1/craft/{video/render,blender/presets,blender/render,svg/presets,svg/render}` · `GET|POST /v1/jobs[/{id}[/wait]]` · `GET|POST /v1/library[/{id}/{content,thumb}|/import]` · `GET|POST|DELETE /v1/reviews[/{id}[/decide|/items/{i}/content]|/events]` · `/v1/audio-forge/*` (28 DAW/Sample/Synth/CLAP/Evolve/Chimera/Compare/Calibration endpoints) · `WS /ws/audio/{id}` · `GET|POST|DELETE /v1/tokens[/{id}]`.
+
+Auth on `/v1/*`: `Authorization: Bearer <token>`, `X-Imaginarium-Token: <token>`, or `?token=<token>` (scopes: `read` · `write` · `admin`). Optional `--allow-lan-review-no-auth` relaxes auth **only** for local RFC1918 Screening Room review routes.
+
+</details>
+
+<details>
+<summary><strong>🧱 Repository Layout (10 Crates), Configuration &amp; Security Posture</strong></summary>
+
+```text
+crates/
+  audio-core/          # Deterministic 48 kHz Audio Forge engine, duplex command bus, MIDI/WAV, checkpoints
+  audio-analyze/       # Pure-Rust MIR: BS.1770 LUFS/TP, 7-band FFT, pitch/harmonicity, clash & calibration
+  audio-sample-forge/  # Non-destructive SampleOp recipes, STFT slicer, signalsmith-stretch, hum-to-MIDI
+  audio-synths/        # 20 native pure-Rust synths (Classic, Physical/WDF, Post-Human Tier 1 & 2) + Studio FX
+  audio-clap/          # Pure-Rust CLAP plugin scanner & host (clack-host)
+  imaginarium-core/    # MediaProvider, ProviderRouter, 26-model catalog, HME, Blender, SVG, Video QA, Craft
+  imaginarium-cli/     # Unified `imaginarium` binary                                         (MIT/Apache-2.0)
+  imaginarium-mcp/     # 38-tool MCP stdio server (+ thin fat-node proxy)                     (MIT/Apache-2.0)
+  imaginarium-server/  # Axum LAN API, WebSocket Forge sync, SSE Screening Room, embedded Vue (MIT/Apache-2.0)
+  imaginarium-slint/   # Optional native desktop/kiosk app                                    (GPL-3.0-only)
+ui-web/                # Vue 3 Studio+, Audio Forge Multiplayer Viewport & Screening Room (embedded dist/)
+openapi/               # imaginarium-v1.yaml HTTP contract
+scripts/               # Headless Vast.ai bootstrappers (Audio Studio, ACE Music Flash, V-JEPA 2 QA, SA3)
+docs/                  # Architecture, Audio Forge, Agent/MCP guide, Multi-Node, Licensing, ApexOS embed
+.agents/skills/        # Portable multi-file Agent Skills (progressive disclosure, 27B-friendly)
+```
+
+#### Key Environment &amp; Config Paths
+| Setting | Env / Default |
+|---|---|
+| Config &amp; Data | `$IMAGINARIUM_CONFIG` (`~/.config/imaginarium/config.toml`) · `$IMAGINARIUM_HOME` (`~/.local/share/imaginarium/`) |
+| Cloud Keys (optional) | `XAI_API_KEY`, `GEMINI_API_KEY` / `GOOGLE_API_KEY`, `FAL_KEY` |
+| Self-Hosted Video / QA | `IMAGINARIUM_MINIMAX_OMNI_URL` (`:8813`), `IMAGINARIUM_JEPA_URL` (V-JEPA 2 sidecar) |
+| Self-Hosted Open Audio | `IMAGINARIUM_MINIMAX_MUSIC_URL` (`:8814`), `IMAGINARIUM_ACE_MUSIC_FLASH_URL` (`:23765`), `IMAGINARIUM_ACESTEP_URL` (`:8815`), `IMAGINARIUM_STABLE_AUDIO_URL` (`:8816`), `IMAGINARIUM_LOCAL_TTS_URL` (`:8770/synth`) |
+| Auth &amp; Spend Guardrails | `IMAGINARIUM_TOKEN`, `[limits] max_usd_per_job`, `max_usd_per_day`, `paid_rpm` (default `30`), `paid_burst` (`10`) |
+
+#### Security Posture
+- Loopback bind (`127.0.0.1:8791`) by default; non-loopback binds refuse to start without a token.
+- Tokens are stored hashed; upstream keys never leave the fat node and are never logged.
+- Network callers accept only `data:` / `http(s):` / `library:{job_id}` refs — bare local paths stay local CLI/MCP only.
+- Paid endpoints are token-bucketed (`429` + `Retry-After`); Audio Forge, local Blender/SVG, Tier-0 Video QA, Screening Room, offline DSP analysis, slicing, and `craft_video` are **free**.
+- See [`SECURITY.md`](SECURITY.md), [`docs/MULTI_NODE.md`](docs/MULTI_NODE.md), [`docs/LICENSING.md`](docs/LICENSING.md), and [`BACKLOG.md`](BACKLOG.md).
+
+</details>
+
+---
+
+## Contributing &amp; Licensing
+
+Feature branch off `master` → PR → merge (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`).
+
+- **Headless stack (`audio-*`, `core`, `cli`, `mcp`, `server`, embedded web UI):** **MIT OR Apache-2.0** (`233/233` audio dependencies verified permissive via `deny.toml`).
+- **Native desktop app (`imaginarium-slint`):** **GPL-3.0-only** (isolated crate, excluded from default workspace members).
+
+See [`docs/LICENSING.md`](docs/LICENSING.md) for details.
 
 ---
 
 <div align="center">
-<sub>xAI Imagine, Google Gemini, fal.ai, and MiniMax H3 usage is subject to each provider's/model's terms. Imaginarium-RS is an independent client — not affiliated with xAI, Google, fal.ai, or MiniMax.<br>
-🖼️ <em>The banner above was generated by Imaginarium-RS itself, via <code>grok-imagine-image-quality</code>.</em></sub>
+<sub>Built in Rust for creators, home labs, and autonomous agents.</sub>
 </div>

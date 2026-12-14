@@ -15,7 +15,8 @@ description: >-
 This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a **phrase- & beat-locked, lip-synced, visually coherent, EBU R128-mastered cinema music video** using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
 
 > **Companion references (load on demand):**
-> - Base studio rules & 26-model matrix: **`imaginarium`** skill
+> - Base studio rules & 26-model / 38-tool matrix: **`imaginarium`** skill
+> - **Audio Forge Mk1.2** pure-Rust DAW seed composition, Studio Smile mastering, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` hybrid covers: [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & Minimal Slot-Packing: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting (`fully_copy` 1:1 verbatim audio reuse, Template D dance/orbit, `<d>[English] ...</d>`, lip-lock & camera grammar): [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
@@ -51,9 +52,14 @@ If the user wants an original song created before the video:
    - *Note:* In Sonus-RS v1, the live compose loop is `check_credits`, `generate_lyrics`, `generate_song`, `check_status`, `check_status_until_done`, `download_track`, and `extend_track`. Do not depend on unimplemented post-v1 tools (such as `separate_stems`).
 
 ### Path B: Import Existing Audio into Imaginarium
-Whether the track came from Sonus or the user's disk:
+Whether the track came from Sonus, Open-Weight Audio (`minimax-music-3` / `ace-music-v1-flash`), or the user's disk:
 1. Call `imaginarium_import_media({ path: "/abs/path/to/track.mp3", note: "master track" })` → save `audio_job_id`.
 2. If the user also provided lyrics or a Suno prompt `.txt`, read it now so the visual narrative honors every emotional beat.
+
+### Path C: Compose Pure-Rust Seed in Audio Forge Mk1.2 (Standalone OR Hybrid AI Cover)
+For 100% original compositions or hybrid AI vocal covers:
+1. Compose &amp; audition in **Audio Forge Mk1.2** (`imaginarium_forge_*`) and master with the split Studio Smile chain (`eq3` → `air_exciter` → gentle `tape_glue drive=0.18`).
+2. If sending to an AI vocal cover model (`sonus::upload_cover` or open-weight cover), use the **"Guide-Vocal Baton"** rule (single-line melodic guide synth in `350–2000 Hz` where vocals should sing; scooped backing pads) and keep Suno V5.5 `audioWeight ≤ 0.85` (`0.30–0.50` balanced / `0.70–0.85` tight beat lock; `0.90` hits the catalog wall!). Always log covers with `imaginarium_forge_compare` (see [`audio-forge.md`](../imaginarium/references/audio-forge.md)).
 
 ---
 
@@ -146,9 +152,10 @@ Inspect:
 ## Stage 4 — Visual Contact-Sheet QC & Edge-to-Edge Pre-Crop (Before Assembly)
 
 Before rendering the final cut, visually AND acoustically inspect EVERY generated clip (ideally **before** tearing down Vast.ai!):
-1. Build a **contact sheet JPG** (first / mid / last frame of every shot with shot labels overlaid) using the script in [references/timeline-cookbook.md](./references/timeline-cookbook.md), then inspect it directly — checking **face lock, rear hair (on orbits/spins), wardrobe/footwear consistency, limb/hand anatomy, and edge-to-edge framing**.
-2. **Run the 1-second 50 Hz `H1/H2` Audio-Envelope Cross-Correlation QC Gate** (cookbook Section 5b) on every self-hosted `FastH3` singing clip to catch internal breath-pause stretching (where half 1 is at `0.00s` lag but half 2 lags by `+0.5–1.0s` when `req_dur > slice_dur + 0.5s`) — re-roll while Vast.ai is warm or splice cleanly at the breath gap!
-3. Triage defects cleanly:
+1. **Run `imaginarium_video_qa`** on every generated clip (especially `motion_guide` / `Ref2VA` takes) — `$0` local Tier-0 pure-Rust optical-flow catches motion drift, freezes, and jump cuts instantly (plus Tier-1 **V-JEPA 2** physics surprise when `IMAGINARIUM_JEPA_URL` is warm on Vast.ai!).
+2. Build a **contact sheet JPG** (first / mid / last frame of every shot with shot labels overlaid) using the script in [references/timeline-cookbook.md](./references/timeline-cookbook.md), then inspect it directly — checking **face lock, rear hair (on orbits/spins), wardrobe/footwear consistency, limb/hand anatomy, and edge-to-edge framing**. For human sign-off on big speakers/monitors, publish candidates to the **LAN Screening Room** via `imaginarium_review_create` (`/#/screening/{id}`).
+3. **Run the 1-second 50 Hz `H1/H2` Audio-Envelope Cross-Correlation QC Gate** (cookbook Section 5b) on every self-hosted `FastH3` singing clip to catch internal breath-pause stretching (where half 1 is at `0.00s` lag but half 2 lags by `+0.5–1.0s` when `req_dur > slice_dur + 0.5s`) — re-roll while Vast.ai is warm or splice cleanly at the breath gap!
+4. Triage defects cleanly:
    - **Severe artifact / face, rear-hair, wardrobe, or limb drift / wrong aspect ratio (pillarboxed `1:1` plate in `21:9`):** re-roll only that shot using the matching native-AR or Tier 1 kit plate (`hero_rear34` for rear drift).
    - **Mixed aspect ratios (`1536×672` H3 lipsync or `1344×768` H3 `Ref2VA` on a `1456×624` `21:9` canvas):** pre-crop edge-to-edge to `1456×624` (`scale=1456:624:force_original_aspect_ratio=increase,crop=1456:624`) and re-import so `craft_video` never adds black side borders!
    - **1–2 frame I2V head pop on non-lipsync B-roll:** set `in_s: 0.083` (never on lip-sync clips!).

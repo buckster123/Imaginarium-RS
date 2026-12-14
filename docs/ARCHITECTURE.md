@@ -1,6 +1,15 @@
 # Imaginarium-RS — Architecture Plan (v3, defaults folded)
-Date: 2026-07-28 (locked plan) · as-built rematch **2026-08-12** · full-tree rematch **2026-08-17** (`docs/audit/`) · Dec 2026 multi-provider & music-video update **2026-12-08** (PRs #21–#23)
-Status: **SHIPPED** as v0.1 local-first multi-provider studio. This file is the original locked plan with as-built updates in §2 / §7–10 / §17. Live ledger: `BACKLOG.md`.
+Date: 2026-07-28 (locked plan) · as-built rematch **2026-08-12** · full-tree rematch **2026-08-17** (`docs/audit/`) · Dec 2026 studio &amp; Audio Forge Mk1.2 refresh **2026-12-15** (PRs #21–#65)
+Status: **SHIPPED** as a local-first, 10-crate multi-provider studio + pure-Rust AI DAW. This file preserves the original locked v1 plan below alongside the Dec 2026 as-built expansion summary. Live ledger: `BACKLOG.md` · Audio Forge handbook: `docs/AUDIO_FORGE.md` · MCP catalog: `docs/AGENTS.md`.
+
+> [!NOTE]
+> ### As-Built Expansion Snapshot (Dec 2026 · PRs #24–#65)
+> Since the original v1 xAI/Google plan below was locked, `Imaginarium-RS` expanded into a **10-crate workspace** with **26 registered models** and **38 MCP tools** while preserving every original invariant (local-first `library:{job_id}`, lazy `ProviderRouter`, MIT/Apache-2.0 headless core, isolated GPL-3.0 Slint app):
+> - **Audio Forge Mk1.2 (5 new zero-copyleft crates, `233/233` SPDX-clean):** `audio-core`, `audio-analyze`, `audio-sample-forge`, `audio-synths` (**20 pure-Rust synths** across Classic, Physical/WDF, Post-Human Tier 1 &amp; 2 + Studio Mastering FX `eq3`/`air_exciter`/`tape_glue`/`master_bus`), and `audio-clap` (pure-Rust CLAP host), wired to 13 `imaginarium_forge_*` MCP tools, 28 HTTP routes, live `/ws/audio/{id}` Vue 3 multiplayer viewport (5 interactive canvases), and closed-loop `calibration_log.jsonl`. See [`docs/AUDIO_FORGE.md`](AUDIO_FORGE.md) &amp; [`docs/audio-forge/`](audio-forge/).
+> - **Open-Weight Commercial Audio Studio (`$0` API):** `minimax-music-3` (`:8814`), `ace-music-v1-flash` (`:23765`, 48 kHz up to 10 min), `acestep-1.5` / `1.5-xl` (`:8815`), and `stable-audio-3` (`:8816`, CPU-capable SFX + GPU film scores).
+> - **MiniMax H3 (`fal.ai` + Self-Hosted `vLLM-Omni` on `:8813`) &amp; 3-Stage Hybrid Musical Engine:** Unbroken stanza `lipsync_blocks`, `H3-Context-IR` linter, `FastH3` auto-model, and `ApexRouter-RS` Vast.ai batching.
+> - **Local Craft &amp; 3-Tier Video Quality Gate:** Headless **Blender 5.2** (with articulated `subject_proxy` dance/DJ choreographies), offline animated **SVG** motion graphics, `craft_video` (`auto_pad_xfade`, 32 audio tracks, 32 overlays, musical-event FX), **`imaginarium_video_qa`** (Tier-0 pure-Rust optical flow + Tier-1 V-JEPA 2 sidecar + Tier-2 VLM), and zero-login RFC1918 **LAN Screening Room** (`/#/screening/{id}`, SSE live updates, synced A/B compare).
+
 Repo target: `~/Projects/Imaginarium-RS` (GH: `buckster123/Imaginarium-RS`)
 CLI bin: `imaginarium` only (no short alias in v1)
 
