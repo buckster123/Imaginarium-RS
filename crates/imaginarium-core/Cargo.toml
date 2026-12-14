@@ -12,6 +12,7 @@ description = "Core client, models, jobs, and library for Imaginarium-RS (xAI Im
 audio-core.workspace = true
 audio-analyze.workspace = true
 audio-sample-forge.workspace = true
+audio-synths.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

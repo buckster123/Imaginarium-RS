@@ -1,0 +1,23 @@
+[package]
+name = "audio-synths"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Imaginarium Audio Forge Phase 4 — pure-Rust VA primitives, flagship Forge-37 synth, 24-engine MacroSynth (mi-plaits-dsp-rs), rustysynth SoundFont, fundsp FX + sandboxed live DSP script evaluator, sidechain routing"
+
+[dependencies]
+audio-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+fundsp.workspace = true
+rustysynth.workspace = true
+mi-plaits-dsp.workspace = true
+
+[dev-dependencies]
+realfft.workspace = true
+pitch-core.workspace = true
+audio-analyze.workspace = true

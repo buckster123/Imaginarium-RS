@@ -4,6 +4,7 @@ members = [
     "crates/audio-core",
     "crates/audio-analyze",
     "crates/audio-sample-forge",
+    "crates/audio-synths",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
     "crates/imaginarium-mcp",
@@ -14,6 +15,7 @@ default-members = [
     "crates/audio-core",
     "crates/audio-analyze",
     "crates/audio-sample-forge",
+    "crates/audio-synths",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
 ]
@@ -30,6 +32,7 @@ rust-version = "1.85"
 audio-core = { path = "crates/audio-core", version = "0.1.0" }
 audio-analyze = { path = "crates/audio-analyze", version = "0.1.0" }
 audio-sample-forge = { path = "crates/audio-sample-forge", version = "0.1.0" }
+audio-synths = { path = "crates/audio-synths", version = "0.1.0" }
 imaginarium-core = { path = "crates/imaginarium-core", version = "0.1.0" }
 imaginarium-mcp = { path = "crates/imaginarium-mcp", version = "0.1.0" }
 imaginarium-server = { path = "crates/imaginarium-server", version = "0.1.0" }
@@ -66,6 +69,9 @@ realfft = "3.5"
 png = "0.18"
 signalsmith-stretch = "0.1"
 pitch-core = { version = "0.1", default-features = false }
+fundsp = { version = "0.23", default-features = false, features = ["std"] }
+rustysynth = "1.3"
+mi-plaits-dsp = { git = "https://github.com/sourcebox/mi-plaits-dsp-rs", rev = "d615458a" }
 
 [profile.release]
 lto = "thin"

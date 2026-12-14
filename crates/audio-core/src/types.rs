@@ -361,6 +361,30 @@ pub enum SoundSource {
         #[serde(default)]
         params: BTreeMap<String, f64>,
     },
+    /// Native pure-Rust synthesizer from `crates/audio-synths` (e.g. `"forge37"`, `"macro24"`).
+    NativeSynth {
+        model_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
+    /// Sandboxed Live Runtime DSP algebraic expression synth (`fundsp`/ZDF live script).
+    LiveDsp {
+        script: String,
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
+    /// Pure-Rust `.sf2` SoundFont synthesizer (`rustysynth`).
+    SoundFont {
+        sf2_path: String,
+        #[serde(default)]
+        bank: i32,
+        #[serde(default)]
+        program: i32,
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
 }
 
 fn default_cutoff() -> f32 {
@@ -385,6 +409,9 @@ pub struct FxSlot {
     pub kind: String,
     #[serde(default)]
     pub bypassed: bool,
+    /// Optional sidechain key source track ID (e.g. `"kick"` ducking `"bass"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidechain_source: Option<TrackId>,
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
 }

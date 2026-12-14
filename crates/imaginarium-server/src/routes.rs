@@ -125,6 +125,23 @@ pub fn api_router(state: AppState) -> Router {
             "/v1/audio-forge/projects/{id}/samples/bounce",
             post(forge_sample_bounce),
         )
+        .route("/v1/audio-forge/synths", get(forge_synths_list))
+        .route(
+            "/v1/audio-forge/synths/{model_id}/manifest",
+            get(forge_synth_manifest),
+        )
+        .route(
+            "/v1/audio-forge/synths/{model_id}/presets",
+            get(forge_synth_presets),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/synths/morph",
+            post(forge_synth_morph),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/synths/eval-dsp",
+            post(forge_synth_eval_dsp),
+        )
         .route(
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
@@ -2558,6 +2575,126 @@ async fn forge_sample_bounce(
     .await;
     match res {
         Ok(Ok(b)) => Json(json!({ "ok": true, "bounce": b })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSynthMorphBody {
+    track_id: String,
+    preset_a: String,
+    preset_b: String,
+    #[serde(default = "default_morph_alpha")]
+    alpha: f64,
+}
+
+fn default_morph_alpha() -> f64 {
+    0.5
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSynthEvalDspBody {
+    track_id: String,
+    script: String,
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    audition: bool,
+}
+
+async fn forge_synths_list() -> Response {
+    Json(json!({
+        "ok": true,
+        "models": imaginarium_core::audio_synths::list_synth_models(),
+    }))
+    .into_response()
+}
+
+async fn forge_synth_manifest(Path(model_id): Path<String>) -> Response {
+    match imaginarium_core::audio_synths::inspect_synth_manifest(&model_id) {
+        Some(m) => Json(json!({ "ok": true, "manifest": m })).into_response(),
+        None => err_response(
+            StatusCode::NOT_FOUND,
+            format!("unknown synth model '{model_id}'"),
+        ),
+    }
+}
+
+async fn forge_synth_presets(Path(model_id): Path<String>) -> Response {
+    if model_id.eq_ignore_ascii_case("macro24") {
+        Json(json!({
+            "ok": true,
+            "model_id": "macro24",
+            "engines": imaginarium_core::audio_synths::MACRO_ENGINE_NAMES,
+        }))
+        .into_response()
+    } else if model_id.eq_ignore_ascii_case("forge37") {
+        Json(json!({
+            "ok": true,
+            "model_id": "forge37",
+            "presets": imaginarium_core::audio_synths::list_forge37_presets(),
+        }))
+        .into_response()
+    } else {
+        err_response(
+            StatusCode::NOT_FOUND,
+            format!("no preset catalog for '{model_id}'"),
+        )
+    }
+}
+
+async fn forge_synth_morph(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeSynthMorphBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let tid = body.track_id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::morph_forge37_into_track(
+            &cfg,
+            &id,
+            &body.track_id,
+            &body.preset_a,
+            &body.preset_b,
+            body.alpha,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(p)) => Json(json!({ "ok": true, "track_id": tid, "params": p })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_synth_eval_dsp(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeSynthEvalDspBody>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::eval_live_dsp_on_track(
+            &cfg,
+            &id,
+            &body.track_id,
+            &body.script,
+            body.params,
+            body.audition,
+            &library,
+            &jobs,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(r)) => Json(json!({ "ok": true, "live_dsp": r })).into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

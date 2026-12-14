@@ -159,7 +159,28 @@ pub fn render_project_with_buffers(
     let mut track_envelopes: BTreeMap<String, f32> = BTreeMap::new();
     let mut synth_probes: BTreeMap<String, Vec<f32>> = BTreeMap::new();
 
-    for (tid, track) in &project.tracks {
+    // Two-pass topological ordering: render sidechain key source tracks FIRST so
+    // downstream tracks with `sidechain_source: Some(key_tid)` receive exact latency-aligned keys!
+    let sc_keys: std::collections::BTreeSet<String> = project
+        .tracks
+        .values()
+        .flat_map(|t| t.fx.iter().filter_map(|f| f.sidechain_source.clone()))
+        .collect();
+    let mut ordered_tids: Vec<String> = Vec::with_capacity(project.tracks.len());
+    for tid in project.tracks.keys() {
+        if sc_keys.contains(tid) {
+            ordered_tids.push(tid.clone());
+        }
+    }
+    for tid in project.tracks.keys() {
+        if !sc_keys.contains(tid) {
+            ordered_tids.push(tid.clone());
+        }
+    }
+    let mut sidechain_cache: BTreeMap<String, (Vec<f32>, Vec<f32>)> = BTreeMap::new();
+
+    for tid in &ordered_tids {
+        let track = &project.tracks[tid];
         if track.mute || (any_solo && !track.solo) {
             track_envelopes.insert(tid.clone(), 0.0);
             continue;
@@ -175,7 +196,6 @@ pub fn render_project_with_buffers(
 
         let mut ev_idx = 0usize;
         let mut pos = 0usize;
-        let mut rms_acc = 0.0f64;
 
         let tr_gain = db_to_lin(track.gain_db);
         let (pan_l, pan_r) = equal_power_pan(track.pan);
@@ -223,19 +243,44 @@ pub fn render_project_with_buffers(
             }
 
             for k in 0..block_len {
-                let sl = sanitize_sample(blk_l[k]) * tr_gain * pan_l;
-                let sr_s = sanitize_sample(blk_r[k]) * tr_gain * pan_r;
-                tr_l[pos + k] = sl;
-                tr_r[pos + k] = sr_s;
-                rms_acc += f64::from(sl * sl + sr_s * sr_s) * 0.5;
+                tr_l[pos + k] = sanitize_sample(blk_l[k]) * tr_gain * pan_l;
+                tr_r[pos + k] = sanitize_sample(blk_r[k]) * tr_gain * pan_r;
             }
             pos = block_end;
         }
 
+        // Run track FX chain (including latency-aligned sidechain compressors!)
+        if let Some(factory) = crate::synth::plugin_factory() {
+            for slot in &track.fx {
+                if let Some(mut fx) = factory.build_fx(slot, sr) {
+                    let sc = slot
+                        .sidechain_source
+                        .as_deref()
+                        .and_then(|key_id| sidechain_cache.get(key_id))
+                        .map(|(sl, sr_b)| (sl.as_slice(), sr_b.as_slice()));
+                    fx.process_in_place(&mut tr_l, &mut tr_r, sc);
+                }
+            }
+        }
+
+        let mut rms_acc = 0.0f64;
+        for i in 0..total_frames {
+            let sl = sanitize_sample(tr_l[i]);
+            let sr_s = sanitize_sample(tr_r[i]);
+            tr_l[i] = sl;
+            tr_r[i] = sr_s;
+            rms_acc += f64::from(sl * sl + sr_s * sr_s) * 0.5;
+        }
         let rms = (rms_acc / total_frames.max(1) as f64).sqrt() as f32;
         track_envelopes.insert(tid.clone(), (rms * 4.0).clamp(0.0, 1.0));
-        if let Some(p) = synth.read_probe("voice_env") {
-            synth_probes.insert(format!("{tid}.voice_env"), p);
+        for probe in &synth.manifest().probes {
+            if let Some(p) = synth.read_probe(&probe.id) {
+                synth_probes.insert(format!("{tid}.{}", probe.id), p);
+            }
+        }
+
+        if sc_keys.contains(tid) {
+            sidechain_cache.insert(tid.clone(), (tr_l.clone(), tr_r.clone()));
         }
 
         if opts.render_stems {
@@ -267,11 +312,23 @@ pub fn render_project_with_buffers(
         }
     }
 
-    // Sum buses into master
-    for (bid, (bl, br)) in bus_bufs {
+    // Sum buses into master (applying bus FX chains if any)
+    for (bid, (mut bl, mut br)) in bus_bufs {
         if let Some(bus) = project.buses.get(&bid) {
             if bus.mute {
                 continue;
+            }
+            if let Some(factory) = crate::synth::plugin_factory() {
+                for slot in &bus.fx {
+                    if let Some(mut fx) = factory.build_fx(slot, sr) {
+                        let sc = slot
+                            .sidechain_source
+                            .as_deref()
+                            .and_then(|key_id| sidechain_cache.get(key_id))
+                            .map(|(sl, sr_b)| (sl.as_slice(), sr_b.as_slice()));
+                        fx.process_in_place(&mut bl, &mut br, sc);
+                    }
+                }
             }
             let bg = db_to_lin(bus.gain_db);
             let (pl, pr) = equal_power_pan(bus.pan);
@@ -372,6 +429,18 @@ pub fn build_track_synth(
                 loaded,
                 slices.clone(),
             )))
+        }
+        SoundSource::NativeSynth { .. }
+        | SoundSource::LiveDsp { .. }
+        | SoundSource::SoundFont { .. } => {
+            if let Some(factory) = crate::synth::plugin_factory() {
+                if let Some(res) = factory.build_synth(project, track, project_dir) {
+                    return res;
+                }
+            }
+            anyhow::bail!(
+                "synth plugin factory not registered (call audio_synths::register_builtin_synths())"
+            )
         }
     }
 }
