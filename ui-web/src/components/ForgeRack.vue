@@ -98,6 +98,16 @@
           </div>
         </div>
 
+        <!-- Phase 9 Tactile Vue Canvas (Hyper-Matrix DNA Map, Partial-Flock Starfield, Eigen-Mesh Ripple Tank, Airway-Vox Vowel XY, Chimera Helix) -->
+        <ForgeCanvases
+          v-if="activeModelId"
+          :model-id="activeModelId"
+          :params="mergedParams"
+          :probes="state.liveProbes"
+          @set-params="commitMultiParams"
+          @audition="runAudition"
+        />
+
         <!-- Live DSP Script Editor -->
         <div v-if="activeTrack.source?.kind === 'live_dsp'" class="dsp-editor">
           <div class="sub-lbl muted">Sandboxed Live Runtime DSP Script</div>
@@ -189,6 +199,7 @@
 import { ref, computed, watch } from 'vue'
 import { api } from '../api'
 import { toastOk, toastErr } from '../toast'
+import ForgeCanvases from './ForgeCanvases.vue'
 
 const props = defineProps({
   forge: { type: Object, required: true },
@@ -237,7 +248,7 @@ watch(
       const m = tr.source.model_id
       audPhrase.value = m === 'circuit_drums' ? 'drum_hit' : m === 'juno_bbd' ? 'chord_c3_maj' : 'bass_riff_c2'
       await props.forge.ensureManifest(m)
-      if (['forge37', 'fm_6op', 'macro24', 'hyper_matrix'].includes(m)) {
+      if (['forge37', 'fm_6op', 'macro24', 'hyper_matrix', 'chimera_splice'].includes(m)) {
         const list = await props.forge.ensurePresets(m)
         if (list.length) {
           selectedPresetA.value = tr.source.preset || presetId(list[0])
@@ -260,6 +271,11 @@ const groupedControls = computed(() => {
   }
   return groups
 })
+
+const mergedParams = computed(() => ({
+  ...(activeTrack.value?.source?.params || {}),
+  ...localOverrides.value,
+}))
 
 function sourceTitle(src) {
   if (!src) return ''
@@ -333,6 +349,22 @@ async function commitKnob(ctrlId, val) {
       [{ op: 'set_param', target: paramPath(ctrlId), value: val }],
       'human'
     )
+  } catch (e) {
+    toastErr(e.message)
+  }
+}
+
+async function commitMultiParams(map) {
+  if (!activeTrack.value || !map) return
+  localOverrides.value = { ...localOverrides.value, ...map }
+  const cmds = Object.entries(map).map(([k, v]) => ({
+    op: 'set_param',
+    target: paramPath(k),
+    value: v,
+  }))
+  if (!cmds.length) return
+  try {
+    await props.forge.sendCommands(cmds, 'human')
   } catch (e) {
     toastErr(e.message)
   }

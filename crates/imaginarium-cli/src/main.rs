@@ -847,6 +847,27 @@ enum ForgeCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Post-Human Phase 9 Sub-Acoustic DNA Cross-Breeding (Chimera-Splice)
+    Chimera {
+        #[arg(long, default_value = "chimera_hybrid")]
+        name: String,
+        #[arg(long)]
+        transient_from: String,
+        #[arg(long)]
+        pitch_from: String,
+        #[arg(long)]
+        body_from: String,
+        #[arg(long)]
+        overtones_from: String,
+        #[arg(long, default_value_t = 0.0)]
+        mutation_rate: f32,
+        #[arg(long)]
+        project_id: Option<String>,
+        #[arg(long)]
+        mount_track_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2981,6 +3002,15 @@ async fn main() -> Result<()> {
                                     println!("{i:02}  {p}");
                                 }
                             }
+                        } else if model_id.eq_ignore_ascii_case("chimera_splice") {
+                            let presets = imaginarium_core::audio_synths::CHIMERA_PRESETS;
+                            if *json {
+                                println!("{}", serde_json::to_string_pretty(&presets)?);
+                            } else {
+                                for (i, p) in presets.iter().enumerate() {
+                                    println!("{i:02}  {p}");
+                                }
+                            }
                         } else {
                             let presets = imaginarium_core::audio_synths::list_forge37_presets();
                             if *json {
@@ -3145,6 +3175,50 @@ async fn main() -> Result<()> {
                                 c.audio_library_ref
                             );
                         }
+                    }
+                }
+                ForgeCmd::Chimera {
+                    name,
+                    transient_from,
+                    pitch_from,
+                    body_from,
+                    overtones_from,
+                    mutation_rate,
+                    project_id,
+                    mount_track_id,
+                    json,
+                } => {
+                    let req = imaginarium_core::ForgeChimeraBreedRequest {
+                        name: name.clone(),
+                        transient_from: transient_from.clone(),
+                        pitch_from: pitch_from.clone(),
+                        body_from: body_from.clone(),
+                        overtones_from: overtones_from.clone(),
+                        mutation_rate: *mutation_rate,
+                        seed: 0x4348_494D_0009,
+                    };
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let res = imaginarium_core::chimera_breed_to_library(
+                        &cfg,
+                        &req,
+                        project_id.as_deref(),
+                        mount_track_id.as_deref(),
+                        &library,
+                        &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "chimera '{}' bred in {:.1} ms (attack={:.1}ms, rough={:.2}) wav={} donors={:?}",
+                            res.name,
+                            res.elapsed_ms,
+                            res.attack_ms,
+                            res.phase_roughness,
+                            res.audio_library_ref,
+                            res.donor_labels
+                        );
                     }
                 }
             }

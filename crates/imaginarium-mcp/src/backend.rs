@@ -86,6 +86,8 @@ pub trait Backend: Send + Sync {
     async fn forge_clap(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 7: Post-Human Hyper-Matrix rayon evolutionary sound discovery.
     async fn forge_evolve(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 9: Post-Human Chimera-Splice 4-gene sub-acoustic DNA cross-breeding.
+    async fn forge_chimera(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1388,6 +1390,12 @@ impl Backend for LocalBackend {
                         "model_id": "hyper_matrix",
                         "presets": imaginarium_core::audio_synths::HYPER_MATRIX_PRESETS
                     }))
+                } else if model_id.eq_ignore_ascii_case("chimera_splice") {
+                    Ok(json!({
+                        "ok": true,
+                        "model_id": "chimera_splice",
+                        "presets": imaginarium_core::audio_synths::CHIMERA_PRESETS
+                    }))
                 } else {
                     Ok(json!({
                         "ok": true,
@@ -1519,6 +1527,30 @@ impl Backend for LocalBackend {
         .map_err(|e| anyhow!("forge_evolve failed: {e}"))?
         .map_err(|e| anyhow!(e))?;
         Ok(json!({ "ok": true, "evolve": res }))
+    }
+
+    async fn forge_chimera(&self, args: &Value) -> Result<Value> {
+        let req: imaginarium_core::ForgeChimeraBreedRequest = serde_json::from_value(args.clone())
+            .map_err(|e| anyhow!("invalid chimera_breed request: {e}"))?;
+        let pid = args["project_id"].as_str().map(str::to_string);
+        let tid = args["mount_track_id"].as_str().map(str::to_string);
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::chimera_breed_to_library(
+                &cfg,
+                &req,
+                pid.as_deref(),
+                tid.as_deref(),
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("forge_chimera failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "chimera": res }))
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {
@@ -1986,6 +2018,10 @@ impl Backend for ProxyBackend {
 
     async fn forge_evolve(&self, args: &Value) -> Result<Value> {
         self.post("/v1/audio-forge/evolve", args.clone()).await
+    }
+
+    async fn forge_chimera(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio-forge/chimera", args.clone()).await
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {

@@ -1055,6 +1055,318 @@ fn phase8_oddball_physical_and_wdf_fleet_stability_and_probes() {
     }
 }
 
+/// Phase 9 Exit Gate: verify Post-Human Tier 2 (`Partial-Flock` 256-partial Boids + real cross-track
+/// FFT Spectral Anti-Collision Repulsor Field, `Eigen-Mesh` 32x32 2D FDTD acoustic matter + Doppler
+/// pickups + cross-track excitation, `Chimera-Splice` 4-gene sub-acoustic DNA decomposition/breeding
+/// & base64 round-trip), `Hyper-Matrix` Velvet LP polish filter, and deterministic multi-track
+/// `AudioProject` rendering with `repulsor:<track_id>` & `exciter:<track_id>`!
+#[test]
+fn phase9_post_human_tier2_flock_eigen_chimera_and_velvet_polish() {
+    use audio_core::{
+        render_project_with_buffers, Actor, AudioCommand, AudioForgeStore, ControlValue, NoteEvent,
+        Pattern, RatioGravityConfig, RenderOptions, SoundSource,
+    };
+    use audio_synths::{
+        analyze_acoustic_dna, breed_chimera_genome, inspect_synth_manifest, list_synth_models,
+        render_chimera_audition_wav, ChimeraGenome, ChimeraSpliceSynth, EigenMeshSynth,
+        HyperMatrixSynth, PartialFlockSynth, CHIMERA_PRESETS,
+    };
+    use std::collections::BTreeMap;
+
+    // 1. All 3 Phase 9 synths registered (total fleet = 20 models!) + manifests valid
+    let models = list_synth_models();
+    assert!(
+        models.len() >= 20,
+        "expected >= 20 registered synth models, got {}",
+        models.len()
+    );
+    for id in ["partial_flock", "eigen_mesh", "chimera_splice"] {
+        assert!(models.iter().any(|m| m.model_id == id), "missing '{id}'");
+        let m = inspect_synth_manifest(id).unwrap_or_else(|| panic!("missing manifest '{id}'"));
+        assert!(!m.controls.is_empty());
+        assert!(!m.probes.is_empty());
+    }
+
+    // 2. Partial-Flock: 5 lattices + real cross-track FFT Spectral Anti-Collision Repulsor Field
+    for lattice in 0u32..5 {
+        let mut flock = PartialFlockSynth::new(42 + u64::from(lattice));
+        flock.set_param(
+            "lattice",
+            &ControlValue::Float {
+                value: f64::from(lattice),
+            },
+        );
+        flock.note_on(57, 0.85, 11);
+        flock.note_on(64, 0.80, 12);
+        let n = 16_384;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        // Feed a strong 440 Hz competing track into the sidechain repulsor!
+        let mut sc = vec![0.0f32; 256];
+        let mut pos = 0;
+        while pos < n {
+            let end = (pos + 256).min(n);
+            for (k, s) in sc[..(end - pos)].iter_mut().enumerate() {
+                let t = (pos + k) as f32 / CANONICAL_SAMPLE_RATE as f32;
+                *s = (std::f32::consts::TAU * 440.0 * t).sin() * 0.75;
+            }
+            flock.feed_sidechain_block(
+                CANONICAL_SAMPLE_RATE,
+                &sc[..(end - pos)],
+                &sc[..(end - pos)],
+            );
+            flock.process_block(CANONICAL_SAMPLE_RATE, &mut l[pos..end], &mut r[pos..end]);
+            pos = end;
+        }
+        assert!(l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()));
+        let rms = (l.iter().map(|s| s * s).sum::<f32>() / n as f32).sqrt();
+        assert!(
+            rms > 0.01,
+            "Partial-Flock lattice {lattice} too quiet ({rms})"
+        );
+        let peaks = flock.read_probe("repulsor_peaks_hz").unwrap();
+        assert!(
+            peaks[0] > 320.0 && peaks[0] < 560.0,
+            "Partial-Flock failed to detect ~440 Hz sidechain repulsor peak: {peaks:?}"
+        );
+        let defl = flock.read_probe("mean_deflection_cents").unwrap()[0];
+        assert!(
+            defl > 0.5,
+            "Partial-Flock partials should deflect around 440 Hz repulsor (got {defl} cents)"
+        );
+    }
+
+    // 3. Eigen-Mesh: 5 material topologies + 4 exciters + stiff/soft brush + 8x8 Ripple Tank probe
+    for mat in 0u32..5 {
+        let mut mesh = EigenMeshSynth::new(100 + u64::from(mat));
+        mesh.set_param(
+            "material_map",
+            &ControlValue::Float {
+                value: f64::from(mat),
+            },
+        );
+        mesh.set_param(
+            "exciter_mode",
+            &ControlValue::Float {
+                value: f64::from(mat % 4),
+            },
+        );
+        mesh.set_param("stiff_brush", &ControlValue::Float { value: 0.65 });
+        mesh.note_on(60, 0.9, 99);
+        let n = 12_288;
+        let mut l = vec![0.0f32; n];
+        let mut r = vec![0.0f32; n];
+        let mut pos = 0;
+        while pos < n {
+            let end = (pos + 256).min(n);
+            mesh.process_block(CANONICAL_SAMPLE_RATE, &mut l[pos..end], &mut r[pos..end]);
+            pos = end;
+        }
+        assert!(l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()));
+        let peak = l.iter().chain(&r).map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(
+            peak > 0.02 && peak <= 1.25,
+            "Eigen-Mesh material {mat} peak out of bounds: {peak}"
+        );
+        let grid = mesh.read_probe("mesh_grid_8x8").unwrap();
+        assert_eq!(grid.len(), 64);
+        assert!(grid.iter().all(|v| v.is_finite()));
+        let pxy = mesh.read_probe("pickup_xy").unwrap();
+        assert_eq!(pxy.len(), 4);
+    }
+
+    // 4. Chimera-Splice: all 4 built-in presets + full 4-gene DNA decomposition & breeding round-trip
+    for preset in CHIMERA_PRESETS {
+        let mut ch = ChimeraSpliceSynth::from_preset_spec(Some(preset), 77).unwrap();
+        ch.note_on(60, 0.85, 1);
+        ch.note_on(67, 0.80, 2);
+        let mut l = vec![0.0f32; 8192];
+        let mut r = vec![0.0f32; 8192];
+        ch.process_block(CANONICAL_SAMPLE_RATE, &mut l, &mut r);
+        assert!(l.iter().all(|s| s.is_finite()));
+        let rms = (l.iter().map(|s| s * s).sum::<f32>() / l.len() as f32).sqrt();
+        assert!(rms > 0.01, "Chimera preset '{preset}' too quiet ({rms})");
+    }
+
+    // Synthesize two distinct donor waveforms (plucked bright tone vs warm vibrato voice) and breed!
+    let sr = CANONICAL_SAMPLE_RATE as f32;
+    let donor_a: Vec<f32> = (0..24_000)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let env = (-t * 7.0).exp();
+            env * ((std::f32::consts::TAU * 220.0 * t).sin()
+                + 0.45 * (std::f32::consts::TAU * 660.0 * t).sin())
+        })
+        .collect();
+    let donor_b: Vec<f32> = (0..24_000)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let vib = 1.0 + 0.015 * (std::f32::consts::TAU * 5.5 * t).sin();
+            (std::f32::consts::TAU * 330.0 * vib * t).sin() * 0.65
+        })
+        .collect();
+    let dna_a = analyze_acoustic_dna("pluck_donor", &donor_a, CANONICAL_SAMPLE_RATE);
+    let dna_b = analyze_acoustic_dna("vibrato_donor", &donor_b, CANONICAL_SAMPLE_RATE);
+    assert!(dna_a.detected_f0_hz > 150.0 && dna_a.detected_f0_hz < 300.0);
+    let genome = breed_chimera_genome("test_chimera", &dna_a, &dna_b, &dna_a, &dna_b, 0.15, 42);
+    let b64 = genome.to_base64().unwrap();
+    let decoded = ChimeraGenome::from_base64(&b64).unwrap();
+    assert_eq!(decoded.name, "test_chimera");
+    let wav = render_chimera_audition_wav(&decoded, CANONICAL_SAMPLE_RATE, 42).unwrap();
+    assert!(wav.len() > 10_000 && &wav[0..4] == b"RIFF");
+
+    // 5. Hyper-Matrix Velvet LP Polish measurably lowers spectral centroid on bright chaotic preset
+    let render_hm_centroid = |lp_hz: f64, warmth: f64| -> f32 {
+        let mut hm = HyperMatrixSynth::new(
+            audio_synths::get_hyper_matrix_preset("alien_insect_hive").unwrap(),
+            7,
+        );
+        hm.set_param("polish_lp_hz", &ControlValue::Float { value: lp_hz });
+        hm.set_param("polish_warmth", &ControlValue::Float { value: warmth });
+        hm.note_on(57, 0.9, 7);
+        let mut l = vec![0.0f32; 16_384];
+        let mut r = vec![0.0f32; 16_384];
+        hm.process_block(CANONICAL_SAMPLE_RATE, &mut l, &mut r);
+        audio_analyze::analyze_spectrum(&l, &r, CANONICAL_SAMPLE_RATE).spectral_centroid_hz
+    };
+    let c_raw = render_hm_centroid(16_000.0, 0.0);
+    let c_velvet = render_hm_centroid(350.0, 1.0);
+    assert!(
+        c_velvet < c_raw * 0.82,
+        "Hyper-Matrix Velvet LP polish should lower centroid (raw={c_raw:.0}Hz, velvet={c_velvet:.0}Hz)"
+    );
+
+    // 6. Full deterministic multi-track AudioProject render with repulsor:<tid> + exciter:<tid>
+    audio_core::register_plugin_factory(Box::new(audio_synths::BuiltinSynthFactory));
+    let dir = std::env::temp_dir().join(format!("audio_forge_p9_test_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = AudioForgeStore::open(&dir).unwrap();
+    let proj = store
+        .create_project("Phase9 Determinism", 112.0, None, Some(909))
+        .unwrap();
+    let proj_dir = store.project_dir(&proj.id).unwrap();
+
+    store
+        .apply_commands(
+            &proj.id,
+            Actor::Agent,
+            vec![
+                AudioCommand::CreateTrack {
+                    track_id: "lead".into(),
+                    name: "Chimera Lead".into(),
+                    source: SoundSource::NativeSynth {
+                        model_id: "chimera_splice".into(),
+                        preset: Some(format!("chimera:{b64}")),
+                        params: BTreeMap::new(),
+                    },
+                    bus_id: None,
+                },
+                AudioCommand::CreateTrack {
+                    track_id: "flock".into(),
+                    name: "Partial-Flock Pad".into(),
+                    source: SoundSource::NativeSynth {
+                        model_id: "partial_flock".into(),
+                        preset: Some("repulsor:lead".into()),
+                        params: BTreeMap::new(),
+                    },
+                    bus_id: None,
+                },
+                AudioCommand::CreateTrack {
+                    track_id: "mesh".into(),
+                    name: "Eigen-Mesh Plate".into(),
+                    source: SoundSource::NativeSynth {
+                        model_id: "eigen_mesh".into(),
+                        preset: Some("exciter:lead".into()),
+                        params: BTreeMap::new(),
+                    },
+                    bus_id: None,
+                },
+                AudioCommand::SetTuning {
+                    tuning: Some(RatioGravityConfig {
+                        enabled: true,
+                        just_strength: 0.9,
+                        prime_limit: 5,
+                        beat_lock_subdiv: None,
+                        exclude_tracks: Vec::new(),
+                    }),
+                },
+                AudioCommand::UpsertPattern {
+                    pattern: Pattern {
+                        id: "p_lead".into(),
+                        length_beats: 4.0,
+                        steps_per_beat: 4,
+                        events: vec![
+                            NoteEvent {
+                                beat: 0.0,
+                                duration_beats: 1.5,
+                                note: 60,
+                                velocity: 0.85,
+                                probability: 1.0,
+                                ratchet: 1,
+                                expression: None,
+                            },
+                            NoteEvent {
+                                beat: 2.0,
+                                duration_beats: 1.5,
+                                note: 67,
+                                velocity: 0.85,
+                                probability: 1.0,
+                                ratchet: 1,
+                                expression: None,
+                            },
+                        ],
+                        automation: BTreeMap::new(),
+                    },
+                },
+                AudioCommand::PlaceClip {
+                    track_id: "lead".into(),
+                    pattern_id: "p_lead".into(),
+                    start_beat: 0.0,
+                    repeats: 1,
+                },
+                AudioCommand::PlaceClip {
+                    track_id: "flock".into(),
+                    pattern_id: "p_lead".into(),
+                    start_beat: 0.0,
+                    repeats: 1,
+                },
+                AudioCommand::PlaceClip {
+                    track_id: "mesh".into(),
+                    pattern_id: "p_lead".into(),
+                    start_beat: 0.0,
+                    repeats: 1,
+                },
+            ],
+        )
+        .unwrap();
+
+    let loaded = store.load_project(&proj.id).unwrap();
+    let opts = RenderOptions {
+        start_beat: 0.0,
+        end_beat: 4.0,
+        render_stems: false,
+    };
+    let (out1, _) = render_project_with_buffers(&loaded, &opts, &proj_dir, false).unwrap();
+    let (out2, _) = render_project_with_buffers(&loaded, &opts, &proj_dir, false).unwrap();
+    assert_eq!(
+        out1.sha256, out2.sha256,
+        "Phase 9 multi-track render must be bit-identical across runs!"
+    );
+    assert!(
+        out1.telemetry
+            .synth_probes
+            .contains_key("flock.mean_deflection_cents"),
+        "expected flock.mean_deflection_cents probe in render telemetry"
+    );
+    assert!(
+        out1.telemetry
+            .synth_probes
+            .contains_key("mesh.mesh_grid_8x8"),
+        "expected mesh.mesh_grid_8x8 probe in render telemetry"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32

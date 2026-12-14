@@ -29,6 +29,9 @@
             <option value="phase_warp">Phase-Warp PD + XY Vector</option>
             <option value="macro24">Macro-24 Multi-Engine</option>
             <option value="hyper_matrix">Hyper-Matrix 16x16 Post-Human</option>
+            <option value="partial_flock">Partial-Flock 256-Partial Ecology</option>
+            <option value="eigen_mesh">Eigen-Mesh 32x32 2D FDTD Matter</option>
+            <option value="chimera_splice">Chimera-Splice 4-Gene Acoustic DNA</option>
             <option value="airway_vox">Airway-Vox Physical Vocal Tract</option>
             <option value="westcoast_fold">WestCoast-Fold Wavefolder + WDF LPG</option>
             <option value="resonator_modal">Resonator-Modal 24-Mode Physical Body</option>
