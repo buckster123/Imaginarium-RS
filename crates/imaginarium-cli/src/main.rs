@@ -76,6 +76,9 @@ enum Commands {
     /// Local animated SVG motion-graphics renderer (Chromium CDP + ffmpeg, $0)
     #[command(subcommand)]
     Svg(SvgCmd),
+    /// Local media craft (video timeline mastering & SVG JSON specs, $0)
+    #[command(subcommand)]
+    Craft(CraftCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -641,6 +644,30 @@ enum AudioCmd {
 }
 
 #[derive(Subcommand, Debug)]
+enum CraftCmd {
+    /// Render a VideoTimeline JSON file into the local library (and optionally export MP4)
+    Video {
+        /// Path to a VideoTimeline JSON file (top-level timeline or `{"timeline": ...}`)
+        timeline: PathBuf,
+        /// Optional path to copy the rendered MP4 once finished
+        #[arg(long)]
+        export: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render an SvgRenderRequest JSON file into the local library (and optionally export)
+    Svg {
+        /// Path to an SvgRenderRequest JSON file
+        spec: PathBuf,
+        /// Optional path to copy the rendered WebM/MP4 once finished
+        #[arg(long)]
+        export: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 enum JobsCmd {
     Ls {
         #[arg(long, default_value_t = 20)]
@@ -650,6 +677,20 @@ enum JobsCmd {
     },
     Get {
         job_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wait until one or more jobs reach terminal status (`done` or `failed`)
+    Wait {
+        /// One or more job IDs (bare ULID or `library:<id>`)
+        #[arg(required = true)]
+        job_ids: Vec<String>,
+        /// Poll interval in milliseconds
+        #[arg(long, default_value_t = 1500)]
+        interval_ms: u64,
+        /// Maximum seconds to wait before timing out
+        #[arg(long, default_value_t = 1800)]
+        timeout_s: u64,
         #[arg(long)]
         json: bool,
     },
@@ -1926,6 +1967,76 @@ async fn main() -> Result<()> {
                 }
             }
         }
+        Commands::Craft(ref cmd) => {
+            let cfg = load_cfg(&cli)?;
+            let library = Library::new(cfg.library_dir());
+            let store = JobStore::open(&cfg.db_path())?;
+            match cmd {
+                CraftCmd::Video {
+                    timeline,
+                    export,
+                    json,
+                } => {
+                    let raw = std::fs::read_to_string(timeline).with_context(|| {
+                        format!("read video timeline JSON {}", timeline.display())
+                    })?;
+                    let val: serde_json::Value =
+                        serde_json::from_str(&raw).context("parse video timeline JSON")?;
+                    let tl_val = val.get("timeline").cloned().unwrap_or(val);
+                    let tl: imaginarium_core::craft_video::VideoTimeline =
+                        serde_json::from_value(tl_val).context("deserialize VideoTimeline JSON")?;
+                    let lib_root = cfg.library_dir();
+                    let result = tokio::task::spawn_blocking(move || {
+                        imaginarium_core::craft_video::render_timeline(
+                            &library, &store, &lib_root, &tl, None,
+                        )
+                    })
+                    .await
+                    .context("craft video task panicked")??;
+                    if let Some(dst) = export {
+                        let src = result
+                            .assets
+                            .first()
+                            .and_then(|a| a.local_path.as_deref())
+                            .ok_or_else(|| anyhow::anyhow!("rendered job has no local_path"))?;
+                        if let Some(parent) = dst.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                        }
+                        std::fs::copy(src, dst).with_context(|| {
+                            format!("export rendered video to {}", dst.display())
+                        })?;
+                    }
+                    print_job_result(&result, *json)?;
+                }
+                CraftCmd::Svg { spec, export, json } => {
+                    let raw = std::fs::read_to_string(spec)
+                        .with_context(|| format!("read SVG spec JSON {}", spec.display()))?;
+                    let req: imaginarium_core::SvgRenderRequest =
+                        serde_json::from_str(&raw).context("deserialize SvgRenderRequest JSON")?;
+                    let result =
+                        imaginarium_core::render_svg_to_library(&cfg, req, &library, &store)
+                            .await?;
+                    if let Some(dst) = export {
+                        let src = result
+                            .assets
+                            .first()
+                            .and_then(|a| a.local_path.as_deref())
+                            .ok_or_else(|| anyhow::anyhow!("rendered SVG job has no local_path"))?;
+                        if let Some(parent) = dst.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                        }
+                        std::fs::copy(src, dst).with_context(|| {
+                            format!("export rendered SVG asset to {}", dst.display())
+                        })?;
+                    }
+                    print_job_result(&result, *json)?;
+                }
+            }
+        }
         Commands::Jobs(ref cmd) => {
             let cfg = load_cfg(&cli)?;
             let store = JobStore::open(&cfg.db_path())?;
@@ -1951,6 +2062,75 @@ async fn main() -> Result<()> {
                             println!("{}", serde_json::to_string_pretty(&j)?);
                         }
                         None => bail!("job not found: {job_id}"),
+                    }
+                }
+                JobsCmd::Wait {
+                    job_ids,
+                    interval_ms,
+                    timeout_s,
+                    json,
+                } => {
+                    let clean_ids: Vec<String> = job_ids
+                        .iter()
+                        .map(|s| {
+                            s.trim()
+                                .strip_prefix("library:")
+                                .unwrap_or(s.trim())
+                                .to_string()
+                        })
+                        .collect();
+                    let start = std::time::Instant::now();
+                    let deadline = std::time::Duration::from_secs((*timeout_s).max(1));
+                    let interval = std::time::Duration::from_millis((*interval_ms).max(200));
+                    let mut final_jobs: Vec<imaginarium_core::JobResult> = Vec::new();
+                    loop {
+                        final_jobs.clear();
+                        let mut all_terminal = true;
+                        for id in &clean_ids {
+                            let Some(j) = store.get(&imaginarium_core::types::JobId(id.clone()))?
+                            else {
+                                bail!("job not found: {id}");
+                            };
+                            if !matches!(
+                                j.status,
+                                imaginarium_core::JobStatus::Done
+                                    | imaginarium_core::JobStatus::Failed
+                            ) {
+                                all_terminal = false;
+                            }
+                            final_jobs.push(j);
+                        }
+                        if all_terminal {
+                            break;
+                        }
+                        if start.elapsed() >= deadline {
+                            bail!(
+                                "timed out after {}s waiting for jobs: {}",
+                                timeout_s,
+                                clean_ids.join(", ")
+                            );
+                        }
+                        tokio::time::sleep(interval).await;
+                    }
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&final_jobs)?);
+                    } else {
+                        for j in &final_jobs {
+                            let path = j
+                                .assets
+                                .first()
+                                .and_then(|a| a.local_path.as_deref())
+                                .unwrap_or("-");
+                            println!("{}  {}  {}", j.job_id, j.status.as_str(), path);
+                        }
+                    }
+                    let failed: Vec<String> = final_jobs
+                        .iter()
+                        .filter(|j| j.status == imaginarium_core::JobStatus::Failed)
+                        .map(|j| j.job_id.to_string())
+                        .collect();
+                    if !failed.is_empty() {
+                        bail!("one or more jobs failed: {}", failed.join(", "));
                     }
                 }
             }

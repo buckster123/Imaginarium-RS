@@ -96,6 +96,61 @@ pub struct TimelineClip {
     /// `xfade` transitions (`"fade"`, `"dissolve"`, `"wipeleft"`, `"smoothleft"`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transition: Option<TransitionSpec>,
+    /// Optional musical-event-triggered (or explicit-timestamp) visual Post-FX
+    /// applied to this segment (calm RGB chromatic shift + subtle contrast/sat pop).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fx: Option<ClipFxSpec>,
+}
+
+/// Musical-event-triggered (or explicit-timestamp) segment Post-FX specification.
+///
+/// Rather than pulsing mechanically on every beat, when `trigger_times_s` is
+/// omitted the engine runs a pure-Rust spectral-flux onset peak picker on the
+/// corresponding slice of the timeline's `music` track (falling back to the
+/// clip's own audio) and fires calm `rgbashift` + subtle `eq` contrast/saturation
+/// lifts strictly on the top `max_peaks` musical transients spaced at least
+/// `min_gap_s` seconds apart.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClipFxSpec {
+    /// Preset: `"chromatic_breath"` (±4 px calm shift, default), `"rave_prism"`
+    /// (±7 px energetic shift + brighter pop), or `"custom"`.
+    #[serde(default = "default_fx_preset")]
+    pub preset: String,
+    /// Optional horizontal RGB shift override (`1..=24` pixels).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shift_px: Option<i32>,
+    /// Optional contrast override (`0.8..=1.5`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contrast: Option<f64>,
+    /// Optional saturation override (`0.5..=2.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saturation: Option<f64>,
+    /// Duration of each onset flash window in seconds (`0.06..=0.80`, default `0.22`).
+    #[serde(default = "default_fx_window_s")]
+    pub window_s: f64,
+    /// Minimum spacing between triggered peaks in seconds (`0.2..=30.0`, default `2.4`).
+    #[serde(default = "default_fx_min_gap_s")]
+    pub min_gap_s: f64,
+    /// Maximum number of triggered peaks per segment (`1..=16`, default `4`).
+    #[serde(default = "default_fx_max_peaks")]
+    pub max_peaks: usize,
+    /// Optional explicit segment-local trigger timestamps in seconds. When empty,
+    /// triggers are auto-detected from the master `music` slice or clip audio.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trigger_times_s: Vec<f64>,
+}
+
+fn default_fx_preset() -> String {
+    "chromatic_breath".to_string()
+}
+fn default_fx_window_s() -> f64 {
+    0.22
+}
+fn default_fx_min_gap_s() -> f64 {
+    2.4
+}
+fn default_fx_max_peaks() -> usize {
+    4
 }
 
 /// Incoming transition applied at the boundary between segment `i - 1` and `i`.
@@ -325,6 +380,13 @@ pub struct VideoTimeline {
     /// Output frame rate; 0 = derive from the first clip (rounded, fallback 24).
     #[serde(default)]
     pub fps: u32,
+    /// When `true`, each segment's `out_s` (or `dur_s` for still/card) represents
+    /// its **net master-clock slot**: the planner automatically tail-pads segment `i`
+    /// by segment `i + 1`'s incoming `xfade` duration (clamped safely to
+    /// `probed_duration - 0.04s`, gracefully reducing `xfade` duration if source
+    /// headroom is tighter) so A/V never drifts across overlapping xfade cuts.
+    #[serde(default)]
+    pub auto_pad_xfade: bool,
     /// Optional note stored on the craft job.
     #[serde(default)]
     pub note: Option<String>,
@@ -334,7 +396,7 @@ pub struct VideoTimeline {
 /// ffmpeg-filtergraph DoS vector (audit G4 follow-up).
 const MAX_CAPTIONS_PER_SEGMENT: usize = 32;
 /// Hard cap on master-clock RGBA image overlays per timeline.
-const MAX_IMAGE_OVERLAYS: usize = 16;
+const MAX_IMAGE_OVERLAYS: usize = 32;
 /// Hard cap on additional master-clock audio tracks (VO cues, SFX, score beds).
 const MAX_AUDIO_TRACKS: usize = 32;
 /// Each canvas edge is clamped to this (4K). Stops a Write token asking for 32k².
@@ -879,6 +941,18 @@ struct SegmentPlan {
     /// Cross-segment ffmpeg `xfade` transition `(kind, dur_s)` from `i - 1` → `i`.
     xfade_in: Option<(String, f64)>,
     letterbox: Option<LetterboxSpec>,
+    /// Resolved segment-local musical-event Post-FX (if configured).
+    fx: Option<ResolvedClipFx>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct ResolvedClipFx {
+    shift_px: i32,
+    vshift_px: i32,
+    contrast: f64,
+    saturation: f64,
+    window_s: f64,
+    trigger_times_s: Vec<f64>,
 }
 
 /// Project a master-clock overlay into one segment's local time; None when the
@@ -925,6 +999,25 @@ fn quantize(dur: f64, fps: u32) -> f64 {
     frames / fps as f64
 }
 
+/// Look ahead to segment `i + 1`'s incoming transition; returns the quantized
+/// overlap duration when it is an ffmpeg `xfade` (not `cut`/`dip_black`/`flash_white`).
+fn next_xfade_overlap_s(tl: &VideoTimeline, style: &CraftStyle, i: usize, fps: u32) -> Option<f64> {
+    let next = tl.clips.get(i + 1)?;
+    let tr = next
+        .transition
+        .as_ref()
+        .or(style.default_transition.as_ref())?;
+    let kind = tr.kind.trim().to_ascii_lowercase();
+    if XFADE_TRANSITIONS.contains(&kind.as_str())
+        && tr.dur_s.is_finite()
+        && (0.05..=2.0).contains(&tr.dur_s)
+    {
+        Some(quantize(tr.dur_s, fps))
+    } else {
+        None
+    }
+}
+
 /// Build the segment plan from probed sources. Durations come from ffprobe or
 /// explicit `dur_s` — there is no fallback constant. Errors are honest.
 fn plan_segments(
@@ -958,6 +1051,7 @@ fn plan_segments(
 
     let mut plans: Vec<SegmentPlan> = Vec::with_capacity(sources.len());
     let mut cursor = 0.0f64;
+    let mut pending_xfade_cap: Option<f64> = None;
     let last = sources.len() - 1;
     for (i, ((path, clip), probe)) in sources.iter().zip(probes).enumerate() {
         if !(0.5..=2.0).contains(&clip.speed) {
@@ -978,16 +1072,38 @@ fn plan_segments(
                 "segment {i}: zoom applies to still segments only"
             )));
         }
+        let next_pad = if tl.auto_pad_xfade {
+            next_xfade_overlap_s(tl, &style, i, canvas.fps)
+        } else {
+            None
+        };
+        let mut next_xfade_cap: Option<f64> = None;
         let (dur, src_window, has_audio) = match clip.kind {
             SegmentKind::Clip => {
                 let probe = probe
                     .as_ref()
                     .ok_or_else(|| Error::other(format!("segment {i}: missing probe for clip")))?;
                 let in_s = clip.in_s.max(0.0);
-                let src_end = if clip.out_s > in_s {
+                let base_end = if clip.out_s > in_s {
                     clip.out_s.min(probe.duration_s)
                 } else {
                     probe.duration_s
+                };
+                let src_end = if let Some(pad_s) = next_pad {
+                    if clip.out_s > in_s {
+                        // Reserve 40 ms safety margin below probed EOF so ffmpeg xfade never clamps.
+                        let safe_cap = (probe.duration_s - 0.04).max(base_end);
+                        let padded = (base_end + pad_s * clip.speed).min(safe_cap);
+                        let actual_pad = ((padded - base_end) / clip.speed).max(0.0);
+                        if actual_pad + 1e-4 < pad_s {
+                            next_xfade_cap = Some(actual_pad);
+                        }
+                        padded
+                    } else {
+                        base_end
+                    }
+                } else {
+                    base_end
                 };
                 let window = src_end - in_s;
                 if window <= 0.05 {
@@ -1027,9 +1143,16 @@ fn plan_segments(
                         "segment {i}: zoom must be between 1.0 and 3.0"
                     )));
                 }
-                (quantize(clip.dur_s, canvas.fps), 0.0, false)
+                let eff_dur = if let Some(pad_s) = next_pad {
+                    (clip.dur_s + pad_s).min(MAX_STILL_CARD_DUR_S)
+                } else {
+                    clip.dur_s
+                };
+                (quantize(eff_dur, canvas.fps), 0.0, false)
             }
         };
+        let prev_xfade_cap = pending_xfade_cap.take();
+        pending_xfade_cap = next_xfade_cap;
         let card_color = if clip.kind == SegmentKind::Card {
             let c = if !clip.card_color.is_empty() {
                 clip.card_color.clone()
@@ -1087,15 +1210,21 @@ fn plan_segments(
                         fade_in_color = color;
                     }
                     other if XFADE_TRANSITIONS.contains(&other) => {
-                        let td = quantize(tr.dur_s, canvas.fps);
-                        let max_allowed = prev_dur.min(dur) * 0.45;
-                        if td > max_allowed + 1e-6 {
-                            return Err(Error::other(format!(
-                                "segment {i}: xfade dur_s {td:.3}s exceeds 45% of adjacent clip length (max {max_allowed:.3}s)"
-                            )));
+                        let raw_td = match prev_xfade_cap {
+                            Some(cap) if cap < tr.dur_s => cap,
+                            _ => tr.dur_s,
+                        };
+                        if raw_td >= 0.05 {
+                            let td = quantize(raw_td, canvas.fps);
+                            let max_allowed = prev_dur.min(dur) * 0.45;
+                            if td > max_allowed + 1e-6 {
+                                return Err(Error::other(format!(
+                                    "segment {i}: xfade dur_s {td:.3}s exceeds 45% of adjacent clip length (max {max_allowed:.3}s)"
+                                )));
+                            }
+                            cursor = (cursor - td).max(0.0);
+                            xfade_in = Some((other.to_string(), td));
                         }
-                        cursor = (cursor - td).max(0.0);
-                        xfade_in = Some((other.to_string(), td));
                     }
                     other => {
                         return Err(Error::other(format!(
@@ -1147,6 +1276,7 @@ fn plan_segments(
                 reveal_s: style.letterbox_reveal_s,
                 master_off: cursor,
             }),
+            fx: None,
         });
         cursor += dur;
     }
@@ -1171,6 +1301,271 @@ fn base_args() -> Vec<String> {
         .collect()
 }
 
+/// Build optional musical-event Post-FX filter stages (`rgbashift` + `eq`)
+/// firing strictly on the resolved peak timestamps.
+fn clip_fx_filters(fx: &ResolvedClipFx, seg_dur: f64) -> Vec<String> {
+    if fx.trigger_times_s.is_empty() {
+        return Vec::new();
+    }
+    let half = fx.window_s * 0.5;
+    let terms: Vec<String> = fx
+        .trigger_times_s
+        .iter()
+        .filter_map(|&t| {
+            let a = (t - half).max(0.0);
+            let b = (t + half).min(seg_dur);
+            (b - a > 0.01).then(|| format!("between(t\\,{a:.3}\\,{b:.3})"))
+        })
+        .collect();
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let enable = terms.join("+");
+    vec![
+        format!(
+            "rgbashift=rh={}:bh=-{}:gv={}:edge=smear:enable='{enable}'",
+            fx.shift_px, fx.shift_px, fx.vshift_px
+        ),
+        format!(
+            "eq=contrast={:.3}:saturation={:.3}:enable='{enable}'",
+            fx.contrast, fx.saturation
+        ),
+    ]
+}
+
+/// Pure-Rust spectral-flux onset peak picker over 16 kHz mono signed 16-bit PCM.
+///
+/// Computes per-25ms-hop RMS energy + high-frequency first-difference energy,
+/// extracts positive onset novelty (`max(0, dE) + 0.6 * max(0, dHF)`), and
+/// greedily selects up to `max_peaks` strongest local maxima separated by at
+/// least `min_gap_s` seconds (skipping `margin_s` at clip edges so transitions
+/// stay clean).
+pub fn pick_spectral_flux_peaks(
+    pcm: &[i16],
+    sample_rate: u32,
+    max_peaks: usize,
+    min_gap_s: f64,
+    margin_s: f64,
+) -> Vec<f64> {
+    if pcm.is_empty() || sample_rate == 0 || max_peaks == 0 {
+        return Vec::new();
+    }
+    let hop = ((sample_rate as f64) * 0.025).round().max(1.0) as usize;
+    let n_hops = pcm.len() / hop;
+    if n_hops < 3 {
+        return Vec::new();
+    }
+    let mut rms = Vec::with_capacity(n_hops);
+    let mut hf = Vec::with_capacity(n_hops);
+    for h in 0..n_hops {
+        let slice = &pcm[h * hop..(h + 1) * hop];
+        let mut sum_sq = 0.0f64;
+        let mut sum_diff = 0.0f64;
+        let mut prev = f64::from(slice[0]) / 32768.0;
+        for &s in slice {
+            let v = f64::from(s) / 32768.0;
+            sum_sq += v * v;
+            sum_diff += (v - prev).abs();
+            prev = v;
+        }
+        let n = slice.len() as f64;
+        rms.push((sum_sq / n).sqrt());
+        hf.push(sum_diff / n);
+    }
+
+    let mut novelty = vec![0.0f64; n_hops];
+    for h in 1..n_hops {
+        let de = (rms[h] - rms[h - 1]).max(0.0);
+        let dhf = (hf[h] - hf[h - 1]).max(0.0);
+        novelty[h] = de + 0.6 * dhf;
+    }
+
+    let total_s = (pcm.len() as f64) / (sample_rate as f64);
+    let hop_s = (hop as f64) / (sample_rate as f64);
+    let mean = novelty.iter().sum::<f64>() / (n_hops as f64);
+    let var = novelty.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n_hops as f64);
+    let threshold = mean + var.sqrt() * 0.75;
+
+    let mut candidates: Vec<(f64, f64)> = Vec::new();
+    for h in 1..(n_hops - 1) {
+        let v = novelty[h];
+        if v <= threshold || v < novelty[h - 1] || v < novelty[h + 1] {
+            continue;
+        }
+        let t = (h as f64 + 0.5) * hop_s;
+        if t < margin_s || t > total_s - margin_s {
+            continue;
+        }
+        candidates.push((t, v));
+    }
+    candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+
+    let mut picked: Vec<f64> = Vec::new();
+    for (t, _) in candidates {
+        if picked.len() >= max_peaks {
+            break;
+        }
+        if picked.iter().all(|&p| (p - t).abs() >= min_gap_s) {
+            picked.push((t * 1000.0).round() / 1000.0);
+        }
+    }
+    picked.sort_by(|a, b| a.total_cmp(b));
+    picked
+}
+
+/// Stream a mono 16 kHz PCM window from an audio/video file via ffmpeg and pick
+/// its top musical onset transients.
+fn detect_audio_onset_peaks(
+    audio_path: &Path,
+    start_s: f64,
+    dur_s: f64,
+    max_peaks: usize,
+    min_gap_s: f64,
+) -> Result<Vec<f64>> {
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-ss",
+        &format!("{:.3}", start_s.max(0.0)),
+        "-t",
+        &format!("{:.3}", dur_s.max(0.1)),
+        "-i",
+        &audio_path.display().to_string(),
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-f",
+        "s16le",
+        "pipe:1",
+    ]);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let output = cmd
+        .output()
+        .map_err(|e| Error::other(format!("onset ffmpeg spawn failed: {e}")))?;
+    if !output.status.success() {
+        let err = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::other(format!(
+            "onset ffmpeg decode failed for {}: {}",
+            audio_path.display(),
+            err.trim()
+        )));
+    }
+    let raw = &output.stdout;
+    let mut pcm = Vec::with_capacity(raw.len() / 2);
+    for chunk in raw.chunks_exact(2) {
+        pcm.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+    }
+    Ok(pick_spectral_flux_peaks(
+        &pcm, 16_000, max_peaks, min_gap_s, 0.35,
+    ))
+}
+
+fn resolve_clip_fx(
+    seg_idx: usize,
+    spec: &ClipFxSpec,
+    plan: &SegmentPlan,
+    music: Option<(&Path, &AudioTrack)>,
+) -> Result<ResolvedClipFx> {
+    let preset = spec.preset.trim().to_ascii_lowercase();
+    let (def_shift, def_vshift, def_contrast, def_sat) = match preset.as_str() {
+        "" | "chromatic_breath" => (4, 1, 1.05, 1.06),
+        "rave_prism" => (7, 2, 1.08, 1.12),
+        "custom" => (5, 1, 1.06, 1.08),
+        other => {
+            return Err(Error::other(format!(
+                "segment {seg_idx}: unsupported fx.preset {:?} (use chromatic_breath, rave_prism, or custom)",
+                other
+            )));
+        }
+    };
+    let shift_px = spec.shift_px.unwrap_or(def_shift);
+    if !(1..=24).contains(&shift_px) {
+        return Err(Error::other(format!(
+            "segment {seg_idx}: fx.shift_px must be 1..=24 (got {shift_px})"
+        )));
+    }
+    let contrast = spec.contrast.unwrap_or(def_contrast);
+    if !contrast.is_finite() || !(0.8..=1.5).contains(&contrast) {
+        return Err(Error::other(format!(
+            "segment {seg_idx}: fx.contrast must be 0.8..=1.5 (got {contrast})"
+        )));
+    }
+    let saturation = spec.saturation.unwrap_or(def_sat);
+    if !saturation.is_finite() || !(0.5..=2.0).contains(&saturation) {
+        return Err(Error::other(format!(
+            "segment {seg_idx}: fx.saturation must be 0.5..=2.0 (got {saturation})"
+        )));
+    }
+    if !spec.window_s.is_finite() || !(0.06..=0.80).contains(&spec.window_s) {
+        return Err(Error::other(format!(
+            "segment {seg_idx}: fx.window_s must be 0.06..=0.80 (got {})",
+            spec.window_s
+        )));
+    }
+    if !spec.min_gap_s.is_finite() || !(0.2..=30.0).contains(&spec.min_gap_s) {
+        return Err(Error::other(format!(
+            "segment {seg_idx}: fx.min_gap_s must be 0.2..=30.0 (got {})",
+            spec.min_gap_s
+        )));
+    }
+    if !(1..=16).contains(&spec.max_peaks) {
+        return Err(Error::other(format!(
+            "segment {seg_idx}: fx.max_peaks must be 1..=16 (got {})",
+            spec.max_peaks
+        )));
+    }
+
+    let trigger_times_s = if !spec.trigger_times_s.is_empty() {
+        let mut ts: Vec<f64> = spec
+            .trigger_times_s
+            .iter()
+            .copied()
+            .filter(|t| t.is_finite() && *t >= 0.0 && *t < plan.dur)
+            .collect();
+        ts.sort_by(|a, b| a.total_cmp(b));
+        ts.truncate(16);
+        ts
+    } else if let Some((music_path, music_tr)) = music {
+        let audio_start = (music_tr.in_s + (plan.start_master - music_tr.start_s)).max(0.0);
+        detect_audio_onset_peaks(
+            music_path,
+            audio_start,
+            plan.dur,
+            spec.max_peaks,
+            spec.min_gap_s,
+        )?
+    } else if plan.has_audio {
+        if let Some(src) = &plan.src {
+            detect_audio_onset_peaks(
+                src,
+                plan.in_s,
+                plan.src_window,
+                spec.max_peaks,
+                spec.min_gap_s,
+            )?
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
+    Ok(ResolvedClipFx {
+        shift_px,
+        vshift_px: def_vshift.min(shift_px),
+        contrast,
+        saturation,
+        window_s: spec.window_s,
+        trigger_times_s,
+    })
+}
+
 fn segment_vf(plan: &SegmentPlan, canvas: Canvas) -> String {
     let mut vf = vec![match plan.kind {
         SegmentKind::Clip => clip_lead(canvas, plan.speed),
@@ -1185,6 +1580,9 @@ fn segment_vf(plan: &SegmentPlan, canvas: Canvas) -> String {
     }];
     if let Some(lb) = &plan.letterbox {
         vf.extend(letterbox_filters(lb, canvas));
+    }
+    if let Some(fx) = &plan.fx {
+        vf.extend(clip_fx_filters(fx, plan.dur));
     }
     for cap in &plan.captions {
         let escaped = escape_drawtext(&cap.text);
@@ -1940,6 +2338,15 @@ fn segment_cache_key(plan: &SegmentPlan, canvas: Canvas) -> String {
             lb.frac, lb.reveal_s, lb.master_off
         ));
     }
+    if let Some(fx) = &plan.fx {
+        s.push_str(&format!(
+            "|fx:{}:{}:{:.3}:{:.3}:{:.3}",
+            fx.shift_px, fx.vshift_px, fx.contrast, fx.saturation, fx.window_s
+        ));
+        for &t in &fx.trigger_times_s {
+            s.push_str(&format!(",{t:.3}"));
+        }
+    }
     for c in &plan.captions {
         // Length-prefix the text so `|` inside a caption cannot collide with
         // the field delimiter (`foo|1.000` vs text=`foo` start=1.000).
@@ -2148,7 +2555,17 @@ pub fn render_timeline(
 
     let first_clip_probe = probes.iter().flatten().next();
     let canvas = resolve_canvas(timeline, first_clip_probe);
-    let (plans, master_dur) = plan_segments(timeline, &sources, &probes, canvas)?;
+    let (mut plans, master_dur) = plan_segments(timeline, &sources, &probes, canvas)?;
+    let music_audio_ref = timeline
+        .music
+        .as_ref()
+        .and_then(|_| external_audio.first())
+        .map(|(p, _, tr)| (p.as_path(), *tr));
+    for (i, (plan, (_, clip))) in plans.iter_mut().zip(sources.iter()).enumerate() {
+        if let Some(fx_spec) = &clip.fx {
+            plan.fx = Some(resolve_clip_fx(i, fx_spec, plan, music_audio_ref)?);
+        }
+    }
     let image_overlays = plan_image_overlays(&timeline.image_overlays, library_root, master_dur)?;
 
     let work = std::env::temp_dir().join(format!(
@@ -2494,6 +2911,7 @@ mod tests {
             card_color: String::new(),
             captions: vec![],
             transition: None,
+            fx: None,
         }
     }
 
@@ -2526,6 +2944,7 @@ mod tests {
             width: 0,
             height: 0,
             fps: 0,
+            auto_pad_xfade: false,
             note: None,
         }
     }
@@ -2876,6 +3295,7 @@ mod tests {
             fade_out_color: "black",
             xfade_in: None,
             letterbox: None,
+            fx: None,
         }
     }
 
@@ -3367,6 +3787,7 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
             width: 0,
             height: 0,
             fps: 0,
+            auto_pad_xfade: false,
             note: Some("u2b e2e".into()),
         };
 
@@ -3949,5 +4370,140 @@ frame= 100 fps=0.0 q=-0.0 size=N/A time=00:00:04.00 bitrate=N/A speed= 512x
         assert!(p.has_audio);
         assert_eq!((p.width, p.height), (320, 180));
         assert!((p.duration_s - 3.0).abs() < 0.3, "got {:.3}s", p.duration_s);
+    }
+
+    #[test]
+    fn auto_pad_xfade_preserves_exact_master_clock_and_clamps_tight_headroom() {
+        let mut c0 = clip("job_a", 0.0, 14.0);
+        let mut c1 = clip("job_b", 0.0, 14.0);
+        c1.transition = Some(TransitionSpec {
+            kind: "zoomin".into(),
+            dur_s: 0.333,
+        });
+        let mut c2 = clip("job_c", 0.0, 10.0);
+        c2.transition = Some(TransitionSpec {
+            kind: "pixelize".into(),
+            dur_s: 0.375,
+        });
+        let mut tl = bare_timeline(vec![c0.clone(), c1.clone(), c2.clone()]);
+        tl.auto_pad_xfade = true;
+
+        // c0 has 14.375s (enough slack for full 0.333s pad -> 14.333s <= 14.335s),
+        // c1 has 14.200s (only 0.160s safe slack -> clamps c2 xfade cleanly to ~0.167s!).
+        let sources: Vec<(Option<PathBuf>, &TimelineClip)> = tl
+            .clips
+            .iter()
+            .map(|c| (Some(PathBuf::from("/x/clip.mp4")), c))
+            .collect();
+        let probes = vec![
+            Some(MediaProbe {
+                duration_s: 14.375,
+                width: 1536,
+                height: 672,
+                fps: 24.0,
+                has_video: true,
+                has_audio: false,
+            }),
+            Some(MediaProbe {
+                duration_s: 14.200,
+                width: 1536,
+                height: 672,
+                fps: 24.0,
+                has_video: true,
+                has_audio: false,
+            }),
+            Some(MediaProbe {
+                duration_s: 14.375,
+                width: 1536,
+                height: 672,
+                fps: 24.0,
+                has_video: true,
+                has_audio: false,
+            }),
+        ];
+        let (plans, master) = plan_segments(&tl, &sources, &probes, CANVAS).unwrap();
+        // Segment 0 padded by 8 frames (0.333s), segment 1 starts at exact 14.000s!
+        assert!((plans[0].dur - (14.0 + 8.0 / 24.0)).abs() < 1e-4);
+        assert!((plans[1].start_master - 14.0).abs() < 1e-4);
+        // Segment 1 clamped safely <= 14.160s and c2's xfade clamped to match -> master stays 38.0s!
+        assert!(plans[1].src_window <= 14.161);
+        assert!(plans[2].xfade_in.as_ref().unwrap().1 < 0.25);
+        assert!((plans[2].start_master - 28.0).abs() < 0.05);
+        assert!((master - 38.0).abs() < 0.05, "got master={master:.4}");
+
+        // Suppress unused-variable warning on cloned templates
+        c0.out_s = 1.0;
+        c1.out_s = 1.0;
+        c2.out_s = 1.0;
+    }
+
+    #[test]
+    fn spectral_flux_peak_picker_hits_transients_and_respects_min_gap() {
+        let sr = 16_000usize;
+        let total = sr * 10; // 10s
+        let mut pcm = vec![0i16; total];
+        // Inject 4 crisp snare/bass bursts at 1.5s, 2.1s (too close to 1.5s!), 4.8s, 7.9s.
+        for &(sec, amp) in &[
+            (1.5, 28_000.0),
+            (2.1, 20_000.0),
+            (4.8, 26_000.0),
+            (7.9, 24_000.0),
+        ] {
+            let start = (sec * sr as f64) as usize;
+            for k in 0..800 {
+                let env = (-f64::from(k as u32) / 250.0).exp();
+                let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+                pcm[start + k] = (amp * env * sign) as i16;
+            }
+        }
+        let peaks = pick_spectral_flux_peaks(&pcm, sr as u32, 4, 2.2, 0.35);
+        assert_eq!(
+            peaks.len(),
+            3,
+            "expected 3 well-spaced peaks, got {peaks:?}"
+        );
+        assert!((peaks[0] - 1.5).abs() < 0.08, "p0={}", peaks[0]);
+        assert!((peaks[1] - 4.8).abs() < 0.08, "p1={}", peaks[1]);
+        assert!((peaks[2] - 7.9).abs() < 0.08, "p2={}", peaks[2]);
+    }
+
+    #[test]
+    fn clip_fx_filters_and_cache_key_reflect_triggers() {
+        let mut plan = SegmentPlan {
+            kind: SegmentKind::Clip,
+            src: Some(PathBuf::from("/x/a.mp4")),
+            in_s: 0.0,
+            src_window: 8.0,
+            dur: 8.0,
+            start_master: 0.0,
+            has_audio: false,
+            gain_db: 0.0,
+            speed: 1.0,
+            zoom_from: 1.0,
+            zoom_to: 1.0,
+            card_color: String::new(),
+            captions: vec![],
+            fade_in_s: 0.0,
+            fade_out_s: 0.0,
+            fade_in_color: "black",
+            fade_out_color: "black",
+            xfade_in: None,
+            letterbox: None,
+            fx: None,
+        };
+        let k_none = segment_cache_key(&plan, CANVAS);
+        plan.fx = Some(ResolvedClipFx {
+            shift_px: 6,
+            vshift_px: 2,
+            contrast: 1.08,
+            saturation: 1.10,
+            window_s: 0.22,
+            trigger_times_s: vec![1.5, 4.8],
+        });
+        let k_fx = segment_cache_key(&plan, CANVAS);
+        assert_ne!(k_none, k_fx);
+        let vf = segment_vf(&plan, CANVAS);
+        assert!(vf.contains("rgbashift=rh=6:bh=-6:gv=2:edge=smear:enable='between(t\\,1.390\\,1.610)+between(t\\,4.690\\,4.910)'"), "vf={vf}");
+        assert!(vf.contains("eq=contrast=1.080:saturation=1.100:enable='between(t\\,1.390\\,1.610)+between(t\\,4.690\\,4.910)'"));
     }
 }
