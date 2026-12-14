@@ -36,11 +36,13 @@ pub mod video_qa;
 pub use audio_forge::{
     analyze_audio_source_to_library, analyze_project_to_library, audition_track_to_library,
     chimera_breed_to_library, clap_inspect_plugin_params, clap_scan_plugins,
-    eval_live_dsp_on_track, evolve_instrument_to_library, morph_forge37_into_track,
-    open_forge_store, parse_audition_phrase_str, parse_audition_phrase_value,
-    render_project_to_library, render_project_to_library_with_analysis, ForgeAuditionLibraryResult,
-    ForgeChimeraBreedRequest, ForgeChimeraBreedResult, ForgeEvolveCandidateExport,
-    ForgeEvolveLibraryResult, ForgeLiveDspResult, ForgeRenderLibraryResult, ForgeStemExport,
+    compare_audio_reference_and_log, eval_live_dsp_on_track, evolve_instrument_to_library,
+    morph_forge37_into_track, open_forge_store, parse_audition_phrase_str,
+    parse_audition_phrase_value, read_calibration_history, render_project_to_library,
+    render_project_to_library_with_analysis, ForgeAuditionLibraryResult, ForgeCalibrationHistory,
+    ForgeChimeraBreedRequest, ForgeChimeraBreedResult, ForgeCompareReferenceRequest,
+    ForgeEvolveCandidateExport, ForgeEvolveLibraryResult, ForgeLiveDspResult,
+    ForgeRenderLibraryResult, ForgeStemExport,
 };
 pub use audio_gen::{
     build_acestep_cpp_lm_payload, build_acestep_python_payload, build_music3_payload,

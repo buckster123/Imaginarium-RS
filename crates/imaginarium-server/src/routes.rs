@@ -151,6 +151,14 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/audio-forge/evolve", post(forge_evolve_instrument))
         .route("/v1/audio-forge/chimera", post(forge_chimera_breed))
         .route(
+            "/v1/audio-forge/compare-reference",
+            post(forge_compare_reference),
+        )
+        .route(
+            "/v1/audio-forge/calibration",
+            get(forge_calibration_history),
+        )
+        .route(
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
         )
@@ -2954,6 +2962,46 @@ async fn forge_chimera_breed(
         }
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_compare_reference(
+    State(state): State<AppState>,
+    Json(req): Json<imaginarium_core::ForgeCompareReferenceRequest>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::compare_audio_reference_and_log(&cfg, &req, &library, &jobs)
+    })
+    .await;
+    match res {
+        Ok(Ok(rep)) => Json(json!({ "ok": true, "comparison": rep })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct CalibrationQuery {
+    #[serde(default = "default_cal_limit")]
+    limit: usize,
+}
+fn default_cal_limit() -> usize {
+    20
+}
+
+async fn forge_calibration_history(
+    State(state): State<AppState>,
+    Query(q): Query<CalibrationQuery>,
+) -> Response {
+    match imaginarium_core::read_calibration_history(&state.cfg, q.limit) {
+        Ok(h) => Json(json!({ "ok": true, "calibration": h })).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
 

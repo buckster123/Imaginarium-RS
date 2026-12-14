@@ -868,6 +868,25 @@ enum ForgeCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Mk1.2 Seed-vs-Reference Acoustic X-Ray & Calibration Log
+    Compare {
+        #[arg(long)]
+        seed: String,
+        #[arg(long)]
+        reference: String,
+        #[arg(long)]
+        project_id: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        audio_weight: Option<f32>,
+        #[arg(long)]
+        notes: Option<String>,
+        #[arg(long)]
+        no_log: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -3219,6 +3238,59 @@ async fn main() -> Result<()> {
                             res.audio_library_ref,
                             res.donor_labels
                         );
+                    }
+                }
+                ForgeCmd::Compare {
+                    seed,
+                    reference,
+                    project_id,
+                    model,
+                    audio_weight,
+                    notes,
+                    no_log,
+                    json,
+                } => {
+                    let req = imaginarium_core::ForgeCompareReferenceRequest {
+                        seed_source: seed.clone(),
+                        reference_source: reference.clone(),
+                        metadata: imaginarium_core::audio_analyze::CalibrationMetadata {
+                            seed_project_id: project_id.clone(),
+                            seed_label: None,
+                            reference_label: None,
+                            target_model: model.clone(),
+                            audio_weight: *audio_weight,
+                            style_prompt: None,
+                            notes: notes.clone(),
+                        },
+                        log_datapoint: !*no_log,
+                    };
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let rep = imaginarium_core::compare_audio_reference_and_log(
+                        &cfg, &req, &library, &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Compare (model={}): LUFS {:+.2} dB | LRA {:+.1} LU | Width {:+.3} | Centroid {:+.0} Hz",
+                            rep.metadata.target_model.as_deref().unwrap_or("n/a"),
+                            rep.deltas.lufs_delta_db,
+                            rep.deltas.lra_delta_lu,
+                            rep.deltas.width_delta,
+                            rep.deltas.centroid_delta_hz
+                        );
+                        println!(
+                            "  Recommended eq3: low={:+.1} dB, mid={:+.1} dB, high={:+.1} dB | air_exciter={:.2} (room={:.0} dB)",
+                            rep.recommended.eq3_low_db,
+                            rep.recommended.eq3_mid_db,
+                            rep.recommended.eq3_high_db,
+                            rep.recommended.air_exciter_amount,
+                            rep.recommended.room_air_db
+                        );
+                        for t in &rep.recommended.takeaways {
+                            println!("  • {t}");
+                        }
                     }
                 }
             }

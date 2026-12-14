@@ -8,6 +8,7 @@
 //! - Sub-50ms headless single-track `audition_track_patch` loop
 
 pub mod audition;
+pub mod compare;
 pub mod diagnostics;
 pub mod loudness;
 pub mod spectral;
@@ -24,6 +25,10 @@ use audio_core::{
 };
 
 pub use audition::audition_track_patch;
+pub use compare::{
+    compare_master_analyses, CalibrationMetadata, RecommendedCalibration,
+    ReferenceComparisonReport, TransferDeltas,
+};
 pub use diagnostics::run_diagnostics;
 pub use loudness::measure_loudness_and_stereo;
 pub use spectral::{

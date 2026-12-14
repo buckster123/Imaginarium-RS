@@ -714,6 +714,25 @@ pub fn all_tool_schemas() -> Vec<Value> {
             }),
         ),
         tool(
+            "imaginarium_forge_compare",
+            "Mk1.2 Quantitative Seed-vs-Reference Acoustic X-Ray & Calibration Loop: compare any Audio Forge seed render against a Suno/Music3/ACE-Music cover or commercial reference track (exact 7-band + LUFS + LRA + Stereo Width + Flatness deltas + auto-derived eq3/air_exciter mastering recommendations), and log every datapoint with target_model & audio_weight metadata into calibration_log.jsonl (or action='history' to query logged calibration runs).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["compare", "history"], "default": "compare" },
+                    "seed_source": { "type": "string", "description": "Audio Forge seed WAV/MP3 path or library:{job_id} (action=compare)" },
+                    "reference_source": { "type": "string", "description": "Reference or AI-cover WAV/MP3 path or library:{job_id} (action=compare)" },
+                    "seed_project_id": { "type": "string", "description": "Optional Audio Forge project ID provenance" },
+                    "target_model": { "type": "string", "description": "Target audio model or reference label (e.g. 'suno-v5.5', 'minimax-music3', 'acemusic-flash')" },
+                    "audio_weight": { "type": "number", "description": "Optional reference audio influence weight (0.0..1.0)" },
+                    "style_prompt": { "type": "string", "description": "Optional style prompt used for AI cover" },
+                    "notes": { "type": "string", "description": "Optional human/agent ear-check notes" },
+                    "log_datapoint": { "type": "boolean", "default": true },
+                    "limit": { "type": "integer", "default": 20, "description": "Max entries to return (action=history)" }
+                }
+            }),
+        ),
+        tool(
             "imaginarium_forge_events",
             "Read or drain unread full-duplex DuplexEvents (human knob nudges, LockMode changes/rejections, checkpoints, renders) from an Audio Forge project inbox.",
             json!({

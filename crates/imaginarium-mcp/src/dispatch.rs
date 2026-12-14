@@ -127,6 +127,7 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         "imaginarium_forge_clap" => backend.forge_clap(args).await,
         "imaginarium_forge_evolve" => backend.forge_evolve(args).await,
         "imaginarium_forge_chimera" => backend.forge_chimera(args).await,
+        "imaginarium_forge_compare" => backend.forge_compare(args).await,
         "imaginarium_forge_events" => backend.forge_events(args).await,
         other => Err(anyhow::anyhow!("unknown tool: {other}")),
     }

@@ -1021,3 +1021,115 @@ fn sanitize_filename(raw: &str) -> String {
         trimmed.chars().take(48).collect()
     }
 }
+
+/// Request to run a Mk1.2 Seed-vs-Reference Acoustic X-Ray & persist calibration metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeCompareReferenceRequest {
+    /// Audio Forge seed source (`library:{job_id}` or local WAV/MP3/FLAC path).
+    pub seed_source: String,
+    /// Reference / AI-cover source (`library:{job_id}` or local WAV/MP3/FLAC path).
+    pub reference_source: String,
+    #[serde(default)]
+    pub metadata: audio_analyze::CalibrationMetadata,
+    /// Persist this comparison datapoint into `{data_home}/audio-forge/calibration_log.jsonl` (default true).
+    #[serde(default = "default_true_cmp")]
+    pub log_datapoint: bool,
+}
+
+fn default_true_cmp() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeCalibrationHistory {
+    pub log_path: String,
+    pub total_entries: usize,
+    pub by_model_count: BTreeMap<String, usize>,
+    pub recent: Vec<audio_analyze::ReferenceComparisonReport>,
+}
+
+/// Mk1.2 Quantitative Seed-vs-Reference Acoustic X-Ray & Calibration Loop:
+/// analyzes both `seed_source` and `reference_source` (WAV, MP3, FLAC, or `library:{job_id}`),
+/// computes exact 7-band + LRA + stereo width + flatness transfer deltas, generates concrete
+/// `eq3` / `air_exciter` mastering recommendations, and appends the datapoint with model
+/// provenance metadata into `{data_home}/audio-forge/calibration_log.jsonl`.
+pub fn compare_audio_reference_and_log(
+    cfg: &Config,
+    req: &ForgeCompareReferenceRequest,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<audio_analyze::ReferenceComparisonReport> {
+    let seed_rep = analyze_audio_source_to_library(cfg, &req.seed_source, false, library, jobs)?;
+    let ref_rep =
+        analyze_audio_source_to_library(cfg, &req.reference_source, false, library, jobs)?;
+
+    let mut meta = req.metadata.clone();
+    if meta.seed_label.is_none() {
+        meta.seed_label = Some(req.seed_source.clone());
+    }
+    if meta.reference_label.is_none() {
+        meta.reference_label = Some(req.reference_source.clone());
+    }
+
+    let report = audio_analyze::compare_master_analyses(seed_rep.master, ref_rep.master, meta);
+
+    if req.log_datapoint {
+        let dir = cfg.data_home.join("audio-forge");
+        let _ = std::fs::create_dir_all(&dir);
+        let log_path = dir.join("calibration_log.jsonl");
+        if let Ok(line) = serde_json::to_string(&report) {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&log_path)
+            {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Read recent Mk1.2 Seed-vs-Reference calibration datapoints from `{data_home}/audio-forge/calibration_log.jsonl`.
+pub fn read_calibration_history(cfg: &Config, limit: usize) -> Result<ForgeCalibrationHistory> {
+    let log_path = cfg
+        .data_home
+        .join("audio-forge")
+        .join("calibration_log.jsonl");
+    let mut all: Vec<audio_analyze::ReferenceComparisonReport> = Vec::new();
+    let mut by_model_count: BTreeMap<String, usize> = BTreeMap::new();
+    if let Ok(raw) = std::fs::read_to_string(&log_path) {
+        for line in raw.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(item) =
+                serde_json::from_str::<audio_analyze::ReferenceComparisonReport>(trimmed)
+            {
+                let mkey = item
+                    .metadata
+                    .target_model
+                    .clone()
+                    .unwrap_or_else(|| "unknown".into());
+                *by_model_count.entry(mkey).or_insert(0) += 1;
+                all.push(item);
+            }
+        }
+    }
+    let total_entries = all.len();
+    let keep = limit.clamp(1, 100);
+    let recent = if all.len() > keep {
+        all.split_off(all.len() - keep)
+    } else {
+        all
+    };
+    Ok(ForgeCalibrationHistory {
+        log_path: log_path.display().to_string(),
+        total_entries,
+        by_model_count,
+        recent,
+    })
+}
