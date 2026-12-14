@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/audio-core",
+    "crates/audio-analyze",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
     "crates/imaginarium-mcp",
@@ -10,6 +11,7 @@ members = [
 ]
 default-members = [
     "crates/audio-core",
+    "crates/audio-analyze",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
 ]
@@ -24,6 +26,7 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 audio-core = { path = "crates/audio-core", version = "0.1.0" }
+audio-analyze = { path = "crates/audio-analyze", version = "0.1.0" }
 imaginarium-core = { path = "crates/imaginarium-core", version = "0.1.0" }
 imaginarium-mcp = { path = "crates/imaginarium-mcp", version = "0.1.0" }
 imaginarium-server = { path = "crates/imaginarium-server", version = "0.1.0" }
@@ -55,6 +58,9 @@ tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 rust-embed = "8"
 hound = "3.5"
 midly = "0.5"
+ebur128-stream = "0.2"
+realfft = "3.5"
+png = "0.18"
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,21 @@
+[package]
+name = "audio-analyze"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Imaginarium Audio Forge Phase 2 — pure-Rust MIR perception (ebur128-stream LUFS/True Peak, realfft 7-band spectrum, clash detector, spectrogram PNG, sub-50ms patch audition)"
+
+[dependencies]
+audio-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+hound.workspace = true
+ebur128-stream.workspace = true
+realfft.workspace = true
+png.workspace = true
+sha2.workspace = true
+hex.workspace = true

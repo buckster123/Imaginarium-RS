@@ -733,11 +733,52 @@ enum ForgeCmd {
         /// Also export individual per-track stereo WAV stems into the library
         #[arg(long)]
         stems: bool,
+        /// Include full BS.1770 LUFS/True Peak, 7-band FFT, and stem clash analysis
+        #[arg(long)]
+        analyze: bool,
+        /// Also export a compact log-frequency spectrogram PNG into library:{job_id}
+        #[arg(long)]
+        spectrogram: bool,
         #[arg(long)]
         note: Option<String>,
         /// Optional path to copy the rendered master WAV
         #[arg(long)]
         export: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run pure-Rust MIR analysis (LUFS, True Peak, 7-band FFT, clash detector, spectrogram PNG)
+    Analyze {
+        /// Audio Forge project_id OR standalone library:{job_id} / local audio file path
+        target: String,
+        #[arg(long, default_value_t = 0.0)]
+        start_beat: f64,
+        #[arg(long, default_value_t = 16.0)]
+        end_beat: f64,
+        /// Export compact log-frequency spectrogram PNG into library:{job_id}
+        #[arg(long)]
+        spectrogram: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sub-50ms single-track patch audition with optional temporary parameter overrides
+    Audition {
+        project_id: String,
+        track_id: String,
+        /// Phrase: bass_riff_c2 | chord_c3_maj | arp16th | single_note | drum_hit | JSON
+        #[arg(long, default_value = "bass_riff_c2")]
+        phrase: String,
+        /// Optional JSON map of temporary parameter overrides (e.g. '{"cutoff":0.75}')
+        #[arg(long)]
+        params: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        /// Persist audition WAV into library:{job_id} for Screening Room / ref-audio
+        #[arg(long)]
+        save: bool,
+        /// Also export audition spectrogram PNG into library:{job_id}
+        #[arg(long)]
+        spectrogram: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2270,6 +2311,8 @@ async fn main() -> Result<()> {
                     start_beat,
                     end_beat,
                     stems,
+                    analyze,
+                    spectrogram,
                     note,
                     export,
                     json,
@@ -2281,11 +2324,13 @@ async fn main() -> Result<()> {
                         end_beat: *end_beat,
                         render_stems: *stems,
                     };
-                    let res = imaginarium_core::render_project_to_library(
+                    let res = imaginarium_core::render_project_to_library_with_analysis(
                         &cfg,
                         project_id,
                         &opts,
                         note.as_deref(),
+                        *analyze,
+                        *spectrogram,
                         &library,
                         &jobs,
                     )?;
@@ -2314,6 +2359,119 @@ async fn main() -> Result<()> {
                         );
                         if let Some(p) = &res.master_local_path {
                             println!("  wav: {p}");
+                        }
+                        if let Some(sref) = &res.spectrogram_library_ref {
+                            println!("  spectrogram: {sref}");
+                        }
+                        if let Some(rep) = &res.analysis {
+                            println!(
+                                "  MIR: {:.1} LUFS · {:.2} dBTP · dom={} · diag={}",
+                                rep.master.integrated_lufs,
+                                rep.master.true_peak_dbtp,
+                                rep.master.dominant_band,
+                                rep.diagnostics.len()
+                            );
+                        }
+                    }
+                }
+                ForgeCmd::Analyze {
+                    target,
+                    start_beat,
+                    end_beat,
+                    spectrogram,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let is_source =
+                        target.starts_with("library:") || std::path::Path::new(target).exists();
+                    let rep = if is_source {
+                        imaginarium_core::analyze_audio_source_to_library(
+                            &cfg,
+                            target,
+                            *spectrogram,
+                            &library,
+                            &jobs,
+                        )?
+                    } else {
+                        imaginarium_core::analyze_project_to_library(
+                            &cfg,
+                            target,
+                            *start_beat,
+                            *end_beat,
+                            *spectrogram,
+                            &library,
+                            &jobs,
+                        )?
+                    };
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "LUFS={:.1}  LRA={:.1}  TruePeak={:.2} dBTP  Corr={:.2} (low={:.2})  Dom={}  Onsets={}",
+                            rep.master.integrated_lufs,
+                            rep.master.loudness_range_lu,
+                            rep.master.true_peak_dbtp,
+                            rep.master.stereo_correlation,
+                            rep.master.low_end_correlation,
+                            rep.master.dominant_band,
+                            rep.master.onset_count
+                        );
+                        if let Some(sref) = &rep.spectrogram_ref {
+                            println!("  spectrogram: {sref}");
+                        }
+                        for d in &rep.diagnostics {
+                            println!("  [{:?}] {}: {}", d.severity, d.code, d.detail);
+                        }
+                    }
+                }
+                ForgeCmd::Audition {
+                    project_id,
+                    track_id,
+                    phrase,
+                    params,
+                    seed,
+                    save,
+                    spectrogram,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let parsed_phrase = imaginarium_core::parse_audition_phrase_str(phrase)?;
+                    let param_overrides: std::collections::BTreeMap<String, f64> =
+                        if let Some(raw) = params {
+                            serde_json::from_str(raw)
+                                .with_context(|| "parse --params JSON object (param_id -> f64)")?
+                        } else {
+                            Default::default()
+                        };
+                    let req = imaginarium_core::audio_analyze::AuditionRequest {
+                        phrase: parsed_phrase,
+                        param_overrides,
+                        seed: *seed,
+                        include_wav: *save,
+                        include_spectrogram: *spectrogram,
+                    };
+                    let res = imaginarium_core::audition_track_to_library(
+                        &cfg, project_id, track_id, &req, *save, &library, &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "audition track={}  elapsed={:.2}ms  LUFS={:.1}  TruePeak={:.2} dBTP  centroid={:.0}Hz  dom={}",
+                            res.track_id,
+                            res.elapsed_ms,
+                            res.analysis.integrated_lufs,
+                            res.analysis.true_peak_dbtp,
+                            res.analysis.spectral_centroid_hz,
+                            res.analysis.dominant_band
+                        );
+                        if let Some(aref) = &res.audio_library_ref {
+                            println!("  audio: {aref}");
+                        }
+                        if let Some(sref) = &res.spectrogram_library_ref {
+                            println!("  spectrogram: {sref}");
                         }
                     }
                 }
