@@ -66,6 +66,16 @@ pub trait Backend: Send + Sync {
     async fn review_create(&self, args: &Value) -> Result<Value>;
     /// Check or wait for a Screening Room verdict.
     async fn review_wait(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 1: create/get/list project.
+    async fn forge_project(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 1: dispatch one or more AudioCommands.
+    async fn forge_command(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 1: create/list/rollback checkpoints.
+    async fn forge_checkpoint(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 1: deterministic 48 kHz WAV + stems render into library:{job_id}.
+    async fn forge_render(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
+    async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -1007,6 +1017,116 @@ impl Backend for LocalBackend {
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
+
+    async fn forge_project(&self, args: &Value) -> Result<Value> {
+        let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
+        let action = args["action"].as_str().unwrap_or("list");
+        match action {
+            "list" => Ok(json!({ "ok": true, "projects": store.list_projects()? })),
+            "get" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=get"))?;
+                Ok(json!({ "ok": true, "project": store.load_project(id)? }))
+            }
+            "create" => {
+                let name = args["name"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("name required for action=create"))?;
+                let bpm = args["bpm"].as_f64().unwrap_or(128.0);
+                let key_hint = args["key_hint"].as_str().map(str::to_string);
+                let seed = args["seed"].as_u64();
+                let project = store.create_project(name, bpm, key_hint, seed)?;
+                Ok(json!({ "ok": true, "project": project }))
+            }
+            other => Err(anyhow!("unknown forge_project action: {other}")),
+        }
+    }
+
+    async fn forge_command(&self, args: &Value) -> Result<Value> {
+        let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let actor: imaginarium_core::audio_core::Actor = args
+            .get("actor")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .context("invalid actor")?
+            .unwrap_or(imaginarium_core::audio_core::Actor::Agent);
+        let commands: Vec<imaginarium_core::audio_core::AudioCommand> =
+            serde_json::from_value(args["commands"].clone()).context("invalid commands array")?;
+        let (project, outcomes) = store.apply_commands(project_id, actor, commands)?;
+        Ok(json!({ "ok": true, "outcomes": outcomes, "project": project }))
+    }
+
+    async fn forge_checkpoint(&self, args: &Value) -> Result<Value> {
+        let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("action required (create|list|rollback)"))?;
+        match action {
+            "list" => Ok(json!({ "ok": true, "checkpoints": store.list_checkpoints(project_id)? })),
+            "create" => {
+                let label = args["label"].as_str().unwrap_or("checkpoint");
+                let meta = store.create_checkpoint(project_id, label)?;
+                Ok(json!({ "ok": true, "checkpoint": meta }))
+            }
+            "rollback" => {
+                let chk_id = args["checkpoint_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("checkpoint_id required for action=rollback"))?;
+                let project = store.rollback_checkpoint(project_id, chk_id)?;
+                Ok(json!({ "ok": true, "project": project }))
+            }
+            other => Err(anyhow!("unknown forge_checkpoint action: {other}")),
+        }
+    }
+
+    async fn forge_render(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let opts = imaginarium_core::audio_core::RenderOptions {
+            start_beat: args["start_beat"].as_f64().unwrap_or(0.0),
+            end_beat: args["end_beat"].as_f64().unwrap_or(16.0),
+            render_stems: args["render_stems"].as_bool().unwrap_or(false),
+        };
+        let note = args["note"].as_str().map(str::to_string);
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let report = tokio::task::spawn_blocking(move || {
+            imaginarium_core::render_project_to_library(
+                &cfg,
+                &project_id,
+                &opts,
+                note.as_deref(),
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("forge render task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "render": report }))
+    }
+
+    async fn forge_events(&self, args: &Value) -> Result<Value> {
+        let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let unread_only = args["unread_only"].as_bool().unwrap_or(true);
+        let mark_read = args["mark_read"].as_bool().unwrap_or(true);
+        let events = store.read_events(project_id, unread_only, mark_read)?;
+        Ok(json!({ "ok": true, "events": events }))
+    }
 }
 
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
@@ -1249,6 +1369,84 @@ impl Backend for ProxyBackend {
             }
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
+    }
+
+    async fn forge_project(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("list") {
+            "list" => self.get("/v1/audio-forge/projects").await,
+            "get" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                self.get(&format!("/v1/audio-forge/projects/{id}")).await
+            }
+            "create" => self.post("/v1/audio-forge/projects", args.clone()).await,
+            other => Err(anyhow!("unknown forge_project action: {other}")),
+        }
+    }
+
+    async fn forge_command(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/audio-forge/projects/{id}/commands"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn forge_checkpoint(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        match args["action"].as_str().unwrap_or("list") {
+            "list" => {
+                self.get(&format!("/v1/audio-forge/projects/{id}/checkpoints"))
+                    .await
+            }
+            "create" => {
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/checkpoints"),
+                    args.clone(),
+                )
+                .await
+            }
+            "rollback" => {
+                let chk = args["checkpoint_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("checkpoint_id required"))?;
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/checkpoints/{chk}/rollback"),
+                    json!({}),
+                )
+                .await
+            }
+            other => Err(anyhow!("unknown forge_checkpoint action: {other}")),
+        }
+    }
+
+    async fn forge_render(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/audio-forge/projects/{id}/render"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn forge_events(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let u = args["unread_only"].as_bool().unwrap_or(true);
+        let m = args["mark_read"].as_bool().unwrap_or(true);
+        self.get(&format!(
+            "/v1/audio-forge/projects/{id}/events?unread_only={u}&mark_read={m}"
+        ))
+        .await
     }
 }
 

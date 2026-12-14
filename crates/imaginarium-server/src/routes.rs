@@ -67,6 +67,31 @@ pub fn api_router(state: AppState) -> Router {
         .route("/v1/tokens", get(tokens_list).post(tokens_create))
         .route("/v1/tokens/{id}", delete(tokens_revoke))
         .route("/v1/reviews", get(reviews_list).post(reviews_create))
+        .route(
+            "/v1/audio-forge/projects",
+            get(forge_projects_list).post(forge_projects_create),
+        )
+        .route("/v1/audio-forge/projects/{id}", get(forge_project_get))
+        .route(
+            "/v1/audio-forge/projects/{id}/commands",
+            post(forge_project_commands),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/checkpoints",
+            get(forge_checkpoints_list).post(forge_checkpoints_create),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/checkpoints/{chk_id}/rollback",
+            post(forge_checkpoint_rollback),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/render",
+            post(forge_project_render),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/events",
+            get(forge_project_events),
+        )
         .route("/v1/reviews/events", get(reviews_events))
         .route("/v1/reviews/{id}", get(reviews_get).delete(reviews_delete))
         .route("/v1/reviews/{id}/decide", post(reviews_decide))
@@ -1896,6 +1921,205 @@ async fn reviews_events(
 }
 
 // end routes
+
+// ── Audio Forge (/v1/audio-forge/*) ─────────────────────────────────────────
+
+#[derive(Debug, Deserialize)]
+struct ForgeProjectCreateBody {
+    name: String,
+    #[serde(default = "default_forge_bpm")]
+    bpm: f64,
+    #[serde(default)]
+    key_hint: Option<String>,
+    #[serde(default)]
+    seed: Option<u64>,
+}
+
+fn default_forge_bpm() -> f64 {
+    128.0
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeCommandsBody {
+    #[serde(default)]
+    actor: imaginarium_core::audio_core::Actor,
+    commands: Vec<imaginarium_core::audio_core::AudioCommand>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeCheckpointCreateBody {
+    label: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeRenderBody {
+    #[serde(default)]
+    start_beat: f64,
+    #[serde(default = "default_forge_end_beat")]
+    end_beat: f64,
+    #[serde(default)]
+    render_stems: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+fn default_forge_end_beat() -> f64 {
+    16.0
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeEventsQuery {
+    #[serde(default)]
+    unread_only: bool,
+    #[serde(default)]
+    mark_read: bool,
+}
+
+async fn forge_projects_list(State(state): State<AppState>) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.list_projects() {
+        Ok(projects) => Json(json!({ "ok": true, "projects": projects })).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_projects_create(
+    State(state): State<AppState>,
+    Json(body): Json<ForgeProjectCreateBody>,
+) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.create_project(&body.name, body.bpm, body.key_hint, body.seed) {
+        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn forge_project_get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.load_project(&id) {
+        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Err(e) => err_response(StatusCode::NOT_FOUND, e.to_string()),
+    }
+}
+
+async fn forge_project_commands(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeCommandsBody>,
+) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.apply_commands(&id, body.actor, body.commands) {
+        Ok((project, outcomes)) => Json(json!({
+            "ok": true,
+            "outcomes": outcomes,
+            "project": project,
+        }))
+        .into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn forge_checkpoints_list(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.list_checkpoints(&id) {
+        Ok(checkpoints) => Json(json!({ "ok": true, "checkpoints": checkpoints })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn forge_checkpoints_create(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeCheckpointCreateBody>,
+) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.create_checkpoint(&id, &body.label) {
+        Ok(meta) => Json(json!({ "ok": true, "checkpoint": meta })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn forge_checkpoint_rollback(
+    State(state): State<AppState>,
+    Path((id, chk_id)): Path<(String, String)>,
+) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.rollback_checkpoint(&id, &chk_id) {
+        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn forge_project_render(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeRenderBody>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let opts = imaginarium_core::audio_core::RenderOptions {
+        start_beat: body.start_beat,
+        end_beat: body.end_beat,
+        render_stems: body.render_stems,
+    };
+    let note = body.note;
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::render_project_to_library(
+            &cfg,
+            &id,
+            &opts,
+            note.as_deref(),
+            &library,
+            &jobs,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(report)) => Json(json!({ "ok": true, "render": report })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_project_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<ForgeEventsQuery>,
+) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    match store.read_events(&id, q.unread_only, q.mark_read) {
+        Ok(events) => Json(json!({ "ok": true, "events": events })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
 
 #[cfg(test)]
 mod tests {

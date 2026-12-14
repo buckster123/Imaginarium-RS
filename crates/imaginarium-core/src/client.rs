@@ -750,9 +750,8 @@ impl ImagineClient {
         let request_id = self
             .submit_video("generations", payload)
             .await
-            .map_err(|e| {
-                let _ = self.mark_failed(&job, store, &e);
-                e
+            .inspect_err(|e| {
+                let _ = self.mark_failed(&job, store, e);
             })?;
         job.upstream_request_id = Some(request_id.clone());
         if let Some(s) = store {
@@ -814,9 +813,8 @@ impl ImagineClient {
                 .insert("storage_options".into(), storage);
         }
 
-        let request_id = self.submit_video("edits", payload).await.map_err(|e| {
-            let _ = self.mark_failed(&job, store, &e);
-            e
+        let request_id = self.submit_video("edits", payload).await.inspect_err(|e| {
+            let _ = self.mark_failed(&job, store, e);
         })?;
         job.upstream_request_id = Some(request_id.clone());
         if let Some(s) = store {
@@ -885,9 +883,8 @@ impl ImagineClient {
         let request_id = self
             .submit_video("extensions", payload)
             .await
-            .map_err(|e| {
-                let _ = self.mark_failed(&job, store, &e);
-                e
+            .inspect_err(|e| {
+                let _ = self.mark_failed(&job, store, e);
             })?;
         job.upstream_request_id = Some(request_id.clone());
         if let Some(s) = store {

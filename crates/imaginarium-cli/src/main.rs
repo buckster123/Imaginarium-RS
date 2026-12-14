@@ -79,6 +79,9 @@ enum Commands {
     /// Local media craft (video timeline mastering & SVG JSON specs, $0)
     #[command(subcommand)]
     Craft(CraftCmd),
+    /// Audio Forge (deterministic 48 kHz Rust Audio OS, sampler, MIDI & stems, $0)
+    #[command(subcommand)]
+    Forge(ForgeCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -671,6 +674,95 @@ enum AudioCmd {
         inpaint_end: Option<f64>,
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ForgeCmd {
+    /// Create a new Audio Forge project
+    New {
+        name: String,
+        #[arg(long, default_value_t = 128.0)]
+        bpm: f64,
+        #[arg(long = "key")]
+        key_hint: Option<String>,
+        #[arg(long)]
+        seed: Option<u64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Audio Forge projects
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print full JSON state of an Audio Forge project
+    State { project_id: String },
+    /// Dispatch one or more AudioCommand JSON objects (inline JSON or @file.json)
+    Cmd {
+        project_id: String,
+        /// Inline JSON (single AudioCommand object or JSON array) or path to a JSON file
+        payload: String,
+        /// Actor: agent (default) | human
+        #[arg(long, default_value = "agent")]
+        actor: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a named atomic checkpoint
+    Checkpoint {
+        project_id: String,
+        label: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Roll back a project to a saved checkpoint
+    Rollback {
+        project_id: String,
+        checkpoint_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deterministically render a beat range at 48 kHz stereo 24-bit WAV into library:{job_id}
+    Render {
+        project_id: String,
+        #[arg(long, default_value_t = 0.0)]
+        start_beat: f64,
+        #[arg(long, default_value_t = 16.0)]
+        end_beat: f64,
+        /// Also export individual per-track stereo WAV stems into the library
+        #[arg(long)]
+        stems: bool,
+        #[arg(long)]
+        note: Option<String>,
+        /// Optional path to copy the rendered master WAV
+        #[arg(long)]
+        export: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Read or drain full-duplex DuplexEvents from a project inbox
+    Events {
+        project_id: String,
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        keep_unread: bool,
+    },
+    /// Import a Standard MIDI File (.mid) into a project pattern
+    MidiImport {
+        project_id: String,
+        midi_file: PathBuf,
+        #[arg(long, default_value = "midi_in")]
+        pattern_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export a project pattern to a Standard MIDI File (.mid)
+    MidiExport {
+        project_id: String,
+        pattern_id: String,
+        out_file: PathBuf,
     },
 }
 
@@ -2052,6 +2144,253 @@ async fn main() -> Result<()> {
                         .await
                         .context("SFX generation failed")?;
                     print_job_result(&result, *json)?;
+                }
+            }
+        }
+        Commands::Forge(ref cmd) => {
+            let cfg = load_cfg(&cli)?;
+            let store = imaginarium_core::open_forge_store(&cfg)?;
+            match cmd {
+                ForgeCmd::New {
+                    name,
+                    bpm,
+                    key_hint,
+                    seed,
+                    json,
+                } => {
+                    let proj = store.create_project(name, *bpm, key_hint.clone(), *seed)?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&proj)?);
+                    } else {
+                        println!(
+                            "project_id={}  name={:?}  bpm={:.1}  sr={}Hz",
+                            proj.id,
+                            proj.name,
+                            proj.bpm_at(0.0),
+                            proj.sample_rate
+                        );
+                    }
+                }
+                ForgeCmd::Ls { json } => {
+                    let list = store.list_projects()?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else if list.is_empty() {
+                        println!("(no audio-forge projects yet)");
+                    } else {
+                        for p in list {
+                            println!(
+                                "{}  {:.1} BPM  tracks={}  patterns={}  locks={}  {}",
+                                p.id, p.bpm, p.track_count, p.pattern_count, p.lock_count, p.name
+                            );
+                        }
+                    }
+                }
+                ForgeCmd::State { project_id } => {
+                    let proj = store.load_project(project_id)?;
+                    println!("{}", serde_json::to_string_pretty(&proj)?);
+                }
+                ForgeCmd::Cmd {
+                    project_id,
+                    payload,
+                    actor,
+                    json,
+                } => {
+                    let raw = if let Some(path) = payload.strip_prefix('@') {
+                        std::fs::read_to_string(path)
+                            .with_context(|| format!("read command file {path}"))?
+                    } else if std::path::Path::new(payload).is_file() {
+                        std::fs::read_to_string(payload)
+                            .with_context(|| format!("read command file {payload}"))?
+                    } else {
+                        payload.clone()
+                    };
+                    let val: serde_json::Value =
+                        serde_json::from_str(&raw).context("parse AudioCommand JSON")?;
+                    let commands: Vec<imaginarium_core::audio_core::AudioCommand> =
+                        if val.is_array() {
+                            serde_json::from_value(val).context("deserialize AudioCommand array")?
+                        } else {
+                            vec![serde_json::from_value(val).context("deserialize AudioCommand")?]
+                        };
+                    let act = match actor.trim().to_ascii_lowercase().as_str() {
+                        "human" => imaginarium_core::audio_core::Actor::Human,
+                        _ => imaginarium_core::audio_core::Actor::Agent,
+                    };
+                    let (proj, outcomes) = store.apply_commands(project_id, act, commands)?;
+                    if *json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": true,
+                                "outcomes": outcomes,
+                                "project_id": proj.id,
+                            }))?
+                        );
+                    } else {
+                        for o in &outcomes {
+                            println!(
+                                "{}  {}  warnings={}",
+                                if o.applied { "APPLIED" } else { "BLOCKED" },
+                                o.path,
+                                o.warnings.len()
+                            );
+                        }
+                    }
+                }
+                ForgeCmd::Checkpoint {
+                    project_id,
+                    label,
+                    json,
+                } => {
+                    let meta = store.create_checkpoint(project_id, label)?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&meta)?);
+                    } else {
+                        println!(
+                            "checkpoint_id={}  label={:?}",
+                            meta.checkpoint_id, meta.label
+                        );
+                    }
+                }
+                ForgeCmd::Rollback {
+                    project_id,
+                    checkpoint_id,
+                    json,
+                } => {
+                    let proj = store.rollback_checkpoint(project_id, checkpoint_id)?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&proj)?);
+                    } else {
+                        println!("rolled back {} to {}", proj.id, checkpoint_id);
+                    }
+                }
+                ForgeCmd::Render {
+                    project_id,
+                    start_beat,
+                    end_beat,
+                    stems,
+                    note,
+                    export,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let opts = imaginarium_core::audio_core::RenderOptions {
+                        start_beat: *start_beat,
+                        end_beat: *end_beat,
+                        render_stems: *stems,
+                    };
+                    let res = imaginarium_core::render_project_to_library(
+                        &cfg,
+                        project_id,
+                        &opts,
+                        note.as_deref(),
+                        &library,
+                        &jobs,
+                    )?;
+                    if let Some(dst) = export {
+                        let src = res
+                            .master_local_path
+                            .as_deref()
+                            .ok_or_else(|| anyhow::anyhow!("rendered master has no local path"))?;
+                        if let Some(parent) = dst.parent() {
+                            if !parent.as_os_str().is_empty() {
+                                std::fs::create_dir_all(parent)?;
+                            }
+                        }
+                        std::fs::copy(src, dst)
+                            .with_context(|| format!("export master WAV to {}", dst.display()))?;
+                    }
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "master={}  dur={:.2}s  sha256={}  stems={}",
+                            res.master_library_ref,
+                            res.duration_s,
+                            &res.sha256[..12],
+                            res.stems.len()
+                        );
+                        if let Some(p) = &res.master_local_path {
+                            println!("  wav: {p}");
+                        }
+                    }
+                }
+                ForgeCmd::Events {
+                    project_id,
+                    all,
+                    keep_unread,
+                } => {
+                    let events = store.read_events(project_id, !*all, !*keep_unread)?;
+                    println!("{}", serde_json::to_string_pretty(&events)?);
+                }
+                ForgeCmd::MidiImport {
+                    project_id,
+                    midi_file,
+                    pattern_id,
+                    json,
+                } => {
+                    let bytes = std::fs::read(midi_file)
+                        .with_context(|| format!("read MIDI file {}", midi_file.display()))?;
+                    let (pat, detected_bpm) =
+                        imaginarium_core::audio_core::import_midi_bytes(&bytes, pattern_id)?;
+                    let ev_count = pat.events.len();
+                    let mut cmds =
+                        vec![imaginarium_core::audio_core::AudioCommand::UpsertPattern {
+                            pattern: pat,
+                        }];
+                    if let Some(bpm) = detected_bpm {
+                        cmds.push(imaginarium_core::audio_core::AudioCommand::SetTempo {
+                            bpm,
+                            at_beat: 0.0,
+                        });
+                    }
+                    let (_, outcomes) = store.apply_commands(
+                        project_id,
+                        imaginarium_core::audio_core::Actor::Agent,
+                        cmds,
+                    )?;
+                    if *json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "ok": true,
+                                "pattern_id": pattern_id,
+                                "events": ev_count,
+                                "detected_bpm": detected_bpm,
+                                "outcomes": outcomes,
+                            }))?
+                        );
+                    } else {
+                        println!(
+                            "imported {} MIDI notes into pattern '{}' (bpm={:?})",
+                            ev_count, pattern_id, detected_bpm
+                        );
+                    }
+                }
+                ForgeCmd::MidiExport {
+                    project_id,
+                    pattern_id,
+                    out_file,
+                } => {
+                    let proj = store.load_project(project_id)?;
+                    let pat = proj
+                        .patterns
+                        .get(pattern_id)
+                        .ok_or_else(|| anyhow::anyhow!("pattern not found: {pattern_id}"))?;
+                    let bytes = imaginarium_core::audio_core::export_pattern_to_midi_bytes(
+                        pat,
+                        proj.bpm_at(0.0),
+                    )?;
+                    std::fs::write(out_file, bytes)
+                        .with_context(|| format!("write MIDI file {}", out_file.display()))?;
+                    println!(
+                        "exported pattern '{}' ({} notes) -> {}",
+                        pattern_id,
+                        pat.events.len(),
+                        out_file.display()
+                    );
                 }
             }
         }

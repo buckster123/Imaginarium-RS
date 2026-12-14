@@ -485,6 +485,77 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "required": ["review_id"]
             }),
         ),
+        tool(
+            "imaginarium_forge_project",
+            "Create, get, or list Audio Forge projects (deterministic 48 kHz Rust Audio OS). action: 'create' | 'get' | 'list'.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "get", "list"], "default": "list" },
+                    "project_id": { "type": "string", "description": "Required when action=get" },
+                    "name": { "type": "string", "description": "Required when action=create" },
+                    "bpm": { "type": "number", "default": 128.0 },
+                    "key_hint": { "type": "string", "description": "Optional key hint e.g. 'F# minor'" },
+                    "seed": { "type": "integer", "description": "Deterministic project RNG seed" }
+                },
+                "required": ["action"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_command",
+            "Dispatch one or more AudioCommand mutations (set_tempo, create_track, upsert_pattern, patch_pattern_events, place_clip, set_param, set_mixer, set_lock, register_sample, upsert_bus, etc.) through the unified full-duplex bus. Enforces LockMode (HardLock/SoftGuard) and emits DuplexEvents.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "actor": { "type": "string", "enum": ["agent", "human"], "default": "agent" },
+                    "commands": { "type": "array", "items": { "type": "object" }, "minItems": 1, "description": "Ordered list of AudioCommand objects tagged by 'op'" }
+                },
+                "required": ["project_id", "commands"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_checkpoint",
+            "Create, list, or rollback atomic Audio Forge project checkpoints for safe musical experimentation.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "rollback"] },
+                    "project_id": { "type": "string" },
+                    "label": { "type": "string", "description": "Checkpoint label (action=create)" },
+                    "checkpoint_id": { "type": "string", "description": "Target checkpoint_id (action=rollback)" }
+                },
+                "required": ["action", "project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_render",
+            "Deterministically render an Audio Forge project range [start_beat, end_beat) at 48 kHz stereo 24-bit WAV (plus optional per-track stems) directly into the Imaginarium Library as native library:{job_id} assets ready for Screening Room, craft_video, or FastH3 ref-audio.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "start_beat": { "type": "number", "default": 0.0 },
+                    "end_beat": { "type": "number", "default": 16.0 },
+                    "render_stems": { "type": "boolean", "default": false },
+                    "note": { "type": "string" }
+                },
+                "required": ["project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_events",
+            "Read or drain unread full-duplex DuplexEvents (human knob nudges, LockMode changes/rejections, checkpoints, renders) from an Audio Forge project inbox.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "unread_only": { "type": "boolean", "default": true },
+                    "mark_read": { "type": "boolean", "default": true }
+                },
+                "required": ["project_id"]
+            }),
+        ),
     ]
 }
 

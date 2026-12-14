@@ -1,0 +1,471 @@
+//! Core data model for Imaginarium Audio Forge (`AudioProject`, patterns, tracks,
+//! buses, sample assets, `LockMode`, and `DuplexEvent`).
+
+use std::collections::BTreeMap;
+
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+
+/// Canonical internal engine sample rate (aligns cleanly with video pipelines & 48 kHz masters).
+pub const CANONICAL_SAMPLE_RATE: u32 = 48_000;
+/// Fixed offline & live render block size in sample frames.
+pub const BLOCK_SIZE: usize = 256;
+
+pub type ProjectId = String;
+pub type TrackId = String;
+pub type PatternId = String;
+pub type SampleId = String;
+pub type BusId = String;
+pub type ParamPath = String;
+
+/// Operator dispatching a command or mutation on the unified full-duplex bus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Actor {
+    #[default]
+    Agent,
+    Human,
+}
+
+/// Human-controllable co-editing lock policy on any canonical parameter/track path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockMode {
+    /// Agent may edit freely.
+    #[default]
+    Unlocked,
+    /// Agent may edit, but engine returns a warning + emits `DuplexEvent::SoftGuardCrossed`.
+    SoftGuard,
+    /// Agent writes are rejected (`DuplexEvent::LockRejected`); human edits still succeed.
+    HardLock,
+}
+
+/// Full-duplex event emitted into the project's inbox whenever humans edit, locks
+/// block/warn an agent, checkpoints roll back, or audio renders finish.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum DuplexEvent {
+    HumanGesture {
+        at: DateTime<Utc>,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        value: Option<f64>,
+        detail: String,
+    },
+    LockChanged {
+        at: DateTime<Utc>,
+        actor: Actor,
+        path: String,
+        mode: LockMode,
+    },
+    LockRejected {
+        at: DateTime<Utc>,
+        actor: Actor,
+        path: String,
+        detail: String,
+    },
+    SoftGuardCrossed {
+        at: DateTime<Utc>,
+        actor: Actor,
+        path: String,
+        detail: String,
+    },
+    CheckpointCreated {
+        at: DateTime<Utc>,
+        checkpoint_id: String,
+        label: String,
+    },
+    CheckpointRolledBack {
+        at: DateTime<Utc>,
+        checkpoint_id: String,
+    },
+    RenderCompleted {
+        at: DateTime<Utc>,
+        start_beat: f64,
+        end_beat: f64,
+        sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        library_job_id: Option<String>,
+    },
+}
+
+/// Root project document persisted as `project.json` and mutated exclusively via `AudioCommand`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AudioProject {
+    pub id: ProjectId,
+    pub name: String,
+    #[serde(default = "default_sample_rate")]
+    pub sample_rate: u32,
+    #[serde(default = "default_seed")]
+    pub project_seed: u64,
+    #[serde(default = "default_bpm_map")]
+    pub bpm_map: Vec<TempoPoint>,
+    #[serde(default = "default_time_sig")]
+    pub time_sig: (u8, u8),
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_hint: Option<String>,
+    #[serde(default)]
+    pub sample_vault: BTreeMap<SampleId, SampleAsset>,
+    #[serde(default)]
+    pub patterns: BTreeMap<PatternId, Pattern>,
+    #[serde(default)]
+    pub tracks: BTreeMap<TrackId, Track>,
+    #[serde(default)]
+    pub buses: BTreeMap<BusId, Bus>,
+    #[serde(default)]
+    pub master_gain_db: f32,
+    #[serde(default)]
+    pub master_fx: Vec<FxSlot>,
+    /// Canonical parameter/track path -> active LockMode (`track.<id>`, `track.<id>.inst.<param>`, etc.).
+    #[serde(default)]
+    pub locks: BTreeMap<String, LockMode>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+fn default_sample_rate() -> u32 {
+    CANONICAL_SAMPLE_RATE
+}
+fn default_seed() -> u64 {
+    0xC457_0B42_0001
+}
+fn default_bpm_map() -> Vec<TempoPoint> {
+    vec![TempoPoint {
+        beat: 0.0,
+        bpm: 128.0,
+    }]
+}
+fn default_time_sig() -> (u8, u8) {
+    (4, 4)
+}
+
+impl AudioProject {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, bpm: f64, seed: u64) -> Self {
+        let now = Utc::now();
+        Self {
+            id: id.into(),
+            name: name.into(),
+            sample_rate: CANONICAL_SAMPLE_RATE,
+            project_seed: seed,
+            bpm_map: vec![TempoPoint {
+                beat: 0.0,
+                bpm: bpm.clamp(30.0, 300.0),
+            }],
+            time_sig: (4, 4),
+            key_hint: None,
+            sample_vault: BTreeMap::new(),
+            patterns: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            buses: BTreeMap::new(),
+            master_gain_db: 0.0,
+            master_fx: Vec::new(),
+            locks: BTreeMap::new(),
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    /// Return the active tempo in BPM at `beat` (stepwise lookup over sorted `bpm_map`).
+    pub fn bpm_at(&self, beat: f64) -> f64 {
+        let mut active = 128.0;
+        for pt in &self.bpm_map {
+            if pt.beat <= beat + 1e-9 {
+                active = pt.bpm.clamp(30.0, 300.0);
+            }
+        }
+        active
+    }
+
+    /// Check the strictest `LockMode` applying to `path` (exact match or ancestor prefix match).
+    pub fn effective_lock(&self, path: &str) -> LockMode {
+        let mut strongest = LockMode::Unlocked;
+        for (locked_path, &mode) in &self.locks {
+            let matches = path == locked_path
+                || (path.starts_with(locked_path.as_str())
+                    && path.as_bytes().get(locked_path.len()) == Some(&b'.'));
+            if matches {
+                match (strongest, mode) {
+                    (_, LockMode::HardLock) => return LockMode::HardLock,
+                    (LockMode::Unlocked, LockMode::SoftGuard) => strongest = LockMode::SoftGuard,
+                    _ => {}
+                }
+            }
+        }
+        strongest
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TempoPoint {
+    pub beat: f64,
+    pub bpm: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SampleAsset {
+    pub id: SampleId,
+    /// Relative path inside project directory or absolute path to source WAV/FLAC file.
+    pub file_path: String,
+    /// Optional `library:{job_id}` provenance reference when ingested from Imaginarium Library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_ref: Option<String>,
+    #[serde(default)]
+    pub sample_rate: u32,
+    #[serde(default)]
+    pub channels: u16,
+    #[serde(default)]
+    pub duration_s: f64,
+    #[serde(default = "default_root_note")]
+    pub root_note: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+fn default_root_note() -> u8 {
+    60
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Adsr {
+    #[serde(default = "default_attack_s")]
+    pub attack_s: f32,
+    #[serde(default = "default_decay_s")]
+    pub decay_s: f32,
+    #[serde(default = "default_sustain")]
+    pub sustain: f32,
+    #[serde(default = "default_release_s")]
+    pub release_s: f32,
+}
+
+fn default_attack_s() -> f32 {
+    0.004
+}
+fn default_decay_s() -> f32 {
+    0.12
+}
+fn default_sustain() -> f32 {
+    0.75
+}
+fn default_release_s() -> f32 {
+    0.08
+}
+
+impl Default for Adsr {
+    fn default() -> Self {
+        Self {
+            attack_s: default_attack_s(),
+            decay_s: default_decay_s(),
+            sustain: default_sustain(),
+            release_s: default_release_s(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SamplerMode {
+    #[default]
+    OneShot,
+    SustainedLoop {
+        #[serde(default)]
+        loop_start_frame: usize,
+        #[serde(default)]
+        loop_end_frame: usize,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlicePad {
+    pub start_frame: usize,
+    pub end_frame: usize,
+    #[serde(default)]
+    pub pitch_st: f32,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub reverse: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choke_group: Option<u8>,
+}
+
+/// Phase 1 built-in deterministic oscillator voice preset (lets agents compose
+/// full beats/basslines even with zero external samples before Phase 4 VA synths arrive).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BasicSynthWaveform {
+    #[default]
+    SubSine,
+    WarmSaw,
+    PulseSquare,
+    KickDrum,
+    SnareNoise,
+    ClosedHat,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SoundSource {
+    /// Polyphonic chromatic WAV sampler (auto-resampled to 48 kHz via cubic interpolation).
+    Sampler {
+        sample_id: SampleId,
+        #[serde(default = "default_root_note")]
+        root_note: u8,
+        #[serde(default)]
+        mode: SamplerMode,
+        #[serde(default)]
+        adsr: Adsr,
+    },
+    /// Multi-slice drum break / vocal chop kit mapped across MIDI notes (`note % slices.len()`).
+    SlicedKit {
+        sample_id: SampleId,
+        slices: Vec<SlicePad>,
+    },
+    /// Lightweight Phase 1 built-in deterministic synth/percussion generator (zero external samples).
+    BasicSynth {
+        #[serde(default)]
+        waveform: BasicSynthWaveform,
+        #[serde(default)]
+        adsr: Adsr,
+        /// Low-pass cutoff normalized `0.0..=1.0` (maps `120 Hz .. 16 kHz`).
+        #[serde(default = "default_cutoff")]
+        cutoff: f32,
+        /// Extra params keyed by canonical name (writable via `SetParam`).
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
+}
+
+fn default_cutoff() -> f32 {
+    0.85
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipPlacement {
+    pub pattern_id: PatternId,
+    pub start_beat: f64,
+    #[serde(default = "default_repeats")]
+    pub repeats: u32,
+}
+
+fn default_repeats() -> u32 {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FxSlot {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub bypassed: bool,
+    #[serde(default)]
+    pub params: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Track {
+    pub id: TrackId,
+    pub name: String,
+    pub source: SoundSource,
+    #[serde(default)]
+    pub clips: Vec<ClipPlacement>,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub solo: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_id: Option<BusId>,
+    #[serde(default)]
+    pub fx: Vec<FxSlot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Bus {
+    pub id: BusId,
+    pub name: String,
+    #[serde(default)]
+    pub gain_db: f32,
+    #[serde(default)]
+    pub pan: f32,
+    #[serde(default)]
+    pub mute: bool,
+    #[serde(default)]
+    pub fx: Vec<FxSlot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pattern {
+    pub id: PatternId,
+    pub length_beats: f64,
+    #[serde(default = "default_steps_per_beat")]
+    pub steps_per_beat: u8,
+    #[serde(default)]
+    pub events: Vec<NoteEvent>,
+    #[serde(default)]
+    pub automation: BTreeMap<ParamPath, Vec<AutomationPoint>>,
+}
+
+fn default_steps_per_beat() -> u8 {
+    4
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NoteEvent {
+    pub beat: f64,
+    #[serde(default = "default_note_dur")]
+    pub duration_beats: f64,
+    pub note: u8,
+    #[serde(default = "default_velocity")]
+    pub velocity: f32,
+    /// Deterministic seeded trigger chance (`0.0..=1.0`, default `1.0`).
+    #[serde(default = "default_probability")]
+    pub probability: f32,
+    /// Sub-step retrigger count (`1` = normal, `2..=8` = ratchet).
+    #[serde(default = "default_ratchet")]
+    pub ratchet: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<NoteExpression>,
+}
+
+fn default_note_dur() -> f64 {
+    0.5
+}
+fn default_velocity() -> f32 {
+    0.85
+}
+fn default_probability() -> f32 {
+    1.0
+}
+fn default_ratchet() -> u8 {
+    1
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NoteExpression {
+    #[serde(default)]
+    pub pitch_bend_st: f32,
+    #[serde(default)]
+    pub timbre: f32,
+    #[serde(default)]
+    pub pan: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationPoint {
+    pub beat: f64,
+    pub value: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CheckpointMeta {
+    pub checkpoint_id: String,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+    pub track_count: usize,
+    pub pattern_count: usize,
+}

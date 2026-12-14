@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/audio-core",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
     "crates/imaginarium-mcp",
@@ -8,6 +9,7 @@ members = [
     "crates/imaginarium-slint", # GPL app — not in default-members
 ]
 default-members = [
+    "crates/audio-core",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
 ]
@@ -18,9 +20,10 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/buckster123/Imaginarium-RS"
 authors = ["Andre <buckster123>"]
-rust-version = "1.75"
+rust-version = "1.85"
 
 [workspace.dependencies]
+audio-core = { path = "crates/audio-core", version = "0.1.0" }
 imaginarium-core = { path = "crates/imaginarium-core", version = "0.1.0" }
 imaginarium-mcp = { path = "crates/imaginarium-mcp", version = "0.1.0" }
 imaginarium-server = { path = "crates/imaginarium-server", version = "0.1.0" }
@@ -46,10 +49,12 @@ async-trait = "0.1"
 sha2 = "0.10"
 hex = "0.4"
 rusqlite = { version = "0.32", features = ["bundled"] }
-axum = "0.8"
+axum = { version = "0.8", features = ["ws"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "trace", "fs"] }
 rust-embed = "8"
+hound = "3.5"
+midly = "0.5"
 
 [profile.release]
 lto = "thin"
