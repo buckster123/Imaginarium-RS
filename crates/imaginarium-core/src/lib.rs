@@ -23,6 +23,7 @@ pub mod speech;
 pub mod svg_render;
 pub mod tokens;
 pub mod types;
+pub mod video_qa;
 
 pub use audio_gen::{
     build_acestep_cpp_lm_payload, build_acestep_python_payload, build_music3_payload,
@@ -59,6 +60,10 @@ pub use tokens::{
     TokenRecord, TokenScope, TokenStore,
 };
 pub use types::*;
+pub use video_qa::{
+    detect_video_qa_capability, resolve_local_or_library_video, run_video_qa, QaAction,
+    VideoQaCapability, VideoQaReport, VideoQaRequest,
+};
 
 /// Crate / product version (workspace package version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

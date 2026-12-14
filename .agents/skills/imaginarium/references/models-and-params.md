@@ -168,8 +168,26 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 ```
 
 ### Limits & Transition Rules
-- **Max segments:** `96` per timeline · **Max `audio_tracks`:** `32` · **Max `image_overlays`:** `16`.
-- **`style.default_transition`:** Automatically applies to every segment `i > 0` whose own `transition` is omitted. Setting `{ kind: "dip_black", dur_s: 0.22 }` gives dark cinema videos silky micro-dips with **zero lip-sync drift**; individual clips can still override with `"flash_white"` on drops or `"cut"` for sharp hard cuts.
+- **Max segments:** `96` per timeline · **Max `audio_tracks`:** `32` · **Max `image_overlays`:** `32`.
+- **`auto_pad_xfade: true` (recommended for pixel-manipulation cuts!):** Set `"auto_pad_xfade": true` at the top level of `VideoTimeline` and write exact net master-clock slot ends in every clip's `out_s` — the planner automatically probes each clip's true duration, tail-pads `out_s` by `+next_xfade.dur_s` (clamped safely to `probed_duration - 0.04s`), and gracefully shrinks `xfade` duration if a source clip has tighter slack. Zero manual drift math!
+- **Native Musical-Event Post-FX (`clip.fx`):** Attach `"fx": { "preset": "chromatic_breath" | "rave_prism" | "custom", "min_gap_s": 2.4, "max_peaks": 4 }` to any segment — `craft_video` runs a pure-Rust spectral-flux onset peak picker on the corresponding `music` slice (or clip audio) and triggers calm `rgbashift` + subtle `eq` contrast/saturation lifts strictly on real musical transients (never mechanical every-beat metronomes), fully cached in `craft-segcache`.
+- **`style.default_transition`:** Automatically applies to every segment `i > 0` whose own `transition` is omitted. Individual clips can still override with `"zoomin"`, `"pixelize"`, `"radial"`, `"diagtr"`, `"hblur"`, `"smoothleft"`, `"circleopen"`, `"circleclose"`, or `"cut"`.
 - **Zero-overlap transitions (exact beat & lip-sync durations preserved):** `"cut"`, `"dip_black"` (symmetric tail+head fade to black), `"flash_white"` (symmetric flash across the cut).
-- **Overlapping `xfade` transitions (shortens total runtime by `dur_s` per xfade — NEVER use directly into a lip-sync clip without offsetting!):** `"fade"`, `"fadeblack"`, `"fadewhite"`, `"dissolve"`, `"wipeleft"`, `"wiperight"`, `"wipeup"`, `"wipedown"`, `"slideleft"`, `"slideright"`, `"smoothleft"`, `"smoothright"`, `"circleopen"`, `"circleclose"`, `"radial"`, `"pixelize"`, `"zoomin"`, `"hblur"`, `"diagtl"`, `"diagtr"`, `"diagbl"`, `"diagbr"`.
+- **Overlapping pixel-manipulation `xfade` transitions (use with `"auto_pad_xfade": true`!):** `"fade"`, `"fadeblack"`, `"fadewhite"`, `"dissolve"`, `"wipeleft"`, `"wiperight"`, `"wipeup"`, `"wipedown"`, `"slideleft"`, `"slideright"`, `"smoothleft"`, `"smoothright"`, `"circleopen"`, `"circleclose"`, `"radial"`, `"pixelize"`, `"zoomin"`, `"hblur"`, `"diagtl"`, `"diagtr"`, `"diagbl"`, `"diagbr"`.
 - **Uniform encoding guarantee:** Every segment normalizes to H.264 `High` / `yuv420p` (`setsar=1`) with content-hash caching (`craft-segcache`).
+- **CLI & API shortcuts:** `imaginarium craft video <timeline.json> [--export out.mp4]`, `imaginarium craft svg <spec.json> [--export out.webm]`, and `imaginarium jobs wait <id>...` (terminal job statuses are `"done"` and `"failed"`, output paths live at `assets[0].local_path`).
+
+---
+
+## 3-Tier Video Quality & Motion Gate (`imaginarium_video_qa` / `imaginarium video qa`)
+
+Run automated QC between Step 4 (video generation) and Step 5 (`craft_video`):
+- **Tier 0 (Pure Rust + FFmpeg, Local, ~250–350 ms, `$0.00`):**
+  - Coarse `16×9` block-matching optical flow comparing candidate vs optional `reference_video` (e.g., Blender `motion_guide`) — 100% texture/lighting invariant (`camera_flow_cosine`, `spatial_motion_corr`, combined `motion_similarity`).
+  - Temporal stability & cadence detector (`stability_score`, `static_freeze`, `luma_flash_corruption`, MAD `temporal_jump` → `glitch_timestamps_s`).
+- **Tier 1 (Optional V-JEPA 2 PyTorch GPU Sidecar on Vast.ai `:8817`, ~50 ms, `$0.00` extra):**
+  - Launch `scripts/vjepa2_sidecar.py` (`facebook/vjepa2-vitl-fpc64-256`, MIT, `~1.2 GB` VRAM) alongside `FastH3-Omni` on a rented GPU rig and set `IMAGINARIUM_JEPA_URL=http://127.0.0.1:8817` (or `[video_qa] jepa_url`).
+  - Adds Predictor `physics_score`, `surprise_raw`, temporal-SSM `delta_motion_similarity`, and `physics_spike` timestamps; degrades gracefully when absent.
+- **Tier 2 (Optional `--escalate-vlm` via existing `google.rs`, `~$0.002/clip`):**
+  - Extracts a `2×2` 4-frame JPEG contact strip locally and calls Gemini Flash ONLY on borderline/failed clips (or when `always_run_vlm: true`) to catch semantic/prop bugs (e.g., boots hallucinated on a DJ desk).
+- **Known Boundaries:** Tier 0 and Tier 1 are visual-only (they check camera/motion alignment, freezes, flashes, and physical coherence — not phoneme-level lip-sync or speech intelligibility). Always combine with `minimax-h3-lipsync` / Screening Room for vocal verification.

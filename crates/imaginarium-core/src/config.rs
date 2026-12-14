@@ -50,6 +50,8 @@ pub struct Config {
     #[serde(default)]
     pub svg: SvgConfig,
     #[serde(default)]
+    pub video_qa: VideoQaConfig,
+    #[serde(default)]
     pub storage: StorageConfig,
     #[serde(default)]
     pub library: LibraryConfig,
@@ -411,6 +413,71 @@ impl Default for SvgConfig {
     }
 }
 
+/// 3-Tier Video Quality & Motion Gate configuration (`[video_qa]`).
+///
+/// - **Tier 0** (pure-Rust FFmpeg block optical flow + temporal stability) runs locally at `$0.00`.
+/// - **Tier 1** (optional V-JEPA 2 PyTorch GPU sidecar on Vast.ai `:8817`) activates whenever
+///   `jepa_url` or `IMAGINARIUM_JEPA_URL` is configured.
+/// - **Tier 2** (optional Gemini Flash 4-frame semantic judge) activates only when explicitly
+///   requested (`escalate_vlm`) or when `escalate_vlm_model` is set on borderline clips.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoQaConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// Optional Tier 1 V-JEPA 2 HTTP sidecar base URL (`IMAGINARIUM_JEPA_URL` overrides).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jepa_url: Option<String>,
+    /// Optional Bearer token env var for the V-JEPA 2 sidecar.
+    #[serde(default = "default_jepa_token_env")]
+    pub jepa_token_env: String,
+    /// Timeout in seconds for Tier 1 V-JEPA 2 sidecar requests (default 30).
+    #[serde(default = "default_jepa_timeout_s")]
+    pub jepa_timeout_s: u64,
+    /// Default minimum motion_similarity threshold when `reference_video` is provided.
+    #[serde(default = "default_qa_min_motion")]
+    pub default_min_motion_similarity: f32,
+    /// Default minimum Tier 0 temporal stability threshold.
+    #[serde(default = "default_qa_min_stability")]
+    pub default_min_stability_score: f32,
+    /// Default minimum Tier 1 V-JEPA 2 physics_score threshold.
+    #[serde(default = "default_qa_min_physics")]
+    pub default_min_physics_score: f32,
+    /// Optional default Tier 2 VLM escalation model (e.g. `"gemini-3.8-flash"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalate_vlm_model: Option<String>,
+}
+
+fn default_jepa_token_env() -> String {
+    "IMAGINARIUM_JEPA_TOKEN".into()
+}
+fn default_jepa_timeout_s() -> u64 {
+    30
+}
+fn default_qa_min_motion() -> f32 {
+    0.58
+}
+fn default_qa_min_stability() -> f32 {
+    0.60
+}
+fn default_qa_min_physics() -> f32 {
+    0.58
+}
+
+impl Default for VideoQaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            jepa_url: None,
+            jepa_token_env: default_jepa_token_env(),
+            jepa_timeout_s: default_jepa_timeout_s(),
+            default_min_motion_similarity: default_qa_min_motion(),
+            default_min_stability_score: default_qa_min_stability(),
+            default_min_physics_score: default_qa_min_physics(),
+            escalate_vlm_model: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StorageConfig {
     /// local | xai_files
@@ -587,6 +654,7 @@ impl Default for Config {
             local_tts: LocalTtsConfig::default(),
             blender: BlenderConfig::default(),
             svg: SvgConfig::default(),
+            video_qa: VideoQaConfig::default(),
             storage: StorageConfig::default(),
             library: LibraryConfig::default(),
             poll: PollConfig::default(),
@@ -815,6 +883,7 @@ impl Config {
             local_tts: self.local_tts.clone(),
             blender: self.blender.clone(),
             svg: self.svg.clone(),
+            video_qa: self.video_qa.clone(),
             storage: self.storage.clone(),
             library: self.library.clone(),
             poll: self.poll.clone(),
@@ -822,6 +891,36 @@ impl Config {
             defaults: self.defaults.clone(),
             limits: self.limits.clone(),
         }
+    }
+
+    /// Resolve optional Tier 1 V-JEPA 2 sidecar base URL (`IMAGINARIUM_JEPA_URL` overrides config).
+    pub fn resolve_jepa_url(&self) -> Option<String> {
+        if let Ok(v) = std::env::var("IMAGINARIUM_JEPA_URL") {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.trim_end_matches('/').to_string());
+            }
+        }
+        self.video_qa
+            .jepa_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.trim_end_matches('/').to_string())
+    }
+
+    /// Resolve optional Tier 1 V-JEPA 2 sidecar Bearer token.
+    pub fn resolve_jepa_token(&self) -> Option<String> {
+        let env_name = self.video_qa.jepa_token_env.trim();
+        if !env_name.is_empty() {
+            if let Ok(v) = std::env::var(env_name) {
+                let trimmed = v.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+        None
     }
 
     pub fn save(&self) -> Result<()> {
@@ -1137,6 +1236,8 @@ pub struct ConfigFile {
     pub blender: BlenderConfig,
     #[serde(default)]
     pub svg: SvgConfig,
+    #[serde(default)]
+    pub video_qa: VideoQaConfig,
     pub storage: StorageConfig,
     pub library: LibraryConfig,
     pub poll: PollConfig,

@@ -163,9 +163,14 @@ fn required_scope(path: &str, method: &str) -> TokenScope {
     if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
         return TokenScope::Read;
     }
-    // Estimate, audio analysis, and wait spend nothing and write nothing —
+    // Estimate, audio analysis, local video QA, and wait spend nothing and write nothing —
     // same as GET /v1/jobs/{id} polling — so a Read token can call them.
-    if path == "/v1/estimate" || path == "/v1/audio/analyze" || path.contains("/wait") {
+    // (Paid VLM escalation inside /v1/videos/qa or semantic /v1/audio/analyze enforces Write in-handler.)
+    if path == "/v1/estimate"
+        || path == "/v1/audio/analyze"
+        || path == "/v1/videos/qa"
+        || path.contains("/wait")
+    {
         return TokenScope::Read;
     }
     TokenScope::Write
@@ -190,6 +195,7 @@ mod tests {
             required_scope("/v1/audio/analyze", "POST"),
             TokenScope::Read
         );
+        assert_eq!(required_scope("/v1/videos/qa", "POST"), TokenScope::Read);
         assert_eq!(
             required_scope("/v1/videos/extract-frame", "POST"),
             TokenScope::Write
