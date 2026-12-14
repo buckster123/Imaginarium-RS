@@ -8,3 +8,7 @@ ui-web/node_modules/
 # ui-web/dist is committed so rust-embed works without npm at cargo build time
 .env
 .env.*
+
+# Python bytecode
+__pycache__/
+*.pyc
