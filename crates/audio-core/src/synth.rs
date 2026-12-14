@@ -123,6 +123,11 @@ pub trait UniversalSynth: Send {
     /// Must perform **zero heap allocations** and never emit `NaN` or `Inf`.
     fn process_block(&mut self, sample_rate: u32, out_l: &mut [f32], out_r: &mut [f32]);
 
+    /// Optional cross-track audio sidechain input fed prior to each block during rendering
+    /// (powers `Partial-Flock` zero-EQ Spectral Anti-Collision Repulsor Fields and `Eigen-Mesh`
+    /// live cross-track excitation). Default is a no-op.
+    fn feed_sidechain_block(&mut self, _sample_rate: u32, _sc_l: &[f32], _sc_r: &[f32]) {}
+
     /// Read an internal diagnostic probe by ID (powers full-duplex audition & Mk2 visuals).
     fn read_probe(&self, _probe_id: &str) -> Option<Vec<f32>> {
         None

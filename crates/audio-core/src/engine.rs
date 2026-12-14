@@ -161,12 +161,31 @@ pub fn render_project_with_buffers(
     let mut synth_probes: BTreeMap<String, Vec<f32>> = BTreeMap::new();
 
     // Two-pass topological ordering: render sidechain key source tracks FIRST so
-    // downstream tracks with `sidechain_source: Some(key_tid)` receive exact latency-aligned keys!
-    let sc_keys: std::collections::BTreeSet<String> = project
+    // downstream tracks with `fx.sidechain_source` OR `NativeSynth { preset: "repulsor:<tid>" | "exciter:<tid>" }`
+    // receive exact latency-aligned cross-track audio!
+    let mut sc_keys: std::collections::BTreeSet<String> = project
         .tracks
         .values()
         .flat_map(|t| t.fx.iter().filter_map(|f| f.sidechain_source.clone()))
         .collect();
+    let mut synth_sc_source: BTreeMap<String, String> = BTreeMap::new();
+    for (tid, track) in &project.tracks {
+        if let SoundSource::NativeSynth {
+            preset: Some(p), ..
+        } = &track.source
+        {
+            if let Some(key_tid) = p
+                .strip_prefix("repulsor:")
+                .or_else(|| p.strip_prefix("exciter:"))
+            {
+                let key = key_tid.trim();
+                if !key.is_empty() && key != tid && project.tracks.contains_key(key) {
+                    sc_keys.insert(key.to_string());
+                    synth_sc_source.insert(tid.clone(), key.to_string());
+                }
+            }
+        }
+    }
     let mut ordered_tids: Vec<String> = Vec::with_capacity(project.tracks.len());
     for tid in project.tracks.keys() {
         if sc_keys.contains(tid) {
@@ -201,11 +220,25 @@ pub fn render_project_with_buffers(
         let tr_gain = db_to_lin(track.gain_db);
         let (pan_l, pan_r) = equal_power_pan(track.pan);
 
+        let synth_sc_key = synth_sc_source.get(tid).cloned();
+
         while pos < total_frames {
             let block_len = BLOCK_SIZE.min(total_frames - pos);
             let block_end = pos + block_len;
             blk_l[..block_len].fill(0.0);
             blk_r[..block_len].fill(0.0);
+
+            if let Some(ref key_id) = synth_sc_key {
+                if let Some((sc_l, sc_r)) = sidechain_cache.get(key_id) {
+                    if block_end <= sc_l.len() && block_end <= sc_r.len() {
+                        synth.feed_sidechain_block(
+                            sr,
+                            &sc_l[pos..block_end],
+                            &sc_r[pos..block_end],
+                        );
+                    }
+                }
+            }
 
             // Process sub-blocks accurately at event boundaries inside the 256-sample block.
             let mut sub_start = 0usize;

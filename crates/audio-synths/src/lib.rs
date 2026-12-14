@@ -26,9 +26,11 @@ pub use live_dsp::{
     SoundFontSynth, MACRO_ENGINE_NAMES,
 };
 pub use novel::{
-    evolve_hyper_matrix, get_hyper_matrix_preset, AttackProfile, ChronoFoldFx, ChronoMode,
-    EvolveMetrics, EvolveRequest, EvolveResult, EvolveTarget, EvolvedCandidate, HyperMatrixGenome,
-    HyperMatrixSynth, HYPER_MATRIX_PRESETS,
+    analyze_acoustic_dna, breed_chimera_genome, evolve_hyper_matrix, get_chimera_preset,
+    get_hyper_matrix_preset, render_chimera_audition_wav, AcousticDna, AttackProfile,
+    ChimeraGenome, ChimeraSpliceSynth, ChronoFoldFx, ChronoMode, EigenMeshSynth, EvolveMetrics,
+    EvolveRequest, EvolveResult, EvolveTarget, EvolvedCandidate, HyperMatrixGenome,
+    HyperMatrixSynth, PartialFlockSynth, CHIMERA_PRESETS, HYPER_MATRIX_PRESETS,
 };
 pub use oddball::{
     AetherCloudFx, AetherCloudSynth, AirwayVoxSynth, ChaosAttractorSynth, ChipFmSynth,
@@ -111,7 +113,31 @@ pub fn list_synth_models() -> Vec<SynthModelInfo> {
             category: "post_human".into(),
             max_polyphony: 4,
             preset_count: HYPER_MATRIX_PRESETS.len(),
-            description: "Post-Human 16-node continuous-topology audio-rate network (256 weights + 256 micro-delays) with Lyapunov RMS governor, 2D DNA morphing, and rayon evolutionary genome breeding.".into(),
+            description: "Post-Human 16-node continuous-topology audio-rate network (256 weights + 256 micro-delays) with Lyapunov RMS governor, Velvet LP polish, 2D DNA morphing, and rayon evolutionary genome breeding.".into(),
+        },
+        SynthModelInfo {
+            model_id: "partial_flock".into(),
+            display_name: "Partial-Flock 256-Partial Harmonic Ecology".into(),
+            category: "post_human".into(),
+            max_polyphony: 6,
+            preset_count: 0,
+            description: "Post-Human 256-partial autonomous Boids additive ecology with Attractor Lattices and Zero-EQ Spectral Anti-Collision Repulsor Fields (preset='repulsor:<track_id>').".into(),
+        },
+        SynthModelInfo {
+            model_id: "eigen_mesh".into(),
+            display_name: "Eigen-Mesh 32×32 2D FDTD Acoustic Matter".into(),
+            category: "post_human".into(),
+            max_polyphony: 1,
+            preset_count: 0,
+            description: "Post-Human 32x32 pure-Rust 2D FDTD wave-equation acoustic matter with live-sculpted tension/damping maps, cross-track drum excitation (preset='exciter:<track_id>'), and orbiting stereo Doppler pickups.".into(),
+        },
+        SynthModelInfo {
+            model_id: "chimera_splice".into(),
+            display_name: "Chimera-Splice 4-Gene Sub-Acoustic DNA".into(),
+            category: "post_human".into(),
+            max_polyphony: 6,
+            preset_count: CHIMERA_PRESETS.len(),
+            description: "Post-Human 4-gene sub-acoustic DNA cross-breeding synth (Excitation/Residual + Pitch Contour + Cepstral Body Formants + Overtone Roughness; mounts via built-in presets or 'chimera:<b64>').".into(),
         },
         SynthModelInfo {
             model_id: "airway_vox".into(),
@@ -199,6 +225,9 @@ pub fn inspect_synth_manifest(model_id: &str) -> Option<InstrumentManifest> {
         "juno_bbd" | "poly_bbd" => Some(JunoBbdSynth::new(42).manifest()),
         "macro24" => Some(MacroSynth24::new(0).manifest()),
         "hyper_matrix" => Some(HyperMatrixSynth::new(HyperMatrixGenome::default(), 42).manifest()),
+        "partial_flock" => Some(PartialFlockSynth::new(42).manifest()),
+        "eigen_mesh" => Some(EigenMeshSynth::new(42).manifest()),
+        "chimera_splice" => Some(ChimeraSpliceSynth::new(ChimeraGenome::default(), 42).manifest()),
         "airway_vox" => Some(AirwayVoxSynth::new(42).manifest()),
         "westcoast_fold" => Some(WestCoastFoldSynth::new().manifest()),
         "resonator_modal" => Some(ResonatorModalSynth::new(42).manifest()),
@@ -308,6 +337,30 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                         }
                         Box::new(synth) as Box<dyn UniversalSynth>
                     }),
+                    "partial_flock" => {
+                        let mut synth = PartialFlockSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "eigen_mesh" => {
+                        let mut synth = EigenMeshSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "chimera_splice" => ChimeraSpliceSynth::from_preset_spec(
+                        preset.as_deref(),
+                        project.project_seed,
+                    )
+                    .map(|mut synth| {
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Box::new(synth) as Box<dyn UniversalSynth>
+                    }),
                     "airway_vox" => {
                         let mut synth = AirwayVoxSynth::new(project.project_seed);
                         for (k, &v) in params {
@@ -358,7 +411,7 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                         Ok(Box::new(synth))
                     }
                     other => Err(anyhow::anyhow!(
-                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24, hyper_matrix, airway_vox, westcoast_fold, resonator_modal, aether_cloud, chip_fm, subharmonic_swarm, chaos_attractor)"
+                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24, hyper_matrix, partial_flock, eigen_mesh, chimera_splice, airway_vox, westcoast_fold, resonator_modal, aether_cloud, chip_fm, subharmonic_swarm, chaos_attractor)"
                     )),
                 };
                 Some(res)

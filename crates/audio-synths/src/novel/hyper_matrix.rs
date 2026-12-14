@@ -457,9 +457,15 @@ pub struct HyperMatrixSynth {
     morph_y: f32,
     chaos_drive: f32,
     delay_scale: f32,
+    polish_lp_hz: f32,
+    polish_warmth: f32,
     output_gain: f32,
     voices: Vec<HyperVoice>,
     age_counter: u64,
+    lp_l1: f64,
+    lp_l2: f64,
+    lp_r1: f64,
+    lp_r2: f64,
     dc_x_l: f64,
     dc_y_l: f64,
     dc_x_r: f64,
@@ -486,11 +492,17 @@ impl HyperMatrixSynth {
             morph_y: 0.0,
             chaos_drive: 1.0,
             delay_scale: 1.0,
+            polish_lp_hz: 6800.0,
+            polish_warmth: 0.35,
             output_gain: 0.82,
             voices: (0..MAX_VOICES)
                 .map(|i| HyperVoice::new(seed.wrapping_add(i as u64 * 997 + 17)))
                 .collect(),
             age_counter: 0,
+            lp_l1: 0.0,
+            lp_l2: 0.0,
+            lp_r1: 0.0,
+            lp_r2: 0.0,
             dc_x_l: 0.0,
             dc_y_l: 0.0,
             dc_x_r: 0.0,
@@ -625,6 +637,24 @@ impl UniversalSynth for HyperMatrixSynth {
                     "filter",
                     f64::from(self.active_genome.brightness),
                     0.05,
+                    1.0,
+                    "",
+                ),
+                c(
+                    "polish_lp_hz",
+                    "Velvet LP Polish Cutoff",
+                    "filter",
+                    f64::from(self.polish_lp_hz),
+                    220.0,
+                    18000.0,
+                    "Hz",
+                ),
+                c(
+                    "polish_warmth",
+                    "Velvet LP Polish Mix",
+                    "filter",
+                    f64::from(self.polish_warmth),
+                    0.0,
                     1.0,
                     "",
                 ),
@@ -770,6 +800,8 @@ impl UniversalSynth for HyperMatrixSynth {
             "fm_depth" => self.active_genome.fm_depth = (v as f32).clamp(0.0, 5.0),
             "delay_scale" => self.delay_scale = (v as f32).clamp(0.1, 3.0),
             "brightness" => self.active_genome.brightness = (v as f32).clamp(0.05, 1.0),
+            "polish_lp_hz" => self.polish_lp_hz = (v as f32).clamp(220.0, 18_000.0),
+            "polish_warmth" => self.polish_warmth = (v as f32).clamp(0.0, 1.0),
             "attack_s" => self.active_genome.attack_s = v.clamp(0.001, 1.5),
             "decay_s" => self.active_genome.decay_s = v.clamp(0.02, 2.5),
             "sustain" => self.active_genome.sustain = v.clamp(0.0, 1.0),
@@ -795,6 +827,9 @@ impl UniversalSynth for HyperMatrixSynth {
         let bright = self.active_genome.brightness;
         let drive = self.chaos_drive;
         let dc_r = 1.0 - (2.0 * std::f64::consts::PI * 15.0 / sr).min(0.05);
+        let lp_fc = f64::from(self.polish_lp_hz).clamp(220.0, sr * 0.44);
+        let lp_a = (1.0 - (-2.0 * std::f64::consts::PI * lp_fc / sr).exp()).clamp(0.005, 0.99);
+        let warmth = f64::from(self.polish_warmth).clamp(0.0, 1.0);
 
         let frames = out_l.len().min(out_r.len());
         let mut peak_lyap = 0.0f32;
@@ -884,11 +919,19 @@ impl UniversalSynth for HyperMatrixSynth {
 
             let raw_l = f64::from((sum_l * self.output_gain * 0.72).tanh());
             let raw_r = f64::from((sum_r * self.output_gain * 0.72).tanh());
-            let clean_l = raw_l - self.dc_x_l + dc_r * self.dc_y_l;
-            let clean_r = raw_r - self.dc_x_r + dc_r * self.dc_y_r;
-            self.dc_x_l = raw_l;
+            // Phase 9 Velvet 2-pole stereo LP polish tames harsh digital fizz smoothly
+            self.lp_l1 += lp_a * (raw_l - self.lp_l1);
+            self.lp_l2 += lp_a * (self.lp_l1 - self.lp_l2);
+            self.lp_r1 += lp_a * (raw_r - self.lp_r1);
+            self.lp_r2 += lp_a * (self.lp_r1 - self.lp_r2);
+            let pol_l = raw_l * (1.0 - warmth) + self.lp_l2 * warmth;
+            let pol_r = raw_r * (1.0 - warmth) + self.lp_r2 * warmth;
+
+            let clean_l = pol_l - self.dc_x_l + dc_r * self.dc_y_l;
+            let clean_r = pol_r - self.dc_x_r + dc_r * self.dc_y_r;
+            self.dc_x_l = pol_l;
             self.dc_y_l = clean_l;
-            self.dc_x_r = raw_r;
+            self.dc_x_r = pol_r;
             self.dc_y_r = clean_r;
 
             out_l[i] += clean_l as f32;
@@ -915,6 +958,10 @@ impl UniversalSynth for HyperMatrixSynth {
 
     fn reset(&mut self) {
         self.age_counter = 0;
+        self.lp_l1 = 0.0;
+        self.lp_l2 = 0.0;
+        self.lp_r1 = 0.0;
+        self.lp_r2 = 0.0;
         self.dc_x_l = 0.0;
         self.dc_y_l = 0.0;
         self.dc_x_r = 0.0;

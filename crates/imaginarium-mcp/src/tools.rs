@@ -628,7 +628,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
                         "type": "string",
                         "enum": ["list_models", "manifest", "list_presets", "morph_presets", "eval_dsp"]
                     },
-                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID ('forge37', 'circuit_drums', 'acid_diode', 'fm_6op', 'phase_warp', 'juno_bbd', 'macro24', 'hyper_matrix', 'airway_vox', 'westcoast_fold', 'resonator_modal', 'aether_cloud', 'chip_fm', 'subharmonic_swarm', 'chaos_attractor', 'live_dsp')" },
+                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID ('forge37', 'circuit_drums', 'acid_diode', 'fm_6op', 'phase_warp', 'juno_bbd', 'macro24', 'hyper_matrix', 'partial_flock', 'eigen_mesh', 'chimera_splice', 'airway_vox', 'westcoast_fold', 'resonator_modal', 'aether_cloud', 'chip_fm', 'subharmonic_swarm', 'chaos_attractor', 'live_dsp')" },
                     "project_id": { "type": "string", "description": "Required for morph_presets and eval_dsp" },
                     "track_id": { "type": "string", "description": "Target track_id for morph_presets and eval_dsp" },
                     "preset_a": { "type": "string", "description": "Start preset name (morph_presets)" },
@@ -692,6 +692,25 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "project_id": { "type": "string", "description": "Optional project_id to mount the #1 evolved winner onto" },
                     "mount_track_id": { "type": "string", "description": "Optional track_id (with project_id) to mount the #1 evolved winner" }
                 }
+            }),
+        ),
+        tool(
+            "imaginarium_forge_chimera",
+            "Post-Human Phase 9 Sub-Acoustic DNA Cross-Breeding (chimera_breed): decompose 4 donor sources (library:{job_id}, local WAV paths, or live 'synth:<model_id>[:<preset>]' specs) into Excitation/Residual, Pitch Contour, 32-band Cepstral Body, and 24-partial Overtone genes, splice them into a unified ChimeraGenome ('chimera:<b64>'), export an audition WAV to library:{job_id}, and optionally mount the playable chimera_splice track onto a project.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "default": "chimera_hybrid", "description": "Name for the cross-bred Chimera instrument" },
+                    "transient_from": { "type": "string", "description": "Donor for Gene 1 (Excitation/Residual transient): 'library:{job_id}', WAV path, or 'synth:<model_id>[:<preset>]'" },
+                    "pitch_from": { "type": "string", "description": "Donor for Gene 2 (Pitch & micro-vibrato contour)" },
+                    "body_from": { "type": "string", "description": "Donor for Gene 3 (32-band cepstral resonant body / formants)" },
+                    "overtones_from": { "type": "string", "description": "Donor for Gene 4 (24-partial harmonic ratios & phase roughness)" },
+                    "mutation_rate": { "type": "number", "default": 0.0, "description": "Organic cross-mutation factor (0.0..1.0)" },
+                    "seed": { "type": "integer", "default": 73977743376393u64, "description": "Deterministic PRNG seed" },
+                    "project_id": { "type": "string", "description": "Optional project_id to mount the cross-bred chimera_splice track onto" },
+                    "mount_track_id": { "type": "string", "description": "Optional track_id (with project_id) to mount the Chimera track" }
+                },
+                "required": ["transient_from", "pitch_from", "body_from", "overtones_from"]
             }),
         ),
         tool(

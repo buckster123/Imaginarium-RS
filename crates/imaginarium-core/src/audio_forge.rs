@@ -13,7 +13,8 @@ use audio_analyze::{
     AuditionRequest, MasterAnalysis, RenderAnalysisReport,
 };
 use audio_core::{
-    render_project_with_buffers, AudioForgeStore, DuplexEvent, LiveTelemetryFrame, RenderOptions,
+    render_project_with_buffers, AudioForgeStore, AudioPluginFactory, DuplexEvent,
+    LiveTelemetryFrame, RenderOptions,
 };
 
 use crate::config::Config;
@@ -241,6 +242,223 @@ pub fn evolve_instrument_to_library(
         elapsed_ms: evolved.elapsed_ms,
         target_profile: evolved.target_profile,
         candidates: exported,
+        mounted_track_id: mounted,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeChimeraBreedRequest {
+    #[serde(default = "default_chimera_name")]
+    pub name: String,
+    /// Donor source for Gene 1 (Excitation / Residual transient): `"library:{job_id}"`, WAV path, or `"synth:<model_id>[:<preset>]"`.
+    pub transient_from: String,
+    /// Donor source for Gene 2 (Pitch & Micro-Vibrato Contour).
+    pub pitch_from: String,
+    /// Donor source for Gene 3 (32-band Cepstral Spectral Envelope / Resonant Body).
+    pub body_from: String,
+    /// Donor source for Gene 4 (24-partial Harmonic Structure & Phase Roughness).
+    pub overtones_from: String,
+    #[serde(default)]
+    pub mutation_rate: f32,
+    #[serde(default = "default_chimera_seed")]
+    pub seed: u64,
+}
+
+fn default_chimera_name() -> String {
+    "chimera_hybrid".into()
+}
+
+fn default_chimera_seed() -> u64 {
+    0x4348_494D_0009
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeChimeraBreedResult {
+    pub name: String,
+    pub donor_labels: [String; 4],
+    pub preset_spec: String,
+    pub mutation_rate: f32,
+    pub attack_ms: f32,
+    pub phase_roughness: f32,
+    pub elapsed_ms: f64,
+    pub audio_library_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_local_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounted_track_id: Option<String>,
+}
+
+fn resolve_chimera_donor_mono(
+    spec: &str,
+    cfg: &Config,
+    library: &Library,
+    seed: u64,
+) -> Result<(String, Vec<f32>)> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return Err(Error::invalid_mode("empty Chimera donor source"));
+    }
+    let sr = audio_core::CANONICAL_SAMPLE_RATE;
+
+    // 1. Live synth donor: "synth:<model_id>[:<preset>]"
+    if let Some(rest) = trimmed.strip_prefix("synth:") {
+        let mut parts = rest.splitn(2, ':');
+        let model_id = parts.next().unwrap_or("").trim().to_string();
+        let preset = parts
+            .next()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let project = audio_core::AudioProject::new("chimera_donor", "chimera_donor", 120.0, seed);
+        let track = audio_core::Track {
+            id: "donor".into(),
+            name: model_id.clone(),
+            source: audio_core::SoundSource::NativeSynth {
+                model_id: model_id.clone(),
+                preset: preset.clone(),
+                params: BTreeMap::new(),
+            },
+            bus_id: None,
+            gain_db: 0.0,
+            pan: 0.0,
+            mute: false,
+            solo: false,
+            fx: Vec::new(),
+            clips: Vec::new(),
+        };
+        let mut synth = audio_synths::BuiltinSynthFactory
+            .build_synth(&project, &track, &cfg.data_home)
+            .ok_or_else(|| Error::invalid_mode(format!("unsupported donor synth '{model_id}'")))?
+            .map_err(|e| Error::other(format!("init donor synth '{model_id}': {e}")))?;
+
+        let total = sr as usize; // 1.0s clean analysis window
+        let mut l = vec![0.0f32; total];
+        let mut r = vec![0.0f32; total];
+        synth.note_on(57, 0.88, seed);
+        let mut pos = 0usize;
+        let off_pos = (sr as f64 * 0.72) as usize;
+        let mut released = false;
+        while pos < total {
+            let end = (pos + 256).min(total);
+            if !released && pos >= off_pos {
+                synth.note_off(57);
+                released = true;
+            }
+            synth.process_block(sr, &mut l[pos..end], &mut r[pos..end]);
+            pos = end;
+        }
+        let mono: Vec<f32> = l.iter().zip(&r).map(|(a, b)| 0.5 * (a + b)).collect();
+        let label = match preset {
+            Some(p) => format!("synth:{model_id}:{p}"),
+            None => format!("synth:{model_id}"),
+        };
+        return Ok((label, mono));
+    }
+
+    // 2. Library ref: "library:{job_id}"
+    let path = if let Some((jid, idx)) = parse_library_ref(trimmed) {
+        resolve_job_asset(&library.root, &jid, idx)
+            .ok_or_else(|| Error::invalid_mode(format!("library asset not found: {trimmed}")))?
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let loaded = audio_core::load_wav_48k(&path)
+        .map_err(|e| Error::other(format!("load Chimera donor '{}': {e}", path.display())))?;
+    let max_len = (sr as usize * 3).min(loaded.left.len());
+    let mono: Vec<f32> = loaded.left[..max_len]
+        .iter()
+        .zip(&loaded.right[..max_len])
+        .map(|(a, b)| 0.5 * (a + b))
+        .collect();
+    Ok((trimmed.to_string(), mono))
+}
+
+/// Phase 9 Post-Human Sub-Acoustic DNA Cross-Breeding (`chimera_breed`):
+/// decomposes 4 donor sources (library WAVs, local mic takes, or live native synths) into
+/// orthogonal Excitation / Pitch / Cepstral Body / Overtone genes, cross-breeds them into
+/// a unified `ChimeraGenome` (`preset: "chimera:<b64>"`), exports a melodic audition WAV to
+/// `library:{job_id}`, and optionally mounts the playable `chimera_splice` track onto a project!
+pub fn chimera_breed_to_library(
+    cfg: &Config,
+    req: &ForgeChimeraBreedRequest,
+    mount_project_id: Option<&str>,
+    mount_track_id: Option<&str>,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<ForgeChimeraBreedResult> {
+    let t0 = std::time::Instant::now();
+    let sr = audio_core::CANONICAL_SAMPLE_RATE;
+
+    let (l1, m1) = resolve_chimera_donor_mono(&req.transient_from, cfg, library, req.seed ^ 1)?;
+    let (l2, m2) = resolve_chimera_donor_mono(&req.pitch_from, cfg, library, req.seed ^ 2)?;
+    let (l3, m3) = resolve_chimera_donor_mono(&req.body_from, cfg, library, req.seed ^ 3)?;
+    let (l4, m4) = resolve_chimera_donor_mono(&req.overtones_from, cfg, library, req.seed ^ 4)?;
+
+    let dna1 = audio_synths::analyze_acoustic_dna(l1, &m1, sr);
+    let dna2 = audio_synths::analyze_acoustic_dna(l2, &m2, sr);
+    let dna3 = audio_synths::analyze_acoustic_dna(l3, &m3, sr);
+    let dna4 = audio_synths::analyze_acoustic_dna(l4, &m4, sr);
+
+    let genome = audio_synths::breed_chimera_genome(
+        &req.name,
+        &dna1,
+        &dna2,
+        &dna3,
+        &dna4,
+        req.mutation_rate,
+        req.seed,
+    );
+    let b64 = genome
+        .to_base64()
+        .map_err(|e| Error::other(format!("encode Chimera genome: {e}")))?;
+    let preset_spec = format!("chimera:{b64}");
+
+    let wav_bytes = audio_synths::render_chimera_audition_wav(&genome, sr, req.seed)
+        .map_err(|e| Error::other(format!("render Chimera audition WAV: {e}")))?;
+    let filename = format!("chimera_{}.wav", genome.name.replace(' ', "_"));
+    let note = format!(
+        "Chimera-Splice '{}' [ex={}, pitch={}, body={}, ov={}]",
+        genome.name,
+        genome.donor_labels[0],
+        genome.donor_labels[1],
+        genome.donor_labels[2],
+        genome.donor_labels[3]
+    );
+    let job = library.import_bytes(jobs, &wav_bytes, &filename, Some(&note), None, None)?;
+    let jid = job.job_id.to_string();
+    let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+
+    let mut mounted = None;
+    if let (Some(pid), Some(tid)) = (mount_project_id, mount_track_id) {
+        let store = open_forge_store(cfg)?;
+        store
+            .apply_commands(
+                pid,
+                audio_core::Actor::Agent,
+                vec![audio_core::AudioCommand::CreateTrack {
+                    track_id: tid.to_string(),
+                    name: format!("Chimera {}", genome.name),
+                    source: audio_core::SoundSource::NativeSynth {
+                        model_id: "chimera_splice".into(),
+                        preset: Some(preset_spec.clone()),
+                        params: BTreeMap::new(),
+                    },
+                    bus_id: None,
+                }],
+            )
+            .map_err(|e| Error::other(format!("mount Chimera onto '{tid}': {e}")))?;
+        mounted = Some(tid.to_string());
+    }
+
+    Ok(ForgeChimeraBreedResult {
+        name: genome.name,
+        donor_labels: genome.donor_labels,
+        preset_spec,
+        mutation_rate: genome.mutation_rate,
+        attack_ms: genome.attack_ms,
+        phase_roughness: genome.phase_roughness,
+        elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        audio_library_ref: format!("library:{jid}"),
+        audio_local_path: local_path,
         mounted_track_id: mounted,
     })
 }
