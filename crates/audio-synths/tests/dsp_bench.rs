@@ -896,6 +896,165 @@ fn phase7_post_human_hyper_matrix_evolve_chrono_fold_and_ratio_gravity() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Phase 8 Exit Gate: verify all 7 Oddball/Physical/Retro synths + pure-Rust WDF primitives
+/// (`WdfDiodeClipper`, `WdfOpticalVactrol`) + `AetherCloudFx` pass manifest introspection,
+/// probe telemetry (`formants_hz`, `vactrol_conductance`, `rt60_sec`, `active_grains`,
+/// `attractor_xyz`), chaos stability across Lorenz/Rössler/Chua, zero NaN/Inf, and low DC!
+#[test]
+fn phase8_oddball_physical_and_wdf_fleet_stability_and_probes() {
+    use audio_core::{ControlValue, TrackFx};
+    use audio_synths::{
+        inspect_synth_manifest, list_synth_models, AetherCloudFx, AetherCloudSynth, AirwayVoxSynth,
+        ChaosAttractorSynth, ChipFmSynth, ResonatorModalSynth, SubharmonicSwarmSynth, VactrolMode,
+        WdfDiodeClipper, WdfOpticalVactrol, WestCoastFoldSynth,
+    };
+
+    // 1. All 7 new models registered in catalog + valid manifests
+    let models = list_synth_models();
+    for id in [
+        "airway_vox",
+        "westcoast_fold",
+        "resonator_modal",
+        "aether_cloud",
+        "chip_fm",
+        "subharmonic_swarm",
+        "chaos_attractor",
+    ] {
+        assert!(
+            models.iter().any(|m| m.model_id == id),
+            "missing Phase 8 model '{id}'"
+        );
+        let m = inspect_synth_manifest(id).unwrap_or_else(|| panic!("missing manifest '{id}'"));
+        assert!(!m.controls.is_empty());
+        assert!(!m.probes.is_empty());
+    }
+
+    // 2. Pure-Rust WDF diode clipper & optical vactrol primitive checks
+    let mut wdf = WdfDiodeClipper::default();
+    let mut pk = 0.0f64;
+    for i in 0..512 {
+        let x = (i as f64 * 0.08).sin();
+        let y = wdf.process(x, 0.8, 0.1, 48_000.0);
+        assert!(y.is_finite());
+        pk = pk.max(y.abs());
+    }
+    assert!(pk > 0.2 && pk <= 1.0);
+
+    let mut vac = WdfOpticalVactrol::new();
+    vac.strike(1.0);
+    let mut v_early = 0.0f64;
+    let mut v_late = 0.0f64;
+    for i in 0..16_000 {
+        let x = (i as f64 * 0.05).sin();
+        let y = vac.process(x, 0.0, 0.5, 0.2, VactrolMode::Both, 48_000.0);
+        assert!(y.is_finite());
+        if i < 1000 {
+            v_early = v_early.max(y.abs());
+        } else if i > 14_000 {
+            v_late = v_late.max(y.abs());
+        }
+    }
+    assert!(
+        v_early > 0.2 && v_late < v_early * 0.5,
+        "expected WDF vactrol strike & decay: early={v_early}, late={v_late}"
+    );
+
+    let verify_synth = |name: &str, synth: &mut dyn UniversalSynth, notes: &[u8]| {
+        let mut l = vec![0.0f32; 8192];
+        let mut r = vec![0.0f32; 8192];
+        for (idx, &n) in notes.iter().enumerate() {
+            synth.note_on(n, 0.88, 200 + idx as u64);
+        }
+        synth.process_block(CANONICAL_SAMPLE_RATE, &mut l, &mut r);
+        for &n in notes {
+            synth.note_off(n);
+        }
+        let mut sq = 0.0f64;
+        let mut sum = 0.0f64;
+        for i in 0..l.len() {
+            assert!(
+                l[i].is_finite() && r[i].is_finite(),
+                "{name} emitted NaN/Inf at sample {i}"
+            );
+            sq += f64::from(l[i]) * f64::from(l[i]) + f64::from(r[i]) * f64::from(r[i]);
+            sum += f64::from(l[i]);
+        }
+        let rms = (sq / (2.0 * l.len() as f64)).sqrt();
+        let dc = (sum / l.len() as f64).abs();
+        assert!(rms > 0.008, "{name} too quiet: rms={rms:.5}");
+        assert!(dc < 0.03, "{name} DC offset too high: |DC|={dc:.5}");
+    };
+
+    // 3. Airway-Vox: verify physical formants shift with tongue_x/tongue_y!
+    let mut vox = AirwayVoxSynth::new(42);
+    vox.set_param("tongue_x", &ControlValue::Float { value: 0.1 }); // /u/ back vowel
+    vox.set_param("tongue_y", &ControlValue::Float { value: 0.9 });
+    verify_synth("Airway-Vox /u/", &mut vox, &[55, 62]);
+    let f_back = vox.read_probe("formants_hz").unwrap();
+    vox.set_param("tongue_x", &ControlValue::Float { value: 0.95 }); // /i/ front vowel
+    verify_synth("Airway-Vox /i/", &mut vox, &[55, 62]);
+    let f_front = vox.read_probe("formants_hz").unwrap();
+    assert!(
+        f_front[1] > f_back[1] + 500.0,
+        "expected F2 to jump >500 Hz from back /u/ to front /i/: back={f_back:?}, front={f_front:?}"
+    );
+
+    // 4. WestCoast-Fold: verify WDF vactrol conductance probe
+    let mut wc = WestCoastFoldSynth::new();
+    verify_synth("WestCoast-Fold", &mut wc, &[48, 55]);
+    assert!(wc.read_probe("vactrol_conductance").unwrap()[0] > 0.05);
+
+    // 5. Resonator-Modal: all 4 physical geometries + RT60 probe
+    for geom in 0..4 {
+        let mut rm = ResonatorModalSynth::new(42 + geom as u64);
+        rm.set_param(
+            "geometry",
+            &ControlValue::Float {
+                value: f64::from(geom),
+            },
+        );
+        verify_synth("Resonator-Modal", &mut rm, &[60, 67]);
+        assert!(rm.read_probe("rt60_sec").unwrap()[0] > 0.2);
+    }
+
+    // 6. Aether-Cloud synth + TrackFx
+    let mut cloud = AetherCloudSynth::new(42);
+    verify_synth("Aether-Cloud", &mut cloud, &[60, 64, 67]);
+    assert!(cloud.read_probe("active_grains").unwrap()[0] >= 1.0);
+    let mut fx = AetherCloudFx::new(CANONICAL_SAMPLE_RATE, 80.0, 0.7, 12.0, 0.8, false, 0.3, 0.6);
+    let mut fl = vec![0.25f32; 4096];
+    let mut fr = vec![0.25f32; 4096];
+    fx.process_in_place(&mut fl, &mut fr, None);
+    assert!(fl.iter().all(|s| s.is_finite()));
+
+    // 7. Chip-FM (both 4-op FM & 8-bit Ring-Mod modes)
+    for mode in [0.0, 1.0] {
+        let mut chip = ChipFmSynth::new();
+        chip.set_param("mode", &ControlValue::Float { value: mode });
+        verify_synth("Chip-FM", &mut chip, &[48, 60]);
+    }
+
+    // 8. Subharmonic-Swarm
+    let mut swarm = SubharmonicSwarmSynth::new();
+    verify_synth("Subharmonic-Swarm", &mut swarm, &[48, 55]);
+    assert!(swarm.read_probe("swarm_spread_cents").unwrap()[0] > 10.0);
+
+    // 9. Chaos-Attractor across Lorenz (0), Rössler (1), Chua (2)
+    for kind in 0..3 {
+        let mut chaos = ChaosAttractorSynth::new();
+        chaos.set_param(
+            "attractor_kind",
+            &ControlValue::Float {
+                value: f64::from(kind),
+            },
+        );
+        verify_synth("Chaos-Attractor", &mut chaos, &[45]);
+        let xyz = chaos.read_probe("attractor_xyz").unwrap();
+        assert_eq!(xyz.len(), 3);
+        assert!(xyz.iter().all(|v| v.is_finite()));
+    }
+}
+
 fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32

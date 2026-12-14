@@ -5,6 +5,7 @@
 pub mod classic;
 pub mod live_dsp;
 pub mod novel;
+pub mod oddball;
 pub mod primitives;
 
 use std::path::{Path, PathBuf};
@@ -29,6 +30,11 @@ pub use novel::{
     EvolveMetrics, EvolveRequest, EvolveResult, EvolveTarget, EvolvedCandidate, HyperMatrixGenome,
     HyperMatrixSynth, HYPER_MATRIX_PRESETS,
 };
+pub use oddball::{
+    AetherCloudFx, AetherCloudSynth, AirwayVoxSynth, ChaosAttractorSynth, ChipFmSynth,
+    ResonatorModalSynth, SubharmonicSwarmSynth, WestCoastFoldSynth,
+};
+pub use primitives::{VactrolMode, WdfDiodeClipper, WdfOpticalVactrol};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SynthModelInfo {
@@ -108,6 +114,62 @@ pub fn list_synth_models() -> Vec<SynthModelInfo> {
             description: "Post-Human 16-node continuous-topology audio-rate network (256 weights + 256 micro-delays) with Lyapunov RMS governor, 2D DNA morphing, and rayon evolutionary genome breeding.".into(),
         },
         SynthModelInfo {
+            model_id: "airway_vox".into(),
+            display_name: "Airway-Vox Physical Vocal Tract".into(),
+            category: "physical_vocal".into(),
+            max_polyphony: 6,
+            preset_count: 0,
+            description: "6-voice physical-modeling vocal tract & alien syrinx (Rosenberg glottal exciter, 4-formant tract parameterized by tongue X/Y, lip rounding, nasal coupling, tract scale).".into(),
+        },
+        SynthModelInfo {
+            model_id: "westcoast_fold".into(),
+            display_name: "WestCoast-Fold Wavefolder + WDF LPG".into(),
+            category: "west_coast".into(),
+            max_polyphony: 4,
+            preset_count: 0,
+            description: "4-voice complex dual-oscillator with linear TZFM, 2-stage smooth trigonometric wavefolder, WDF diode warmth, and nonlinear CdS optical vactrol Low-Pass Gate.".into(),
+        },
+        SynthModelInfo {
+            model_id: "resonator_modal".into(),
+            display_name: "Resonator-Modal 24-Mode Physical Body".into(),
+            category: "physical_modal".into(),
+            max_polyphony: 4,
+            preset_count: 0,
+            description: "4-voice 24-mode damped physical acoustic body (sympathetic strings, wood marimba bar, bronze temple bell, glass tube) with mallet/bow excitation and RT60 probe.".into(),
+        },
+        SynthModelInfo {
+            model_id: "aether_cloud".into(),
+            display_name: "Aether-Cloud Granular Texture Engine".into(),
+            category: "granular_cloud".into(),
+            max_polyphony: 6,
+            preset_count: 0,
+            description: "6-voice ethereal granular cloud pad & real-time 16-grain Hann-windowed shimmer/freeze texture diffuser (also available as aether_cloud TrackFx).".into(),
+        },
+        SynthModelInfo {
+            model_id: "chip_fm".into(),
+            display_name: "Chip-FM 4-Op Console & Ring-Mod".into(),
+            category: "retro_chip".into(),
+            max_polyphony: 6,
+            preset_count: 0,
+            description: "6-voice 4-operator hardware-grit console FM + 8-bit pulse/saw ring-mod voice with configurable DAC bit-depth quantization and 12 dB SVF.".into(),
+        },
+        SynthModelInfo {
+            model_id: "subharmonic_swarm".into(),
+            display_name: "Subharmonic-Swarm Undertone & 8-Osc Cloud".into(),
+            category: "oddball_swarm".into(),
+            max_polyphony: 4,
+            preset_count: 0,
+            description: "4-voice undertone series divider (f/2, f/3, f/4, f/5, f/7) blended with an 8-oscillator wide stereo detune swarm through a 24 dB ZDF ladder.".into(),
+        },
+        SynthModelInfo {
+            model_id: "chaos_attractor".into(),
+            display_name: "Chaos-Attractor RK4 Resonator".into(),
+            category: "oddball_chaos".into(),
+            max_polyphony: 1,
+            preset_count: 0,
+            description: "4x oversampled RK4 Lorenz/Rossler/Chua strange attractor coupled to a musical pitch-locking stereo waveguide resonator and velvet LP polish filter.".into(),
+        },
+        SynthModelInfo {
             model_id: "live_dsp".into(),
             display_name: "Live Runtime DSP Script".into(),
             category: "live_dsp".into(),
@@ -137,6 +199,13 @@ pub fn inspect_synth_manifest(model_id: &str) -> Option<InstrumentManifest> {
         "juno_bbd" | "poly_bbd" => Some(JunoBbdSynth::new(42).manifest()),
         "macro24" => Some(MacroSynth24::new(0).manifest()),
         "hyper_matrix" => Some(HyperMatrixSynth::new(HyperMatrixGenome::default(), 42).manifest()),
+        "airway_vox" => Some(AirwayVoxSynth::new(42).manifest()),
+        "westcoast_fold" => Some(WestCoastFoldSynth::new().manifest()),
+        "resonator_modal" => Some(ResonatorModalSynth::new(42).manifest()),
+        "aether_cloud" => Some(AetherCloudSynth::new(42).manifest()),
+        "chip_fm" => Some(ChipFmSynth::new().manifest()),
+        "subharmonic_swarm" => Some(SubharmonicSwarmSynth::new().manifest()),
+        "chaos_attractor" => Some(ChaosAttractorSynth::new().manifest()),
         "live_dsp" => LiveDspSynth::compile(
             "(saw(freq) + 0.5 * sine(freq * 0.5)) >> moog(param(\"cutoff\", 1200), param(\"q\", 0.4)) * env()",
             &Default::default(),
@@ -239,8 +308,57 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                         }
                         Box::new(synth) as Box<dyn UniversalSynth>
                     }),
+                    "airway_vox" => {
+                        let mut synth = AirwayVoxSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "westcoast_fold" => {
+                        let mut synth = WestCoastFoldSynth::new();
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "resonator_modal" => {
+                        let mut synth = ResonatorModalSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "aether_cloud" => {
+                        let mut synth = AetherCloudSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "chip_fm" => {
+                        let mut synth = ChipFmSynth::new();
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "subharmonic_swarm" => {
+                        let mut synth = SubharmonicSwarmSynth::new();
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "chaos_attractor" => {
+                        let mut synth = ChaosAttractorSynth::new();
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
                     other => Err(anyhow::anyhow!(
-                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24, hyper_matrix)"
+                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24, hyper_matrix, airway_vox, westcoast_fold, resonator_modal, aether_cloud, chip_fm, subharmonic_swarm, chaos_attractor)"
                     )),
                 };
                 Some(res)
@@ -304,6 +422,25 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                 lookahead_ms,
                 depth,
                 threshold,
+            )));
+        }
+        if kind == "aether_cloud" || kind == "granular_cloud" {
+            let grain_ms = slot.params.get("grain_ms").copied().unwrap_or(95.0);
+            let density = slot.params.get("density").copied().unwrap_or(0.65);
+            let pitch_shift_st = slot.params.get("pitch_shift_st").copied().unwrap_or(12.0);
+            let spread = slot.params.get("spread").copied().unwrap_or(0.85);
+            let freeze = slot.params.get("freeze").copied().unwrap_or(0.0) >= 0.5;
+            let feedback = slot.params.get("feedback").copied().unwrap_or(0.32);
+            let mix = slot.params.get("mix").copied().unwrap_or(0.55);
+            return Some(Box::new(AetherCloudFx::new(
+                sample_rate,
+                grain_ms,
+                density,
+                pitch_shift_st,
+                spread,
+                freeze,
+                feedback,
+                mix,
             )));
         }
         build_fx_from_slot(slot, sample_rate)

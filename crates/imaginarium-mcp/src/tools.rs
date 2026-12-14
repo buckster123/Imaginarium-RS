@@ -628,7 +628,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
                         "type": "string",
                         "enum": ["list_models", "manifest", "list_presets", "morph_presets", "eval_dsp"]
                     },
-                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID for manifest/list_presets ('forge37', 'circuit_drums', 'acid_diode', 'fm_6op', 'phase_warp', 'juno_bbd', 'macro24', 'live_dsp')" },
+                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID ('forge37', 'circuit_drums', 'acid_diode', 'fm_6op', 'phase_warp', 'juno_bbd', 'macro24', 'hyper_matrix', 'airway_vox', 'westcoast_fold', 'resonator_modal', 'aether_cloud', 'chip_fm', 'subharmonic_swarm', 'chaos_attractor', 'live_dsp')" },
                     "project_id": { "type": "string", "description": "Required for morph_presets and eval_dsp" },
                     "track_id": { "type": "string", "description": "Target track_id for morph_presets and eval_dsp" },
                     "preset_a": { "type": "string", "description": "Start preset name (morph_presets)" },

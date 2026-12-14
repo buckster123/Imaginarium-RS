@@ -29,6 +29,13 @@
             <option value="phase_warp">Phase-Warp PD + XY Vector</option>
             <option value="macro24">Macro-24 Multi-Engine</option>
             <option value="hyper_matrix">Hyper-Matrix 16x16 Post-Human</option>
+            <option value="airway_vox">Airway-Vox Physical Vocal Tract</option>
+            <option value="westcoast_fold">WestCoast-Fold Wavefolder + WDF LPG</option>
+            <option value="resonator_modal">Resonator-Modal 24-Mode Physical Body</option>
+            <option value="aether_cloud">Aether-Cloud Granular Texture Engine</option>
+            <option value="chip_fm">Chip-FM 4-Op Console &amp; Ring-Mod</option>
+            <option value="subharmonic_swarm">Subharmonic-Swarm Undertone Cloud</option>
+            <option value="chaos_attractor">Chaos-Attractor RK4 Resonator</option>
             <option value="live_dsp">Live Runtime DSP Script</option>
           </select>
         </div>

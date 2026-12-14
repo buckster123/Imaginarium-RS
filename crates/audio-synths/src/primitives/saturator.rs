@@ -32,6 +32,22 @@ impl DcBlocker {
         self.y1 = if y.is_finite() { y } else { 0.0 };
         self.y1
     }
+
+    /// Sample-rate-adaptive 15 Hz DC-blocking step.
+    #[inline(always)]
+    pub fn process(&mut self, x: f64, sample_rate: f64) -> f64 {
+        let r = (-2.0 * std::f64::consts::PI * 15.0 / sample_rate.max(8_000.0)).exp();
+        let y = x - self.x1 + r * self.y1;
+        self.x1 = x;
+        self.y1 = if y.is_finite() { y } else { 0.0 };
+        self.y1
+    }
+}
+
+impl Default for DcBlocker {
+    fn default() -> Self {
+        Self::new(48_000.0, 15.0)
+    }
 }
 
 /// Asymmetric ADAA Multidrive saturator:
