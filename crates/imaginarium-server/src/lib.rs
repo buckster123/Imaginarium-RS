@@ -1,6 +1,7 @@
 //! LAN HTTP API for Imaginarium-RS (Phase 3 + Phase 5 UI).
 
 mod auth;
+mod forge_ws;
 mod routes;
 mod static_files;
 
@@ -20,6 +21,7 @@ use tokio::sync::Mutex;
 use tower_http::trace::TraceLayer;
 use tracing::info;
 
+pub use forge_ws::ForgeWsBroadcast;
 pub use routes::api_router;
 
 /// JSON bodies carry data-URLs for craft import / image edit — default axum 2MB is too small.
@@ -42,6 +44,8 @@ pub struct AppState {
     pub allow_lan_review_no_auth: bool,
     /// Broadcast channel notifying Screening Room SSE clients when reviews are added or decided.
     pub review_tx: tokio::sync::broadcast::Sender<String>,
+    /// Broadcast channel pushing live Audio Forge deltas & telemetry over `/ws/audio/{id}`.
+    pub forge_tx: tokio::sync::broadcast::Sender<ForgeWsBroadcast>,
     /// Per-token bucket for paid upstream routes. `None` when `paid_rpm = 0`.
     pub rate_limiter: Option<RateLimiter>,
 }
@@ -94,6 +98,7 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     let library = Library::new(cfg.library_dir());
     let rate_limiter = RateLimiter::from_limits(&cfg.limits);
     let (review_tx, _) = tokio::sync::broadcast::channel::<String>(64);
+    let (forge_tx, _) = tokio::sync::broadcast::channel::<ForgeWsBroadcast>(128);
 
     // Lightweight cross-process watcher so reviews created via CLI or MCP trigger
     // instant SSE updates in connected LAN Screening Room browsers.
@@ -132,8 +137,69 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
         allow_localhost_no_auth,
         allow_lan_review_no_auth,
         review_tx,
+        forge_tx: forge_tx.clone(),
         rate_limiter,
     };
+
+    // Lightweight cross-process watcher so Audio Forge mutations made via CLI or MCP
+    // push live `state_delta` updates to connected `/ws/audio/{id}` browser viewports.
+    {
+        let watch_state = state.clone();
+        tokio::spawn(async move {
+            use std::collections::BTreeMap;
+            let mut stamps: BTreeMap<String, String> = BTreeMap::new();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if watch_state.forge_tx.receiver_count() == 0 {
+                    continue;
+                }
+                let st = watch_state.clone();
+                let changed: Vec<String> = tokio::task::spawn_blocking(move || {
+                    let Ok(store) = imaginarium_core::open_forge_store(&st.cfg) else {
+                        return Vec::new();
+                    };
+                    store
+                        .list_projects()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|p| format!("{}|{}", p.id, p.updated_at.to_rfc3339()))
+                        .collect()
+                })
+                .await
+                .unwrap_or_default();
+
+                for entry in changed {
+                    if let Some((pid, ts)) = entry.split_once('|') {
+                        let prev = stamps.get(pid).map(String::as_str);
+                        if prev != Some(ts) {
+                            let had_prev = prev.is_some();
+                            stamps.insert(pid.to_string(), ts.to_string());
+                            if had_prev {
+                                let st = watch_state.clone();
+                                let pid_owned = pid.to_string();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    if let Ok(store) = imaginarium_core::open_forge_store(&st.cfg) {
+                                        if let Ok(proj) = store.load_project(&pid_owned) {
+                                            forge_ws::broadcast_forge_project_delta(
+                                                &st,
+                                                &pid_owned,
+                                                "external",
+                                                &proj,
+                                                serde_json::json!([]),
+                                            );
+                                        }
+                                    }
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
 
     // No wildcard CORS on an authenticated API. The embedded SPA is served from the
     // node's own origin (same-origin → no CORS needed); non-browser clients (CLI,
