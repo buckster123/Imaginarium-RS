@@ -1,17 +1,25 @@
-//! Thin bridge connecting `audio-core` (Imaginarium Audio Forge) to Imaginarium's
-//! `Config`, `Library` (`library:{job_id}` zero-copy export), and `JobStore`.
+//! Thin bridge connecting `audio-core` + `audio-analyze` (Imaginarium Audio Forge)
+//! to Imaginarium's `Config`, `Library` (`library:{job_id}` zero-copy export), and `JobStore`.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::process::Command;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
-use audio_core::{render_project, AudioForgeStore, DuplexEvent, LiveTelemetryFrame, RenderOptions};
+use audio_analyze::{
+    analyze_render_buffers, analyze_wav_bytes, audition_track_patch, render_and_analyze_project,
+    AuditionRequest, MasterAnalysis, RenderAnalysisReport,
+};
+use audio_core::{
+    render_project_with_buffers, AudioForgeStore, DuplexEvent, LiveTelemetryFrame, RenderOptions,
+};
 
 use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::jobs::JobStore;
-use crate::library::Library;
+use crate::library::{parse_library_ref, resolve_job_asset, Library};
 
 /// Exported stem reference imported directly into the Imaginarium Library.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,6 +46,34 @@ pub struct ForgeRenderLibraryResult {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stems: BTreeMap<String, ForgeStemExport>,
     pub telemetry: LiveTelemetryFrame,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrogram_library_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrogram_local_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<RenderAnalysisReport>,
+}
+
+/// Result of a sub-50ms single-track patch audition (with optional library persistence).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeAuditionLibraryResult {
+    pub project_id: String,
+    pub track_id: String,
+    pub elapsed_ms: f64,
+    pub duration_sec: f64,
+    pub sample_rate: u32,
+    pub sha256: String,
+    pub analysis: MasterAnalysis,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub probes: BTreeMap<String, Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_library_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_local_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrogram_library_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrogram_local_path: Option<String>,
 }
 
 /// Open the Audio Forge project store under `{data_home}/audio-forge`.
@@ -49,11 +85,31 @@ pub fn open_forge_store(cfg: &Config) -> Result<AudioForgeStore> {
 /// Render an Audio Forge project deterministically at 48 kHz stereo 24-bit WAV and
 /// import the master (and optional per-track stems) straight into the Imaginarium
 /// `Library` as native `library:{job_id}` assets.
+///
+/// Always populates `telemetry.master_bands_7` via `audio-analyze`.
 pub fn render_project_to_library(
     cfg: &Config,
     project_id: &str,
     opts: &RenderOptions,
     note: Option<&str>,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<ForgeRenderLibraryResult> {
+    render_project_to_library_with_analysis(
+        cfg, project_id, opts, note, false, false, library, jobs,
+    )
+}
+
+/// Render an Audio Forge project into `library:{job_id}` with optional full MIR
+/// `RenderAnalysisReport` (including stem clash diagnostics) and spectrogram PNG export.
+#[allow(clippy::too_many_arguments)]
+pub fn render_project_to_library_with_analysis(
+    cfg: &Config,
+    project_id: &str,
+    opts: &RenderOptions,
+    note: Option<&str>,
+    include_analysis: bool,
+    include_spectrogram: bool,
     library: &Library,
     jobs: &JobStore,
 ) -> Result<ForgeRenderLibraryResult> {
@@ -65,8 +121,24 @@ pub fn render_project_to_library(
         .project_dir(project_id)
         .map_err(|e| Error::other(e.to_string()))?;
 
-    let out = render_project(&proj, opts, &proj_dir)
-        .map_err(|e| Error::other(format!("audio-forge render failed: {e}")))?;
+    let want_analysis = include_analysis || include_spectrogram;
+    let (mut out, report_opt, spec_png_opt) = if want_analysis {
+        let (r_out, rep, png) =
+            render_and_analyze_project(&proj, opts, &proj_dir, true, include_spectrogram)
+                .map_err(|e| Error::other(format!("audio-forge render+analyze failed: {e}")))?;
+        (r_out, Some(rep), png)
+    } else {
+        // Still populate LiveTelemetryFrame.master_bands_7 cheaply on every render!
+        let (mut r_out, buffers) = render_project_with_buffers(&proj, opts, &proj_dir, false)
+            .map_err(|e| Error::other(format!("audio-forge render failed: {e}")))?;
+        let spec = audio_analyze::analyze_spectrum(
+            &buffers.master_l,
+            &buffers.master_r,
+            buffers.sample_rate,
+        );
+        r_out.telemetry.master_bands_7 = spec.bands_7_norm;
+        (r_out, None, None)
+    };
 
     let slug = sanitize_filename(&proj.name);
     let master_filename = format!(
@@ -121,6 +193,41 @@ pub fn render_project_to_library(
         );
     }
 
+    let (spectrogram_library_ref, spectrogram_local_path) = if let Some(png_bytes) = spec_png_opt {
+        let spec_filename = format!(
+            "{slug}_beats_{}_{}_spec.png",
+            opts.start_beat as u64, opts.end_beat as u64
+        );
+        let spec_note = format!(
+            "Audio Forge spectrogram: {} (beats {:.1}..{:.1})",
+            proj.name, opts.start_beat, opts.end_beat
+        );
+        let sj = library.import_bytes(
+            jobs,
+            &png_bytes,
+            &spec_filename,
+            Some(&spec_note),
+            None,
+            None,
+        )?;
+        let sref = format!("library:{}", sj.job_id);
+        let spath = sj.assets.first().and_then(|a| a.local_path.clone());
+        (Some(sref), spath)
+    } else {
+        (None, None)
+    };
+
+    let analysis = report_opt.map(|mut rep| {
+        rep.render_ref = Some(master_library_ref.clone());
+        rep.spectrogram_ref = spectrogram_library_ref.clone();
+        rep
+    });
+
+    // Keep telemetry consistent if report exists
+    if let Some(ref rep) = analysis {
+        out.telemetry.master_bands_7 = rep.master.bands_7_norm;
+    }
+
     let _ = store.append_events(
         project_id,
         &[DuplexEvent::RenderCompleted {
@@ -143,7 +250,263 @@ pub fn render_project_to_library(
         master_local_path,
         stems,
         telemetry: out.telemetry,
+        spectrogram_library_ref,
+        spectrogram_local_path,
+        analysis,
     })
+}
+
+/// Analyze an Audio Forge project range `[start_beat, end_beat)` in memory (master +
+/// per-track stems + clash diagnostics) without cluttering the library with WAVs,
+/// optionally importing a spectrogram PNG into `library:{job_id}`.
+pub fn analyze_project_to_library(
+    cfg: &Config,
+    project_id: &str,
+    start_beat: f64,
+    end_beat: f64,
+    include_spectrogram: bool,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<RenderAnalysisReport> {
+    let store = open_forge_store(cfg)?;
+    let proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+    let proj_dir = store
+        .project_dir(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let opts = RenderOptions {
+        start_beat,
+        end_beat,
+        render_stems: false,
+    };
+    let (_, buffers) = render_project_with_buffers(&proj, &opts, &proj_dir, true)
+        .map_err(|e| Error::other(format!("audio-forge analyze render failed: {e}")))?;
+    let (mut report, spec_png) =
+        analyze_render_buffers(&proj, &opts, &buffers, include_spectrogram)
+            .map_err(|e| Error::other(format!("audio-forge MIR analysis failed: {e}")))?;
+
+    if let Some(png_bytes) = spec_png {
+        let slug = sanitize_filename(&proj.name);
+        let spec_filename = format!(
+            "{slug}_analyze_{}_{}_spec.png",
+            start_beat as u64, end_beat as u64
+        );
+        let spec_note = format!(
+            "Audio Forge analysis spectrogram: {} (beats {:.1}..{:.1})",
+            proj.name, start_beat, end_beat
+        );
+        let sj = library.import_bytes(
+            jobs,
+            &png_bytes,
+            &spec_filename,
+            Some(&spec_note),
+            None,
+            None,
+        )?;
+        report.spectrogram_ref = Some(format!("library:{}", sj.job_id));
+    }
+
+    Ok(report)
+}
+
+/// Analyze any standalone `library:{job_id}` or local audio file (WAV directly, or
+/// MP3/FLAC/OGG/M4A via local `ffmpeg` decode to 48 kHz PCM WAV).
+pub fn analyze_audio_source_to_library(
+    cfg: &Config,
+    source: &str,
+    include_spectrogram: bool,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<RenderAnalysisReport> {
+    let resolved_path: PathBuf = if let Some((job_id, idx)) = parse_library_ref(source) {
+        resolve_job_asset(&cfg.library_dir(), &job_id, idx).ok_or_else(|| {
+            Error::invalid_mode(format!("library audio asset not found: {source}"))
+        })?
+    } else {
+        let p = PathBuf::from(source);
+        if !p.exists() {
+            return Err(Error::invalid_mode(format!(
+                "audio file not found: {}",
+                p.display()
+            )));
+        }
+        p
+    };
+
+    let raw = std::fs::read(&resolved_path)
+        .map_err(|e| Error::other(format!("read audio file {}: {e}", resolved_path.display())))?;
+    let wav_bytes = if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WAVE" {
+        raw
+    } else {
+        decode_via_ffmpeg_wav(&resolved_path)?
+    };
+
+    let (mut report, spec_png) = analyze_wav_bytes(&wav_bytes, include_spectrogram)
+        .map_err(|e| Error::other(format!("analyze audio failed: {e}")))?;
+    report.render_ref = Some(source.to_string());
+
+    if let Some(png_bytes) = spec_png {
+        let stem = resolved_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audio");
+        let spec_filename = format!("{}_spec.png", sanitize_filename(stem));
+        let sj = library.import_bytes(
+            jobs,
+            &png_bytes,
+            &spec_filename,
+            Some(&format!("Audio Forge spectrogram for {source}")),
+            None,
+            None,
+        )?;
+        report.spectrogram_ref = Some(format!("library:{}", sj.job_id));
+    }
+
+    Ok(report)
+}
+
+/// Run a sub-50ms single-track patch audition with optional temporary parameter overrides.
+/// When `save_to_library` is true, imports the audition WAV (and optional spectrogram PNG)
+/// into `library:{job_id}` so it can be sent straight to the Screening Room or ref-audio.
+pub fn audition_track_to_library(
+    cfg: &Config,
+    project_id: &str,
+    track_id: &str,
+    req: &AuditionRequest,
+    save_to_library: bool,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<ForgeAuditionLibraryResult> {
+    let store = open_forge_store(cfg)?;
+    let proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+    let proj_dir = store
+        .project_dir(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let mut effective_req = req.clone();
+    if save_to_library {
+        effective_req.include_wav = true;
+    }
+
+    let out = audition_track_patch(&proj, track_id, &effective_req, &proj_dir)
+        .map_err(|e| Error::other(format!("audio-forge audition failed: {e}")))?;
+
+    let slug = sanitize_filename(&proj.name);
+    let tslug = sanitize_filename(track_id);
+
+    let (audio_library_ref, audio_local_path) = if save_to_library {
+        if let Some(ref wav) = out.wav_bytes {
+            let fname = format!("{slug}_audition_{tslug}.wav");
+            let note = format!(
+                "Audio Forge audition: {} / track '{track_id}' (sha256={})",
+                proj.name,
+                &out.sha256[..12]
+            );
+            let aj = library.import_bytes(jobs, wav, &fname, Some(&note), None, None)?;
+            (
+                Some(format!("library:{}", aj.job_id)),
+                aj.assets.first().and_then(|a| a.local_path.clone()),
+            )
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+
+    let (spectrogram_library_ref, spectrogram_local_path) =
+        if let Some(ref png) = out.spectrogram_png {
+            let fname = format!("{slug}_audition_{tslug}_spec.png");
+            let note = format!(
+                "Audio Forge audition spectrogram: {} / track '{track_id}'",
+                proj.name
+            );
+            let sj = library.import_bytes(jobs, png, &fname, Some(&note), None, None)?;
+            (
+                Some(format!("library:{}", sj.job_id)),
+                sj.assets.first().and_then(|a| a.local_path.clone()),
+            )
+        } else {
+            (None, None)
+        };
+
+    Ok(ForgeAuditionLibraryResult {
+        project_id: out.project_id,
+        track_id: out.track_id,
+        elapsed_ms: out.elapsed_ms,
+        duration_sec: out.duration_sec,
+        sample_rate: out.sample_rate,
+        sha256: out.sha256,
+        analysis: out.analysis,
+        probes: out.probes,
+        audio_library_ref,
+        audio_local_path,
+        spectrogram_library_ref,
+        spectrogram_local_path,
+    })
+}
+
+fn decode_via_ffmpeg_wav(path: &PathBuf) -> Result<Vec<u8>> {
+    let output = Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(path)
+        .args(["-ar", "48000", "-ac", "2", "-f", "wav", "pipe:1"])
+        .output()
+        .map_err(|e| Error::other(format!("spawn ffmpeg for audio decode: {e}")))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(Error::other(format!(
+            "ffmpeg decode failed for {}: {}",
+            path.display(),
+            stderr.trim()
+        )));
+    }
+    Ok(output.stdout)
+}
+
+/// Parse an `AuditionPhrase` from either a shorthand string (`"bass_riff_c2"`,
+/// `"chord_c3_maj"`, `"arp16th"`, `"single_note"`, `"drum_hit"`) or a full tagged JSON object.
+pub fn parse_audition_phrase_value(
+    val: &serde_json::Value,
+) -> Result<audio_analyze::AuditionPhrase> {
+    if val.is_null() {
+        return Ok(audio_analyze::AuditionPhrase::BassRiffC2);
+    }
+    if let Some(s) = val.as_str() {
+        return parse_audition_phrase_str(s);
+    }
+    serde_json::from_value(val.clone())
+        .map_err(|e| Error::invalid_mode(format!("invalid audition phrase: {e}")))
+}
+
+/// Parse a shorthand phrase string for CLI / MCP / HTTP convenience.
+pub fn parse_audition_phrase_str(s: &str) -> Result<audio_analyze::AuditionPhrase> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "" | "bass" | "bass_riff" | "bass_riff_c2" => Ok(audio_analyze::AuditionPhrase::BassRiffC2),
+        "chord" | "chord_c3" | "chord_c3_maj" => Ok(audio_analyze::AuditionPhrase::ChordC3Maj),
+        "arp" | "arp16" | "arp16th" | "arp_16th" => Ok(audio_analyze::AuditionPhrase::Arp16th),
+        "note" | "single" | "single_note" => Ok(audio_analyze::AuditionPhrase::SingleNote {
+            note: 48,
+            duration_s: 0.8,
+        }),
+        "drum" | "hit" | "kick" | "drum_hit" => {
+            Ok(audio_analyze::AuditionPhrase::DrumHit { note: 36 })
+        }
+        other => {
+            if other.starts_with('{') {
+                serde_json::from_str(other)
+                    .map_err(|e| Error::invalid_mode(format!("invalid audition phrase JSON: {e}")))
+            } else {
+                Err(Error::invalid_mode(format!(
+                    "unknown audition phrase '{s}' (use bass_riff_c2, chord_c3_maj, arp16th, single_note, drum_hit, or JSON)"
+                )))
+            }
+        }
+    }
 }
 
 fn sanitize_filename(raw: &str) -> String {

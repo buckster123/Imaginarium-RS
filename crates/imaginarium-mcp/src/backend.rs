@@ -74,6 +74,10 @@ pub trait Backend: Send + Sync {
     async fn forge_checkpoint(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: deterministic 48 kHz WAV + stems render into library:{job_id}.
     async fn forge_render(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 2: pure-Rust MIR perception (LUFS/True Peak/7-band FFT/clash/spectrogram).
+    async fn forge_analyze(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 2: sub-50ms single-track patch audition with temporary param overrides.
+    async fn forge_audition(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1097,16 +1101,20 @@ impl Backend for LocalBackend {
             end_beat: args["end_beat"].as_f64().unwrap_or(16.0),
             render_stems: args["render_stems"].as_bool().unwrap_or(false),
         };
+        let include_analysis = args["analyze"].as_bool().unwrap_or(false);
+        let include_spectrogram = args["spectrogram"].as_bool().unwrap_or(false);
         let note = args["note"].as_str().map(str::to_string);
         let cfg = self.cfg.clone();
         let library = self.library.clone();
         let jobs = self.jobs()?;
         let report = tokio::task::spawn_blocking(move || {
-            imaginarium_core::render_project_to_library(
+            imaginarium_core::render_project_to_library_with_analysis(
                 &cfg,
                 &project_id,
                 &opts,
                 note.as_deref(),
+                include_analysis,
+                include_spectrogram,
                 &library,
                 &jobs,
             )
@@ -1115,6 +1123,92 @@ impl Backend for LocalBackend {
         .map_err(|e| anyhow!("forge render task failed: {e}"))?
         .map_err(|e| anyhow!(e))?;
         Ok(json!({ "ok": true, "render": report }))
+    }
+
+    async fn forge_analyze(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"].as_str().map(str::to_string);
+        let source = args["source"].as_str().map(str::to_string);
+        if project_id.is_none() && source.is_none() {
+            return Err(anyhow!("either project_id or source is required"));
+        }
+        let start_beat = args["start_beat"].as_f64().unwrap_or(0.0);
+        let end_beat = args["end_beat"].as_f64().unwrap_or(16.0);
+        let include_spectrogram = args["spectrogram"].as_bool().unwrap_or(false);
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let report = tokio::task::spawn_blocking(move || {
+            if let Some(pid) = project_id {
+                imaginarium_core::analyze_project_to_library(
+                    &cfg,
+                    &pid,
+                    start_beat,
+                    end_beat,
+                    include_spectrogram,
+                    &library,
+                    &jobs,
+                )
+            } else {
+                imaginarium_core::analyze_audio_source_to_library(
+                    &cfg,
+                    source.as_deref().unwrap_or_default(),
+                    include_spectrogram,
+                    &library,
+                    &jobs,
+                )
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("forge analyze task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "analysis": report }))
+    }
+
+    async fn forge_audition(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let track_id = args["track_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("track_id required"))?
+            .to_string();
+        let phrase = imaginarium_core::parse_audition_phrase_value(&args["phrase"])
+            .map_err(|e| anyhow!(e))?;
+        let param_overrides: std::collections::BTreeMap<String, f64> =
+            if let Some(obj) = args["param_overrides"].as_object() {
+                obj.iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|fv| (k.clone(), fv)))
+                    .collect()
+            } else {
+                Default::default()
+            };
+        let save_to_library = args["save_to_library"].as_bool().unwrap_or(false);
+        let req = imaginarium_core::audio_analyze::AuditionRequest {
+            phrase,
+            param_overrides,
+            seed: args["seed"].as_u64(),
+            include_wav: save_to_library,
+            include_spectrogram: args["spectrogram"].as_bool().unwrap_or(false),
+        };
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::audition_track_to_library(
+                &cfg,
+                &project_id,
+                &track_id,
+                &req,
+                save_to_library,
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("forge audition task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "audition": res }))
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {
@@ -1432,6 +1526,32 @@ impl Backend for ProxyBackend {
             .ok_or_else(|| anyhow!("project_id required"))?;
         self.post(
             &format!("/v1/audio-forge/projects/{id}/render"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn forge_analyze(&self, args: &Value) -> Result<Value> {
+        if let Some(id) = args["project_id"].as_str() {
+            self.post(
+                &format!("/v1/audio-forge/projects/{id}/analyze"),
+                args.clone(),
+            )
+            .await
+        } else if args["source"].as_str().is_some() {
+            self.post("/v1/audio-forge/analyze-source", args.clone())
+                .await
+        } else {
+            Err(anyhow!("either project_id or source is required"))
+        }
+    }
+
+    async fn forge_audition(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/audio-forge/projects/{id}/audition"),
             args.clone(),
         )
         .await

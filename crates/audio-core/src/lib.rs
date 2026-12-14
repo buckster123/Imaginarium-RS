@@ -11,7 +11,10 @@ pub mod telemetry;
 pub mod types;
 
 pub use command::{apply_command, AudioCommand, CommandOutcome};
-pub use engine::{beat_to_seconds, encode_wav_24bit, render_project, RenderOptions, RenderOutput};
+pub use engine::{
+    beat_to_seconds, build_track_synth, encode_wav_24bit, render_project,
+    render_project_with_buffers, RenderBuffers, RenderOptions, RenderOutput,
+};
 pub use midi::{export_pattern_to_midi_bytes, import_midi_bytes};
 pub use rng::{derive_event_seed, SeededRng};
 pub use sampler::{load_wav_48k, BasicSynth, LoadedSample, SamplerSynth};

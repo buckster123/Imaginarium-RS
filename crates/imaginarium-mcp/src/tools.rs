@@ -530,7 +530,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_forge_render",
-            "Deterministically render an Audio Forge project range [start_beat, end_beat) at 48 kHz stereo 24-bit WAV (plus optional per-track stems) directly into the Imaginarium Library as native library:{job_id} assets ready for Screening Room, craft_video, or FastH3 ref-audio.",
+            "Deterministically render an Audio Forge project range [start_beat, end_beat) at 48 kHz stereo 24-bit WAV (plus optional per-track stems, full MIR RenderAnalysisReport, and spectrogram PNG) directly into the Imaginarium Library as native library:{job_id} assets ready for Screening Room, craft_video, or FastH3/music ref-audio.",
             json!({
                 "type": "object",
                 "properties": {
@@ -538,9 +538,49 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "start_beat": { "type": "number", "default": 0.0 },
                     "end_beat": { "type": "number", "default": 16.0 },
                     "render_stems": { "type": "boolean", "default": false },
+                    "analyze": { "type": "boolean", "default": false, "description": "Include full BS.1770 LUFS/True Peak, 7-band FFT, and stem frequency-masking clash RenderAnalysisReport" },
+                    "spectrogram": { "type": "boolean", "default": false, "description": "Also render a compact log-frequency spectrogram PNG into library:{job_id}" },
                     "note": { "type": "string" }
                 },
                 "required": ["project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_analyze",
+            "Run pure-Rust MIR perception (ITU-R BS.1770-4 LUFS/LRA/4x True Peak, realfft 7-band spectrum, stereo & low-end correlation, stem-vs-stem frequency-masking clash detector, and optional spectrogram PNG -> library:{job_id}) on either an Audio Forge project range OR any standalone library:{job_id} / local audio file.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string", "description": "Audio Forge project_id (mutually exclusive with source)" },
+                    "source": { "type": "string", "description": "Standalone library:{job_id} ref or local audio path (mutually exclusive with project_id)" },
+                    "start_beat": { "type": "number", "default": 0.0 },
+                    "end_beat": { "type": "number", "default": 16.0 },
+                    "spectrogram": { "type": "boolean", "default": false, "description": "Export compact log-frequency spectrogram PNG into library:{job_id}" }
+                }
+            }),
+        ),
+        tool(
+            "imaginarium_forge_audition",
+            "Sub-50ms headless single-track patch audition: plays a short test phrase through one track's UniversalSynth with optional temporary parameter overrides, returning LUFS/True Peak, 7-band FFT, spectral centroid, internal synth probes, and optional library:{job_id} WAV + spectrogram PNG.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "phrase": {
+                        "description": "Test phrase object (e.g. {\"kind\":\"bass_riff_c2\"}, {\"kind\":\"chord_c3_maj\"}, {\"kind\":\"arp16th\"}, {\"kind\":\"single_note\",\"note\":48}, {\"kind\":\"drum_hit\",\"note\":36}) or shorthand string",
+                        "default": "bass_riff_c2"
+                    },
+                    "param_overrides": {
+                        "type": "object",
+                        "additionalProperties": { "type": "number" },
+                        "description": "Temporary param_id -> float overrides applied only during audition (e.g. {\"cutoff\": 0.72})"
+                    },
+                    "seed": { "type": "integer" },
+                    "save_to_library": { "type": "boolean", "default": false, "description": "Import audition WAV into library:{job_id} for Screening Room or ref-audio" },
+                    "spectrogram": { "type": "boolean", "default": false, "description": "Import audition spectrogram PNG into library:{job_id}" }
+                },
+                "required": ["project_id", "track_id"]
             }),
         ),
         tool(

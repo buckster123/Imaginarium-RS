@@ -45,6 +45,16 @@ pub struct RenderOutput {
     pub telemetry: LiveTelemetryFrame,
 }
 
+/// Raw stereo `f32` PCM buffers retained alongside a `RenderOutput` for zero-decode
+/// downstream MIR analysis (`audio-analyze`).
+#[derive(Debug, Clone)]
+pub struct RenderBuffers {
+    pub sample_rate: u32,
+    pub master_l: Vec<f32>,
+    pub master_r: Vec<f32>,
+    pub stems_pcm: BTreeMap<String, (Vec<f32>, Vec<f32>)>,
+}
+
 #[derive(Debug, Clone)]
 enum ScheduledEvent {
     NoteOn {
@@ -109,6 +119,19 @@ pub fn render_project(
     opts: &RenderOptions,
     project_dir: &Path,
 ) -> anyhow::Result<RenderOutput> {
+    let (out, _) = render_project_with_buffers(project, opts, project_dir, false)?;
+    Ok(out)
+}
+
+/// Render an `AudioProject` offline and also return the exact stereo `f32` PCM buffers
+/// for master (and optionally every active track stem) so `audio-analyze` can run MIR
+/// directly with zero encode/decode overhead.
+pub fn render_project_with_buffers(
+    project: &AudioProject,
+    opts: &RenderOptions,
+    project_dir: &Path,
+    capture_stems_pcm: bool,
+) -> anyhow::Result<(RenderOutput, RenderBuffers)> {
     if !opts.start_beat.is_finite()
         || !opts.end_beat.is_finite()
         || opts.end_beat <= opts.start_beat
@@ -132,6 +155,7 @@ pub fn render_project(
     let mut master_r = vec![0.0f32; total_frames];
     let mut bus_bufs: BTreeMap<String, (Vec<f32>, Vec<f32>)> = BTreeMap::new();
     let mut stems_wav: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut stems_pcm: BTreeMap<String, (Vec<f32>, Vec<f32>)> = BTreeMap::new();
     let mut track_envelopes: BTreeMap<String, f32> = BTreeMap::new();
     let mut synth_probes: BTreeMap<String, Vec<f32>> = BTreeMap::new();
 
@@ -228,12 +252,18 @@ pub fn render_project(
                     entry.0[i] += tr_l[i];
                     entry.1[i] += tr_r[i];
                 }
+                if capture_stems_pcm {
+                    stems_pcm.insert(tid.clone(), (tr_l, tr_r));
+                }
                 continue;
             }
         }
         for i in 0..total_frames {
             master_l[i] += tr_l[i];
             master_r[i] += tr_r[i];
+        }
+        if capture_stems_pcm {
+            stems_pcm.insert(tid.clone(), (tr_l, tr_r));
         }
     }
 
@@ -281,7 +311,7 @@ pub fn render_project(
         lookahead: None,
     };
 
-    Ok(RenderOutput {
+    let out = RenderOutput {
         master_wav,
         stems_wav,
         sha256,
@@ -289,10 +319,18 @@ pub fn render_project(
         sample_rate: sr,
         total_frames,
         telemetry,
-    })
+    };
+    let buffers = RenderBuffers {
+        sample_rate: sr,
+        master_l,
+        master_r,
+        stems_pcm,
+    };
+    Ok((out, buffers))
 }
 
-fn build_track_synth(
+/// Instantiate a track's canonical `UniversalSynth` for rendering or sub-50ms patch audition.
+pub fn build_track_synth(
     project: &AudioProject,
     track: &Track,
     project_dir: &Path,

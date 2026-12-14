@@ -89,6 +89,15 @@ pub fn api_router(state: AppState) -> Router {
             post(forge_project_render),
         )
         .route(
+            "/v1/audio-forge/projects/{id}/analyze",
+            post(forge_project_analyze),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/audition",
+            post(forge_project_audition),
+        )
+        .route("/v1/audio-forge/analyze-source", post(forge_analyze_source))
+        .route(
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
         )
@@ -1960,7 +1969,43 @@ struct ForgeRenderBody {
     #[serde(default)]
     render_stems: bool,
     #[serde(default)]
+    analyze: bool,
+    #[serde(default)]
+    spectrogram: bool,
+    #[serde(default)]
     note: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeAnalyzeBody {
+    #[serde(default)]
+    start_beat: f64,
+    #[serde(default = "default_forge_end_beat")]
+    end_beat: f64,
+    #[serde(default)]
+    spectrogram: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeAnalyzeSourceBody {
+    source: String,
+    #[serde(default)]
+    spectrogram: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeAuditionBody {
+    track_id: String,
+    #[serde(default)]
+    phrase: serde_json::Value,
+    #[serde(default)]
+    param_overrides: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    seed: Option<u64>,
+    #[serde(default)]
+    save_to_library: bool,
+    #[serde(default)]
+    spectrogram: bool,
 }
 
 fn default_forge_end_beat() -> f64 {
@@ -2087,13 +2132,17 @@ async fn forge_project_render(
         end_beat: body.end_beat,
         render_stems: body.render_stems,
     };
+    let include_analysis = body.analyze;
+    let include_spectrogram = body.spectrogram;
     let note = body.note;
     let res = tokio::task::spawn_blocking(move || {
-        imaginarium_core::render_project_to_library(
+        imaginarium_core::render_project_to_library_with_analysis(
             &cfg,
             &id,
             &opts,
             note.as_deref(),
+            include_analysis,
+            include_spectrogram,
             &library,
             &jobs,
         )
@@ -2101,6 +2150,100 @@ async fn forge_project_render(
     .await;
     match res {
         Ok(Ok(report)) => Json(json!({ "ok": true, "render": report })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_project_analyze(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeAnalyzeBody>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::analyze_project_to_library(
+            &cfg,
+            &id,
+            body.start_beat,
+            body.end_beat,
+            body.spectrogram,
+            &library,
+            &jobs,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(report)) => Json(json!({ "ok": true, "analysis": report })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_analyze_source(
+    State(state): State<AppState>,
+    Json(body): Json<ForgeAnalyzeSourceBody>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::analyze_audio_source_to_library(
+            &cfg,
+            &body.source,
+            body.spectrogram,
+            &library,
+            &jobs,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(report)) => Json(json!({ "ok": true, "analysis": report })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_project_audition(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeAuditionBody>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let phrase = match imaginarium_core::parse_audition_phrase_value(&body.phrase) {
+        Ok(p) => p,
+        Err(e) => return client_err(e),
+    };
+    let req = imaginarium_core::audio_analyze::AuditionRequest {
+        phrase,
+        param_overrides: body.param_overrides,
+        seed: body.seed,
+        include_wav: body.save_to_library,
+        include_spectrogram: body.spectrogram,
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let track_id = body.track_id;
+    let save = body.save_to_library;
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::audition_track_to_library(
+            &cfg, &id, &track_id, &req, save, &library, &jobs,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(aud)) => Json(json!({ "ok": true, "audition": aud })).into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
