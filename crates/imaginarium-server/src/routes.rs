@@ -148,6 +148,7 @@ pub fn api_router(state: AppState) -> Router {
         )
         .route("/v1/audio-forge/clap/scan", get(forge_clap_scan))
         .route("/v1/audio-forge/clap/inspect", post(forge_clap_inspect))
+        .route("/v1/audio-forge/evolve", post(forge_evolve_instrument))
         .route(
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
@@ -2715,6 +2716,13 @@ async fn forge_synth_presets(Path(model_id): Path<String>) -> Response {
             "presets": imaginarium_core::audio_synths::FM6OP_PRESET_NAMES,
         }))
         .into_response()
+    } else if model_id.eq_ignore_ascii_case("hyper_matrix") {
+        Json(json!({
+            "ok": true,
+            "model_id": "hyper_matrix",
+            "presets": imaginarium_core::audio_synths::HYPER_MATRIX_PRESETS,
+        }))
+        .into_response()
     } else if model_id.eq_ignore_ascii_case("forge37") {
         Json(json!({
             "ok": true,
@@ -2824,6 +2832,62 @@ async fn forge_clap_inspect(Json(body): Json<ForgeClapInspectBody>) -> Response 
     .await;
     match res {
         Ok(Ok(info)) => Json(json!({ "ok": true, "plugin": info })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgeEvolveBody {
+    #[serde(flatten)]
+    req: imaginarium_core::audio_synths::EvolveRequest,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    mount_track_id: Option<String>,
+}
+
+async fn forge_evolve_instrument(
+    State(state): State<AppState>,
+    Json(body): Json<ForgeEvolveBody>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let pid_for_ws = body.project_id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::evolve_instrument_to_library(
+            &cfg,
+            &body.req,
+            body.project_id.as_deref(),
+            body.mount_track_id.as_deref(),
+            &library,
+            &jobs,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(ev)) => {
+            if let Some(pid) = pid_for_ws {
+                if ev.mounted_track_id.is_some() {
+                    if let Ok(store) = imaginarium_core::open_forge_store(&state.cfg) {
+                        if let Ok(proj) = store.load_project(&pid) {
+                            crate::forge_ws::broadcast_forge_project_delta(
+                                &state,
+                                &pid,
+                                "agent",
+                                &proj,
+                                json!([]),
+                            );
+                        }
+                    }
+                }
+            }
+            Json(json!({ "ok": true, "evolve": ev })).into_response()
+        }
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

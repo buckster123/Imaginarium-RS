@@ -820,6 +820,33 @@ enum ForgeCmd {
         #[command(subcommand)]
         cmd: ForgeClapCmd,
     },
+    /// Post-Human Phase 7 Evolutionary Sound Discovery over Hyper-Matrix 16x16 circuits (rayon)
+    Evolve {
+        #[arg(long, default_value_t = 24)]
+        generations: usize,
+        #[arg(long, default_value_t = 20)]
+        population: usize,
+        #[arg(long, default_value_t = 3)]
+        top_k: usize,
+        #[arg(long, default_value_t = 600.0)]
+        centroid_min: f32,
+        #[arg(long, default_value_t = 1400.0)]
+        centroid_max: f32,
+        #[arg(long, default_value_t = 0.55)]
+        harmonicity_min: f32,
+        #[arg(long, default_value = "plucked")]
+        attack: String,
+        #[arg(long, default_value_t = 0.45)]
+        stereo_width: f32,
+        #[arg(long)]
+        shimmer_hz: Option<f32>,
+        #[arg(long)]
+        project_id: Option<String>,
+        #[arg(long)]
+        mount_track_id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2945,6 +2972,15 @@ async fn main() -> Result<()> {
                                     println!("{i:02}  {p}");
                                 }
                             }
+                        } else if model_id.eq_ignore_ascii_case("hyper_matrix") {
+                            let presets = imaginarium_core::audio_synths::HYPER_MATRIX_PRESETS;
+                            if *json {
+                                println!("{}", serde_json::to_string_pretty(&presets)?);
+                            } else {
+                                for (i, p) in presets.iter().enumerate() {
+                                    println!("{i:02}  {p}");
+                                }
+                            }
                         } else {
                             let presets = imaginarium_core::audio_synths::list_forge37_presets();
                             if *json {
@@ -3044,6 +3080,73 @@ async fn main() -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&info)?);
                     }
                 },
+                ForgeCmd::Evolve {
+                    generations,
+                    population,
+                    top_k,
+                    centroid_min,
+                    centroid_max,
+                    harmonicity_min,
+                    attack,
+                    stereo_width,
+                    shimmer_hz,
+                    project_id,
+                    mount_track_id,
+                    json,
+                } => {
+                    let attack_sharpness = match attack.trim().to_ascii_lowercase().as_str() {
+                        "percussive" => imaginarium_core::audio_synths::AttackProfile::Percussive,
+                        "bowed" => imaginarium_core::audio_synths::AttackProfile::Bowed,
+                        "pad" => imaginarium_core::audio_synths::AttackProfile::Pad,
+                        _ => imaginarium_core::audio_synths::AttackProfile::Plucked,
+                    };
+                    let req = imaginarium_core::audio_synths::EvolveRequest {
+                        generations: *generations,
+                        population: *population,
+                        return_top_k: *top_k,
+                        target_profile: imaginarium_core::audio_synths::EvolveTarget {
+                            spectral_centroid_hz: (*centroid_min, *centroid_max),
+                            harmonicity_min: *harmonicity_min,
+                            attack_sharpness,
+                            stereo_width: *stereo_width,
+                            shimmer_hz: *shimmer_hz,
+                        },
+                        ..Default::default()
+                    };
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let res = imaginarium_core::evolve_instrument_to_library(
+                        &cfg,
+                        &req,
+                        project_id.as_deref(),
+                        mount_track_id.as_deref(),
+                        &library,
+                        &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "evolved {} candidates across {} gens ({} evals in {:.1} ms):",
+                            res.candidates.len(),
+                            res.generations,
+                            res.total_evaluated,
+                            res.elapsed_ms
+                        );
+                        for c in &res.candidates {
+                            println!(
+                                "  #{} {} fit={:.3} centroid={:.0}Hz harm={:.2} width={:.2} wav={}",
+                                c.rank,
+                                c.name,
+                                c.fitness,
+                                c.metrics.spectral_centroid_hz,
+                                c.metrics.harmonicity,
+                                c.metrics.stereo_width,
+                                c.audio_library_ref
+                            );
+                        }
+                    }
+                }
             }
         }
         Commands::Craft(ref cmd) => {

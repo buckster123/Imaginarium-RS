@@ -655,6 +655,247 @@ fn phase5_classic_fleet_stability_probes_and_syx_parser() {
     );
 }
 
+/// Phase 7 Exit Gate: verify `Hyper-Matrix` 16x16 self-rewiring + 2D DNA morph + `rayon`
+/// evolutionary breeding, `Chrono-Fold` retrocausal pre-reverb & zero-phase predictive carving,
+/// and `Ratio-Gravity` BPM-locked acoustic beating inside the full `audio-core` engine!
+#[test]
+fn phase7_post_human_hyper_matrix_evolve_chrono_fold_and_ratio_gravity() {
+    use audio_core::{ControlValue, RatioGravityConfig, TrackFx};
+    use audio_synths::{
+        evolve_hyper_matrix, AttackProfile, ChronoFoldFx, ChronoMode, EvolveRequest, EvolveTarget,
+        HyperMatrixGenome, HyperMatrixSynth, HYPER_MATRIX_PRESETS,
+    };
+
+    register_builtin_synths();
+
+    // 1. Hyper-Matrix: all 4 curated DNA topologies + 2D bilinear morphing + Lyapunov governor
+    for preset in HYPER_MATRIX_PRESETS {
+        let mut hm = HyperMatrixSynth::from_preset_spec(Some(preset), 42).unwrap();
+        hm.note_on(57, 0.9, 42);
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
+        hm.process_block(CANONICAL_SAMPLE_RATE, &mut l, &mut r);
+        assert!(l.iter().all(|s| s.is_finite()) && r.iter().all(|s| s.is_finite()));
+        let rms = (l.iter().map(|&x| f64::from(x * x)).sum::<f64>() / l.len() as f64).sqrt();
+        assert!(rms > 0.01, "Hyper-Matrix '{preset}' too quiet: rms={rms}");
+    }
+    let mut morph_hm = HyperMatrixSynth::new(HyperMatrixGenome::default(), 7);
+    assert!(morph_hm.set_param("morph_x", &ControlValue::Float { value: 0.65 }));
+    assert!(morph_hm.set_param("morph_y", &ControlValue::Float { value: 0.45 }));
+    morph_hm.note_on(48, 0.9, 7);
+    let mut ml = vec![0.0f32; 2048];
+    let mut mr = vec![0.0f32; 2048];
+    morph_hm.process_block(CANONICAL_SAMPLE_RATE, &mut ml, &mut mr);
+    assert!(morph_hm.read_probe("lyapunov_energy").unwrap()[0] > 0.0);
+
+    // 2. Parallel rayon Evolutionary Search breeds 3 brand-new mutant circuits cleanly!
+    let ev = evolve_hyper_matrix(&EvolveRequest {
+        generations: 10,
+        population: 12,
+        return_top_k: 3,
+        seed: 70707,
+        audition_note: 57,
+        target_profile: EvolveTarget {
+            spectral_centroid_hz: (550.0, 1450.0),
+            harmonicity_min: 0.45,
+            attack_sharpness: AttackProfile::Plucked,
+            stereo_width: 0.45,
+            shimmer_hz: Some(6.0),
+        },
+    })
+    .expect("evolve_hyper_matrix");
+    assert_eq!(ev.candidates.len(), 3);
+    assert!(
+        ev.candidates[0].fitness > 0.55,
+        "expected evolved winner fitness > 0.55, got {}",
+        ev.candidates[0].fitness
+    );
+    assert!(!ev.candidates[0].audition_wav.is_empty());
+    // Verify preset_spec ("genome:<b64>") instantiates cleanly back into HyperMatrixSynth!
+    let mut restored =
+        HyperMatrixSynth::from_preset_spec(Some(&ev.candidates[0].preset_spec), 99).unwrap();
+    restored.note_on(57, 0.9, 99);
+    let mut rl = vec![0.0f32; 1024];
+    let mut rr = vec![0.0f32; 1024];
+    restored.process_block(CANONICAL_SAMPLE_RATE, &mut rl, &mut rr);
+    assert!(rl.iter().any(|&x| x.abs() > 0.005));
+    eprintln!(
+        "[Phase 7 Evolve] {} evals in {:.1}ms -> winner fit={:.3}, centroid={:.0}Hz, harm={:.2}, width={:.2}",
+        ev.total_evaluated,
+        ev.elapsed_ms,
+        ev.candidates[0].fitness,
+        ev.candidates[0].metrics.spectral_centroid_hz,
+        ev.candidates[0].metrics.harmonicity,
+        ev.candidates[0].metrics.stereo_width
+    );
+
+    // 3. Chrono-Fold Retrocausal Pre-Reverb: prove energy swells BEFORE an impact at t=1.0s!
+    let sr = CANONICAL_SAMPLE_RATE as usize;
+    let mut pre_l = vec![0.0f32; sr * 2];
+    let mut pre_r = vec![0.0f32; sr * 2];
+    // Plant a crisp 40ms burst strictly at t = 1.00s..1.04s (0.00s..0.999s is pure silence!)
+    for i in sr..(sr + sr / 25) {
+        let s = (2.0 * std::f32::consts::PI * 440.0 * (i as f32 / sr as f32)).sin() * 0.9;
+        pre_l[i] = s;
+        pre_r[i] = s;
+    }
+    let mut pre_fx = ChronoFoldFx::new(
+        ChronoMode::PreReverb,
+        CANONICAL_SAMPLE_RATE,
+        0.7,
+        0.85,
+        25.0,
+        0.8,
+        0.08,
+    );
+    assert!(pre_fx.process_offline_full(&mut pre_l, &mut pre_r, None));
+    let suction_rms = (pre_l[(sr * 70 / 100)..(sr * 98 / 100)]
+        .iter()
+        .map(|&x| f64::from(x * x))
+        .sum::<f64>()
+        / (sr * 28 / 100) as f64)
+        .sqrt();
+    eprintln!(
+        "[Phase 7 Chrono-Fold Pre-Reverb] pre-impact suction RMS (0.70..0.98s) = {suction_rms:.4}"
+    );
+    assert!(
+        suction_rms > 0.02,
+        "expected retrocausal pre-reverb swell BEFORE impact at t=1.0s, got {suction_rms:.5}"
+    );
+
+    // 4. Chrono-Fold Predictive Zero-Phase Carve: prove pocket clears 15ms BEFORE sidechain impact!
+    let mut bass_l = vec![0.6f32; sr * 2];
+    let mut bass_r = vec![0.6f32; sr * 2];
+    let mut kick_l = vec![0.0f32; sr * 2];
+    let mut kick_r = vec![0.0f32; sr * 2];
+    for i in sr..(sr + sr / 20) {
+        kick_l[i] = 0.95;
+        kick_r[i] = 0.95;
+    }
+    let mut carve_fx = ChronoFoldFx::new(
+        ChronoMode::PredictiveCarve,
+        CANONICAL_SAMPLE_RATE,
+        1.0,
+        0.5,
+        30.0,
+        0.85,
+        0.06,
+    );
+    assert!(carve_fx.process_offline_full(&mut bass_l, &mut bass_r, Some((&kick_l, &kick_r))));
+    let far_before = bass_l[sr / 2].abs();
+    let pocket_before = bass_l[sr - sr / 100].abs(); // 10ms BEFORE kick arrives at t=1.0s!
+    eprintln!(
+        "[Phase 7 Chrono-Fold Carve] far={far_before:.3}, 10ms-pre-impact={pocket_before:.3}"
+    );
+    assert!(
+        pocket_before < far_before * 0.55,
+        "expected predictive pocket to carve BEFORE kick at t=1.0s: far={far_before}, pre={pocket_before}"
+    );
+
+    // 5. Full AudioProject render with Ratio-Gravity BPM-locked beating + Chrono-Fold!
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("audio-synths-p7-{stamp}"));
+    let store = AudioForgeStore::open(&dir).unwrap();
+    let proj = store
+        .create_project("Phase 7 Ratio-Gravity", 120.0, None, Some(77))
+        .unwrap();
+    let proj_dir = store.project_dir(&proj.id).unwrap();
+    store
+        .apply_commands(
+            &proj.id,
+            Actor::Agent,
+            vec![
+                AudioCommand::CreateTrack {
+                    track_id: "chords".into(),
+                    name: "Poly-BBD JI".into(),
+                    source: SoundSource::NativeSynth {
+                        model_id: "juno_bbd".into(),
+                        preset: None,
+                        params: Default::default(),
+                    },
+                    bus_id: None,
+                },
+                AudioCommand::UpsertPattern {
+                    pattern: Pattern {
+                        id: "p1".into(),
+                        length_beats: 4.0,
+                        steps_per_beat: 4,
+                        events: vec![
+                            NoteEvent {
+                                beat: 0.0,
+                                duration_beats: 3.5,
+                                note: 60,
+                                velocity: 0.85,
+                                probability: 1.0,
+                                ratchet: 1,
+                                expression: Default::default(),
+                            },
+                            NoteEvent {
+                                beat: 0.0,
+                                duration_beats: 3.5,
+                                note: 64,
+                                velocity: 0.85,
+                                probability: 1.0,
+                                ratchet: 1,
+                                expression: Default::default(),
+                            },
+                            NoteEvent {
+                                beat: 0.0,
+                                duration_beats: 3.5,
+                                note: 67,
+                                velocity: 0.85,
+                                probability: 1.0,
+                                ratchet: 1,
+                                expression: Default::default(),
+                            },
+                        ],
+                        automation: Default::default(),
+                    },
+                },
+                AudioCommand::PlaceClip {
+                    track_id: "chords".into(),
+                    pattern_id: "p1".into(),
+                    start_beat: 0.0,
+                    repeats: 1,
+                },
+            ],
+        )
+        .unwrap();
+    let opts = RenderOptions {
+        start_beat: 0.0,
+        end_beat: 4.0,
+        render_stems: false,
+    };
+    let tet_proj = store.load_project(&proj.id).unwrap();
+    let (tet_out, _) = render_project_with_buffers(&tet_proj, &opts, &proj_dir, false).unwrap();
+
+    store
+        .apply_commands(
+            &proj.id,
+            Actor::Agent,
+            vec![AudioCommand::SetTuning {
+                tuning: Some(RatioGravityConfig {
+                    enabled: true,
+                    just_strength: 1.0,
+                    prime_limit: 7,
+                    beat_lock_subdiv: Some(6.0),
+                    exclude_tracks: Vec::new(),
+                }),
+            }],
+        )
+        .unwrap();
+    let ji_proj = store.load_project(&proj.id).unwrap();
+    let (ji_out, _) = render_project_with_buffers(&ji_proj, &opts, &proj_dir, false).unwrap();
+    assert_ne!(
+        tet_out.sha256, ji_out.sha256,
+        "Ratio-Gravity tuning MUST produce distinct microtonal audio vs 12-TET!"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32

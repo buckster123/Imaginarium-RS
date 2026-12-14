@@ -14,7 +14,7 @@ const WT_SIZE: usize = 512;
 #[derive(Debug, Clone)]
 struct PhaseWarpVoice {
     active_note: Option<u8>,
-    note: u8,
+    note: f64,
     age: u64,
     phase: f64,
     env: Dahdsr,
@@ -25,7 +25,7 @@ impl PhaseWarpVoice {
     fn new() -> Self {
         Self {
             active_note: None,
-            note: 60,
+            note: 60.0,
             age: 0,
             phase: 0.0,
             env: Dahdsr::new(),
@@ -279,7 +279,11 @@ impl UniversalSynth for PhaseWarpSynth {
         }
     }
 
-    fn note_on(&mut self, note: u8, velocity: f32, _seed: u64) {
+    fn note_on(&mut self, note: u8, velocity: f32, seed: u64) {
+        self.note_on_microtonal(note, f64::from(note), velocity, seed);
+    }
+
+    fn note_on_microtonal(&mut self, key_id: u8, midi_pitch: f64, velocity: f32, _seed: u64) {
         self.age_counter = self.age_counter.wrapping_add(1);
         let idx = self
             .voices
@@ -308,8 +312,8 @@ impl UniversalSynth for PhaseWarpSynth {
             ..Default::default()
         };
         let v = &mut self.voices[idx];
-        v.active_note = Some(note);
-        v.note = note;
+        v.active_note = Some(key_id);
+        v.note = midi_pitch;
         v.age = self.age_counter;
         v.phase = 0.0;
         v.env.trigger(velocity, 0.5, &ep);
@@ -384,7 +388,7 @@ impl UniversalSynth for PhaseWarpSynth {
                 }
                 let e = v.env.tick(&ep, sr);
                 let we = v.warp_env.tick(&wp, sr);
-                let hz = midi_note_to_hz(f64::from(v.note));
+                let hz = midi_note_to_hz(v.note);
                 v.phase = (v.phase + hz * dt).fract();
 
                 let eff_warp = (self.warp + we * self.warp_env_amt).clamp(0.0, 0.98);

@@ -60,6 +60,7 @@ enum ScheduledEvent {
     NoteOn {
         sample: usize,
         note: u8,
+        midi_pitch: f64,
         velocity: f32,
         seed: u64,
     },
@@ -221,10 +222,17 @@ pub fn render_project_with_buffers(
                 match &events[ev_idx] {
                     ScheduledEvent::NoteOn {
                         note,
+                        midi_pitch,
                         velocity,
                         seed,
                         ..
-                    } => synth.note_on(*note, *velocity, *seed),
+                    } => {
+                        if (*midi_pitch - f64::from(*note)).abs() > 1e-6 {
+                            synth.note_on_microtonal(*note, *midi_pitch, *velocity, *seed);
+                        } else {
+                            synth.note_on(*note, *velocity, *seed);
+                        }
+                    }
                     ScheduledEvent::NoteOff { note, .. } => synth.note_off(*note),
                     ScheduledEvent::Param {
                         param_id, value, ..
@@ -249,16 +257,21 @@ pub fn render_project_with_buffers(
             pos = block_end;
         }
 
-        // Run track FX chain (including latency-aligned sidechain compressors!)
+        // Run track FX chain (supporting both retrocausal full-timeline Chrono-Fold & forward FX!)
         if let Some(factory) = crate::synth::plugin_factory() {
             for slot in &track.fx {
+                if slot.bypassed {
+                    continue;
+                }
                 if let Some(mut fx) = factory.build_fx(slot, sr) {
                     let sc = slot
                         .sidechain_source
                         .as_deref()
                         .and_then(|key_id| sidechain_cache.get(key_id))
                         .map(|(sl, sr_b)| (sl.as_slice(), sr_b.as_slice()));
-                    fx.process_in_place(&mut tr_l, &mut tr_r, sc);
+                    if !fx.process_offline_full(&mut tr_l, &mut tr_r, sc) {
+                        fx.process_in_place(&mut tr_l, &mut tr_r, sc);
+                    }
                 }
             }
         }
@@ -320,13 +333,18 @@ pub fn render_project_with_buffers(
             }
             if let Some(factory) = crate::synth::plugin_factory() {
                 for slot in &bus.fx {
+                    if slot.bypassed {
+                        continue;
+                    }
                     if let Some(mut fx) = factory.build_fx(slot, sr) {
                         let sc = slot
                             .sidechain_source
                             .as_deref()
                             .and_then(|key_id| sidechain_cache.get(key_id))
                             .map(|(sl, sr_b)| (sl.as_slice(), sr_b.as_slice()));
-                        fx.process_in_place(&mut bl, &mut br, sc);
+                        if !fx.process_offline_full(&mut bl, &mut br, sc) {
+                            fx.process_in_place(&mut bl, &mut br, sc);
+                        }
                     }
                 }
             }
@@ -516,6 +534,7 @@ fn schedule_track_events(
                     events.push(ScheduledEvent::NoteOn {
                         sample: on_sample,
                         note: ev.note,
+                        midi_pitch: f64::from(ev.note),
                         velocity: ev.velocity.clamp(0.0, 1.0),
                         seed: sub_seed,
                     });
@@ -547,6 +566,55 @@ fn schedule_track_events(
     }
 
     events.sort_by_key(|e| e.sample());
+
+    // Phase 7 Ratio-Gravity: solve microtonal spring-physics chords & BPM-locked acoustic beating!
+    if let Some(cfg) = project.tuning.as_ref().filter(|t| t.enabled) {
+        let is_drum_track = matches!(
+            &track.source,
+            SoundSource::NativeSynth { model_id, .. } if model_id.eq_ignore_ascii_case("circuit_drums")
+        ) || cfg.exclude_tracks.iter().any(|x| x == &track.id);
+
+        if !is_drum_track {
+            let bpm = project.bpm_at(start_beat);
+            let note_indices: Vec<usize> = events
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, e)| matches!(e, ScheduledEvent::NoteOn { .. }).then_some(idx))
+                .collect();
+
+            let mut k = 0usize;
+            while k < note_indices.len() {
+                let first_samp = events[note_indices[k]].sample();
+                let mut cluster = vec![note_indices[k]];
+                let mut j = k + 1;
+                while j < note_indices.len()
+                    && events[note_indices[j]].sample().saturating_sub(first_samp) <= 512
+                {
+                    cluster.push(note_indices[j]);
+                    j += 1;
+                }
+                if cluster.len() >= 2 {
+                    let notes: Vec<u8> = cluster
+                        .iter()
+                        .filter_map(|&idx| match events[idx] {
+                            ScheduledEvent::NoteOn { note, .. } => Some(note),
+                            _ => None,
+                        })
+                        .collect();
+                    let sol = crate::tuning::solve_ratio_gravity_chord(&notes, bpm, cfg);
+                    for (ci, &ev_idx) in cluster.iter().enumerate() {
+                        if let ScheduledEvent::NoteOn { midi_pitch, .. } = &mut events[ev_idx] {
+                            if let Some(v) = sol.voices.get(ci) {
+                                *midi_pitch = v.solved_midi;
+                            }
+                        }
+                    }
+                }
+                k = j;
+            }
+        }
+    }
+
     events
 }
 

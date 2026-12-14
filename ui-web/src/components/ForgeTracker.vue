@@ -28,6 +28,7 @@
             <option value="fm_6op">FM-6Op 6-Operator FM</option>
             <option value="phase_warp">Phase-Warp PD + XY Vector</option>
             <option value="macro24">Macro-24 Multi-Engine</option>
+            <option value="hyper_matrix">Hyper-Matrix 16x16 Post-Human</option>
             <option value="live_dsp">Live Runtime DSP Script</option>
           </select>
         </div>

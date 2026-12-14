@@ -84,6 +84,8 @@ pub trait Backend: Send + Sync {
     async fn forge_synth(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 5: CLAP plugin scanner and JSON parameter introspection.
     async fn forge_clap(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 7: Post-Human Hyper-Matrix rayon evolutionary sound discovery.
+    async fn forge_evolve(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1380,6 +1382,12 @@ impl Backend for LocalBackend {
                         "model_id": "fm_6op",
                         "presets": imaginarium_core::audio_synths::FM6OP_PRESET_NAMES
                     }))
+                } else if model_id.eq_ignore_ascii_case("hyper_matrix") {
+                    Ok(json!({
+                        "ok": true,
+                        "model_id": "hyper_matrix",
+                        "presets": imaginarium_core::audio_synths::HYPER_MATRIX_PRESETS
+                    }))
                 } else {
                     Ok(json!({
                         "ok": true,
@@ -1487,6 +1495,30 @@ impl Backend for LocalBackend {
             }
             other => Err(anyhow!("unknown forge_clap action: {other}")),
         }
+    }
+
+    async fn forge_evolve(&self, args: &Value) -> Result<Value> {
+        let req: imaginarium_core::audio_synths::EvolveRequest =
+            serde_json::from_value(args.clone()).unwrap_or_default();
+        let pid = args["project_id"].as_str().map(str::to_string);
+        let tid = args["mount_track_id"].as_str().map(str::to_string);
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::evolve_instrument_to_library(
+                &cfg,
+                &req,
+                pid.as_deref(),
+                tid.as_deref(),
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("forge_evolve failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "evolve": res }))
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {
@@ -1950,6 +1982,10 @@ impl Backend for ProxyBackend {
             }
             other => Err(anyhow!("unknown forge_clap action: {other}")),
         }
+    }
+
+    async fn forge_evolve(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio-forge/evolve", args.clone()).await
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {

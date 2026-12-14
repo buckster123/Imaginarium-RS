@@ -139,6 +139,112 @@ pub fn clap_inspect_plugin_params(
         .map_err(|e| Error::other(format!("inspect CLAP plugin: {e}")))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeEvolveCandidateExport {
+    pub rank: usize,
+    pub name: String,
+    pub fitness: f32,
+    pub preset_spec: String,
+    pub metrics: audio_synths::EvolveMetrics,
+    pub audio_library_ref: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_local_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgeEvolveLibraryResult {
+    pub synth: String,
+    pub generations: usize,
+    pub population: usize,
+    pub total_evaluated: usize,
+    pub elapsed_ms: f64,
+    pub target_profile: audio_synths::EvolveTarget,
+    pub candidates: Vec<ForgeEvolveCandidateExport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mounted_track_id: Option<String>,
+}
+
+/// Phase 7 Post-Human Evolutionary Sound Discovery (`audio_evolve_instrument`):
+/// runs parallel `rayon` breeding over `Hyper-Matrix` 16×16 circuits, imports the top-k
+/// mutant WAV auditions into `Library` (`library:{job_id}`), and optionally mounts the #1 winner
+/// straight onto a project track!
+pub fn evolve_instrument_to_library(
+    cfg: &Config,
+    req: &audio_synths::EvolveRequest,
+    mount_project_id: Option<&str>,
+    mount_track_id: Option<&str>,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<ForgeEvolveLibraryResult> {
+    let evolved = audio_synths::evolve_hyper_matrix(req)
+        .map_err(|e| Error::other(format!("hyper_matrix evolve failed: {e}")))?;
+
+    let mut exported = Vec::with_capacity(evolved.candidates.len());
+    for cand in &evolved.candidates {
+        let filename = format!(
+            "hyper_matrix_{}_fit{:.0}.wav",
+            cand.name,
+            cand.fitness * 100.0
+        );
+        let note = format!(
+            "Hyper-Matrix evolved {} (fitness={:.3}, centroid={:.0}Hz, harm={:.2}, width={:.2})",
+            cand.name,
+            cand.fitness,
+            cand.metrics.spectral_centroid_hz,
+            cand.metrics.harmonicity,
+            cand.metrics.stereo_width
+        );
+        let job =
+            library.import_bytes(jobs, &cand.audition_wav, &filename, Some(&note), None, None)?;
+        let jid = job.job_id.to_string();
+        let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+        exported.push(ForgeEvolveCandidateExport {
+            rank: cand.rank,
+            name: cand.name.clone(),
+            fitness: cand.fitness,
+            preset_spec: cand.preset_spec.clone(),
+            metrics: cand.metrics.clone(),
+            audio_library_ref: format!("library:{jid}"),
+            audio_local_path: local_path,
+        });
+    }
+
+    let mut mounted = None;
+    if let (Some(pid), Some(tid), Some(winner)) =
+        (mount_project_id, mount_track_id, exported.first())
+    {
+        let store = open_forge_store(cfg)?;
+        store
+            .apply_commands(
+                pid,
+                audio_core::Actor::Agent,
+                vec![audio_core::AudioCommand::CreateTrack {
+                    track_id: tid.to_string(),
+                    name: format!("Hyper-Matrix {}", winner.name),
+                    source: audio_core::SoundSource::NativeSynth {
+                        model_id: "hyper_matrix".into(),
+                        preset: Some(winner.preset_spec.clone()),
+                        params: BTreeMap::new(),
+                    },
+                    bus_id: None,
+                }],
+            )
+            .map_err(|e| Error::other(format!("mount evolved winner onto '{tid}': {e}")))?;
+        mounted = Some(tid.to_string());
+    }
+
+    Ok(ForgeEvolveLibraryResult {
+        synth: evolved.synth,
+        generations: evolved.generations,
+        population: evolved.population,
+        total_evaluated: evolved.total_evaluated,
+        elapsed_ms: evolved.elapsed_ms,
+        target_profile: evolved.target_profile,
+        candidates: exported,
+        mounted_track_id: mounted,
+    })
+}
+
 /// Result of hot-evaluating a Live Runtime DSP script onto an Audio Forge track.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ForgeLiveDspResult {

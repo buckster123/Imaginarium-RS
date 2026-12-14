@@ -16,7 +16,7 @@ const BBD_BUF_LEN: usize = 2048;
 #[derive(Debug, Clone)]
 struct JunoVoice {
     active_note: Option<u8>,
-    note: u8,
+    note: f64,
     age: u64,
     osc: MorphVco,
     noise: NoiseGen,
@@ -29,7 +29,7 @@ impl JunoVoice {
     fn new(seed: u64, sr: f64) -> Self {
         Self {
             active_note: None,
-            note: 60,
+            note: 60.0,
             age: 0,
             osc: MorphVco::new(seed),
             noise: NoiseGen::new(seed ^ 0xA5A5),
@@ -277,7 +277,11 @@ impl UniversalSynth for JunoBbdSynth {
         }
     }
 
-    fn note_on(&mut self, note: u8, velocity: f32, _seed: u64) {
+    fn note_on(&mut self, note: u8, velocity: f32, seed: u64) {
+        self.note_on_microtonal(note, f64::from(note), velocity, seed);
+    }
+
+    fn note_on_microtonal(&mut self, key_id: u8, midi_pitch: f64, velocity: f32, _seed: u64) {
         self.age_counter = self.age_counter.wrapping_add(1);
         let idx = self
             .voices
@@ -299,8 +303,8 @@ impl UniversalSynth for JunoBbdSynth {
             ..Default::default()
         };
         let v = &mut self.voices[idx];
-        v.active_note = Some(note);
-        v.note = note;
+        v.active_note = Some(key_id);
+        v.note = midi_pitch;
         v.age = self.age_counter;
         v.env.trigger(velocity, 0.4, &ep);
     }
@@ -369,7 +373,7 @@ impl UniversalSynth for JunoBbdSynth {
                     continue;
                 }
                 let e = v.env.tick(&ep, sr);
-                let hz = midi_note_to_hz(f64::from(v.note));
+                let hz = midi_note_to_hz(v.note);
                 let pw = (self.pulse_width + lfo_val * self.pwm_depth).clamp(0.08, 0.92);
                 let (saw, sub, _) = v.osc.tick(hz, 0.0, 0.3333, 0.03, sr, None);
                 let pulse = if v.osc.phase < pw { 0.5 } else { -0.5 };
