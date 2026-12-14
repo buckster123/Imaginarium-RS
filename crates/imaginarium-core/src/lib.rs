@@ -1,6 +1,7 @@
 //! Imaginarium core — xAI Imagine client, capability matrix, config, jobs, local library.
 
 pub use audio_analyze;
+pub use audio_clap;
 pub use audio_core;
 pub use audio_sample_forge;
 pub use audio_synths;
@@ -34,7 +35,8 @@ pub mod video_qa;
 
 pub use audio_forge::{
     analyze_audio_source_to_library, analyze_project_to_library, audition_track_to_library,
-    eval_live_dsp_on_track, morph_forge37_into_track, open_forge_store, parse_audition_phrase_str,
+    clap_inspect_plugin_params, clap_scan_plugins, eval_live_dsp_on_track,
+    morph_forge37_into_track, open_forge_store, parse_audition_phrase_str,
     parse_audition_phrase_value, render_project_to_library,
     render_project_to_library_with_analysis, ForgeAuditionLibraryResult, ForgeLiveDspResult,
     ForgeRenderLibraryResult, ForgeStemExport,

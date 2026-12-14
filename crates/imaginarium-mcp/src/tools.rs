@@ -620,7 +620,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_forge_synth",
-            "Discover and program native Audio Forge synths & live DSP scripts: list_models (Forge-37 VA, Macro-24, Live DSP, SoundFont), inspect InstrumentManifest (controls/macros/probes), list_presets (30 Forge-37 patches or 24 Macro engines), morph_presets between two named patches, or hot-evaluate a sandboxed algebraic Live Runtime DSP script onto a track.",
+            "Discover and program native Audio Forge synths & live DSP scripts: list_models (Forge-37 VA, Circuit-Drums, Acid-Diode, FM-6Op + .syx, Phase-Warp PD/XY, Poly-BBD Chorus, Macro-24, Live DSP, SoundFont), inspect InstrumentManifest (controls/macros/probes), list_presets (30 Forge-37 patches, 8 FM-6Op patches, or 24 Macro engines), morph_presets between two named patches, or hot-evaluate a sandboxed algebraic Live Runtime DSP script onto a track.",
             json!({
                 "type": "object",
                 "properties": {
@@ -628,7 +628,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
                         "type": "string",
                         "enum": ["list_models", "manifest", "list_presets", "morph_presets", "eval_dsp"]
                     },
-                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID for manifest/list_presets ('forge37', 'macro24', 'live_dsp')" },
+                    "model_id": { "type": "string", "default": "forge37", "description": "Model ID for manifest/list_presets ('forge37', 'circuit_drums', 'acid_diode', 'fm_6op', 'phase_warp', 'juno_bbd', 'macro24', 'live_dsp')" },
                     "project_id": { "type": "string", "description": "Required for morph_presets and eval_dsp" },
                     "track_id": { "type": "string", "description": "Target track_id for morph_presets and eval_dsp" },
                     "preset_a": { "type": "string", "description": "Start preset name (morph_presets)" },
@@ -637,6 +637,27 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "script": { "type": "string", "description": "Algebraic Live DSP expression e.g. '(saw(freq) + 0.5*sine(freq*0.5)) >> moog(param(\"cutoff\", 1200), 0.5) * env()' (eval_dsp)" },
                     "params": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Initial param values (eval_dsp)" },
                     "audition": { "type": "boolean", "default": false, "description": "Run instant sub-50ms patch audition right after mounting live DSP script" }
+                },
+                "required": ["action"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_clap",
+            "Discover and introspect local CLAP audio plugins via pure-Rust clack-host: scan (~/.clap, /usr/lib/clap, /usr/local/lib/clap, CLAP_PATH, or custom dirs) or inspect_params to retrieve a CLAP plugin's full JSON parameter schema & auto-generated InstrumentManifest before mounting via SoundSource::ClapPlugin.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["scan", "inspect_params"]
+                    },
+                    "dirs": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional custom directories to scan for .clap bundles (action=scan)"
+                    },
+                    "plugin_path": { "type": "string", "description": "Path to .clap bundle (action=inspect_params)" },
+                    "plugin_id": { "type": "string", "description": "CLAP plugin ID string from scan output (action=inspect_params)" }
                 },
                 "required": ["action"]
             }),

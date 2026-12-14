@@ -432,14 +432,15 @@ pub fn build_track_synth(
         }
         SoundSource::NativeSynth { .. }
         | SoundSource::LiveDsp { .. }
-        | SoundSource::SoundFont { .. } => {
+        | SoundSource::SoundFont { .. }
+        | SoundSource::ClapPlugin { .. } => {
             if let Some(factory) = crate::synth::plugin_factory() {
                 if let Some(res) = factory.build_synth(project, track, project_dir) {
                     return res;
                 }
             }
             anyhow::bail!(
-                "synth plugin factory not registered (call audio_synths::register_builtin_synths())"
+                "synth/CLAP plugin factory not registered (call audio_forge::open_forge_store() or register_plugin_factory())"
             )
         }
     }

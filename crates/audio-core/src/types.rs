@@ -385,6 +385,15 @@ pub enum SoundSource {
         #[serde(default)]
         params: BTreeMap<String, f64>,
     },
+    /// External CLAP plugin hosted offline via `crates/audio-clap` (`clack-host`).
+    ClapPlugin {
+        plugin_path: String,
+        plugin_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state_b64: Option<String>,
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
 }
 
 fn default_cutoff() -> f32 {

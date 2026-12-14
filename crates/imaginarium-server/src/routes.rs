@@ -142,6 +142,8 @@ pub fn api_router(state: AppState) -> Router {
             "/v1/audio-forge/projects/{id}/synths/eval-dsp",
             post(forge_synth_eval_dsp),
         )
+        .route("/v1/audio-forge/clap/scan", get(forge_clap_scan))
+        .route("/v1/audio-forge/clap/inspect", post(forge_clap_inspect))
         .route(
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
@@ -2629,6 +2631,13 @@ async fn forge_synth_presets(Path(model_id): Path<String>) -> Response {
             "engines": imaginarium_core::audio_synths::MACRO_ENGINE_NAMES,
         }))
         .into_response()
+    } else if model_id.eq_ignore_ascii_case("fm_6op") {
+        Json(json!({
+            "ok": true,
+            "model_id": "fm_6op",
+            "presets": imaginarium_core::audio_synths::FM6OP_PRESET_NAMES,
+        }))
+        .into_response()
     } else if model_id.eq_ignore_ascii_case("forge37") {
         Json(json!({
             "ok": true,
@@ -2695,6 +2704,49 @@ async fn forge_synth_eval_dsp(
     .await;
     match res {
         Ok(Ok(r)) => Json(json!({ "ok": true, "live_dsp": r })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgeClapScanQuery {
+    #[serde(default)]
+    dirs: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ForgeClapInspectBody {
+    plugin_path: String,
+    plugin_id: String,
+}
+
+async fn forge_clap_scan(Query(q): Query<ForgeClapScanQuery>) -> Response {
+    let extra: Vec<std::path::PathBuf> = q
+        .dirs
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    let res =
+        tokio::task::spawn_blocking(move || imaginarium_core::clap_scan_plugins(&extra)).await;
+    match res {
+        Ok(report) => Json(json!({ "ok": true, "scan": report })).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_clap_inspect(Json(body): Json<ForgeClapInspectBody>) -> Response {
+    let path = std::path::PathBuf::from(body.plugin_path);
+    let pid = body.plugin_id;
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::clap_inspect_plugin_params(&path, &pid)
+    })
+    .await;
+    match res {
+        Ok(Ok(info)) => Json(json!({ "ok": true, "plugin": info })).into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

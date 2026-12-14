@@ -15,8 +15,9 @@ use audio_core::{
 use serde::{Deserialize, Serialize};
 
 pub use classic::{
-    get_forge37_preset, list_forge37_presets, morph_forge37_presets, Forge37Params,
-    Forge37PresetInfo, Forge37Synth,
+    get_fm6op_preset, get_forge37_preset, list_forge37_presets, morph_forge37_presets,
+    parse_syx_bank, AcidDiodeSynth, CircuitDrumsSynth, Fm6OpPatch, Fm6OpSynth, Forge37Params,
+    Forge37PresetInfo, Forge37Synth, JunoBbdSynth, PhaseWarpSynth, FM6OP_PRESET_NAMES,
 };
 pub use live_dsp::{
     build_fx_from_slot, compile_dsp_script, CompiledDspScript, LiveDspSynth, MacroSynth24,
@@ -33,7 +34,7 @@ pub struct SynthModelInfo {
     pub description: String,
 }
 
-/// List all registered native Phase 4 synth models.
+/// List all registered native Phase 4 + Phase 5 synth models.
 pub fn list_synth_models() -> Vec<SynthModelInfo> {
     vec![
         SynthModelInfo {
@@ -43,6 +44,46 @@ pub fn list_synth_models() -> Vec<SynthModelInfo> {
             max_polyphony: 8,
             preset_count: list_forge37_presets().len(),
             description: "4-stage nonlinear Virtual Analog synth (4x oversampled PolyBLEP/BLAMP VCOs, Hard Sync, 4-pole ZDF Transistor Ladder 6/12/18/24 dB, ADAA Multidrive, Mono/Duo/Poly, 30 presets + morphing).".into(),
+        },
+        SynthModelInfo {
+            model_id: "circuit_drums".into(),
+            display_name: "Circuit-Drums Analog Drum Lab".into(),
+            category: "analog_drums".into(),
+            max_polyphony: 10,
+            preset_count: 0,
+            description: "Pure-circuit analog drum synthesizer (bridged-T kick & toms, dual-osc + noise snare, 4-tap clap, 6-osc metallic Schmitt-trigger hats with choke, rimshot, cowbell; GM MIDI notes 36..56).".into(),
+        },
+        SynthModelInfo {
+            model_id: "acid_diode".into(),
+            display_name: "Acid-Diode 18dB Bassline".into(),
+            category: "va_classic".into(),
+            max_polyphony: 1,
+            preset_count: 0,
+            description: "Monophonic acid bassline synthesizer with 4x oversampled 18 dB/oct nonlinear diode ladder filter, constant-time legato slide, velocity>=0.85 accent capacitor sweep, and ADAA overdrive.".into(),
+        },
+        SynthModelInfo {
+            model_id: "fm_6op".into(),
+            display_name: "FM-6Op 6-Operator Phase Modulation".into(),
+            category: "fm_classic".into(),
+            max_polyphony: 8,
+            preset_count: FM6OP_PRESET_NAMES.len(),
+            description: "8-voice polyphonic 6-operator 32-algorithm FM synthesizer with OP6 self-feedback, 8 built-in patches, and pure-Rust 4104-byte 32-voice .syx cartridge bank parser.".into(),
+        },
+        SynthModelInfo {
+            model_id: "phase_warp".into(),
+            display_name: "Phase-Warp PD + XY Vector".into(),
+            category: "digital_classic".into(),
+            max_polyphony: 8,
+            preset_count: 0,
+            description: "8-voice Phase Distortion (saw/square/resonant-peak piecewise phase warping) morphed seamlessly with a 4-corner 2D XY vector wavetable engine.".into(),
+        },
+        SynthModelInfo {
+            model_id: "juno_bbd".into(),
+            display_name: "Poly-BBD DCO + Stereo Chorus".into(),
+            category: "va_classic".into(),
+            max_polyphony: 8,
+            preset_count: 0,
+            description: "8-voice polyphonic DCO (saw + PWM + sub-octave + noise) into HPF, 4-pole OTA LPF, and dual-LFO bucket-brigade stereo chorus.".into(),
         },
         SynthModelInfo {
             model_id: "macro24".into(),
@@ -75,6 +116,11 @@ pub fn list_synth_models() -> Vec<SynthModelInfo> {
 pub fn inspect_synth_manifest(model_id: &str) -> Option<InstrumentManifest> {
     match model_id.trim().to_ascii_lowercase().as_str() {
         "forge37" => Some(Forge37Synth::new(Forge37Params::default(), 42).manifest()),
+        "circuit_drums" => Some(CircuitDrumsSynth::new(42).manifest()),
+        "acid_diode" => Some(AcidDiodeSynth::new(42).manifest()),
+        "fm_6op" => Some(Fm6OpSynth::new(Fm6OpPatch::default()).manifest()),
+        "phase_warp" => Some(PhaseWarpSynth::new().manifest()),
+        "juno_bbd" | "poly_bbd" => Some(JunoBbdSynth::new(42).manifest()),
         "macro24" => Some(MacroSynth24::new(0).manifest()),
         "live_dsp" => LiveDspSynth::compile(
             "(saw(freq) + 0.5 * sine(freq * 0.5)) >> moog(param(\"cutoff\", 1200), param(\"q\", 0.4)) * env()",
@@ -88,7 +134,7 @@ pub fn inspect_synth_manifest(model_id: &str) -> Option<InstrumentManifest> {
 }
 
 /// Concrete factory registered into `audio-core` so every offline render and sub-50ms
-/// audition automatically instantiates Phase 4 synths & `fundsp` FX + sidechains.
+/// audition automatically instantiates Phase 4+5 synths & `fundsp` FX + sidechains.
 pub struct BuiltinSynthFactory;
 
 impl AudioPluginFactory for BuiltinSynthFactory {
@@ -117,6 +163,41 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                         }
                         Ok(Box::new(synth))
                     }
+                    "circuit_drums" => {
+                        let mut synth = CircuitDrumsSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "acid_diode" => {
+                        let mut synth = AcidDiodeSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "fm_6op" => resolve_fm6op_patch(preset.as_deref(), project_dir).map(|patch| {
+                        let mut synth = Fm6OpSynth::new(patch);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Box::new(synth) as Box<dyn UniversalSynth>
+                    }),
+                    "phase_warp" => {
+                        let mut synth = PhaseWarpSynth::new();
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
+                    "juno_bbd" | "poly_bbd" => {
+                        let mut synth = JunoBbdSynth::new(project.project_seed);
+                        for (k, &v) in params {
+                            let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                        }
+                        Ok(Box::new(synth))
+                    }
                     "macro24" => {
                         let eng = preset
                             .as_deref()
@@ -134,7 +215,7 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                         Ok(Box::new(synth))
                     }
                     other => Err(anyhow::anyhow!(
-                        "unknown NativeSynth model_id '{other}' (available: forge37, macro24)"
+                        "unknown NativeSynth model_id '{other}' (available: forge37, circuit_drums, acid_diode, fm_6op, phase_warp, juno_bbd, macro24)"
                     )),
                 };
                 Some(res)
@@ -173,7 +254,44 @@ impl AudioPluginFactory for BuiltinSynthFactory {
     }
 }
 
-/// Register all Phase 4 native synths, live DSP script engine, SoundFont host, and
+/// Resolve an `FM-6Op` preset string:
+/// - `None` -> default `epiano_tines`
+/// - `"syx:<path>#<index_or_name>"` -> parses a 4104-byte 32-voice `.syx` cartridge bank
+/// - built-in preset name (`epiano_tines`, `woody_fm_bass`, `crystalline_bell`, etc.)
+fn resolve_fm6op_patch(preset: Option<&str>, project_dir: &Path) -> anyhow::Result<Fm6OpPatch> {
+    let Some(spec) = preset.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Fm6OpPatch::default());
+    };
+    if let Some(rest) = spec.strip_prefix("syx:") {
+        let (path_part, selector) = match rest.split_once('#') {
+            Some((p, s)) => (p.trim(), s.trim()),
+            None => (rest.trim(), "0"),
+        };
+        let p = PathBuf::from(path_part);
+        let full = if p.is_absolute() {
+            p
+        } else {
+            project_dir.join(p)
+        };
+        let bytes = std::fs::read(&full)
+            .map_err(|e| anyhow::anyhow!("failed to read .syx bank {}: {e}", full.display()))?;
+        let bank = parse_syx_bank(&bytes)?;
+        if let Ok(idx) = selector.parse::<usize>() {
+            return bank.get(idx).cloned().ok_or_else(|| {
+                anyhow::anyhow!(".syx patch index {idx} out of range 0..{}", bank.len())
+            });
+        }
+        return bank
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(selector))
+            .ok_or_else(|| {
+                anyhow::anyhow!(".syx patch '{selector}' not found in {}", full.display())
+            });
+    }
+    Ok(get_fm6op_preset(spec).unwrap_or_default())
+}
+
+/// Register all Phase 4+5 native synths, live DSP script engine, SoundFont host, and
 /// `fundsp` FX + sidechain rack with `audio-core` (safe to call repeatedly).
 pub fn register_builtin_synths() {
     register_plugin_factory(Box::new(BuiltinSynthFactory));

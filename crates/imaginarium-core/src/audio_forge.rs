@@ -76,13 +76,67 @@ pub struct ForgeAuditionLibraryResult {
     pub spectrogram_local_path: Option<String>,
 }
 
+/// Composite plugin factory combining `audio-synths` (Classic Fleet, Macro-24, Live DSP,
+/// SoundFont, `fundsp` FX + sidechains) and `audio-clap` (offline `clack-host` CLAP plugins)
+/// without introducing circular crate dependencies.
+struct CompositePluginFactory;
+
+impl audio_core::AudioPluginFactory for CompositePluginFactory {
+    fn build_synth(
+        &self,
+        project: &audio_core::AudioProject,
+        track: &audio_core::Track,
+        project_dir: &std::path::Path,
+    ) -> Option<anyhow::Result<Box<dyn audio_core::UniversalSynth>>> {
+        if let audio_core::SoundSource::ClapPlugin {
+            plugin_path,
+            plugin_id,
+            state_b64,
+            params,
+        } = &track.source
+        {
+            return Some(audio_clap::build_clap_synth(
+                project_dir,
+                plugin_path,
+                plugin_id,
+                state_b64.as_deref(),
+                params,
+            ));
+        }
+        audio_synths::BuiltinSynthFactory.build_synth(project, track, project_dir)
+    }
+
+    fn build_fx(
+        &self,
+        slot: &audio_core::FxSlot,
+        sample_rate: u32,
+    ) -> Option<Box<dyn audio_core::TrackFx>> {
+        audio_synths::BuiltinSynthFactory.build_fx(slot, sample_rate)
+    }
+}
+
 /// Open the Audio Forge project store under `{data_home}/audio-forge` and ensure
-/// all Phase 4 built-in synths (`Forge-37`, `Macro-24`, `LiveDsp`, `SoundFont`) and
-/// `fundsp` FX + sidechains are registered with `audio-core`.
+/// all Phase 4+5 built-in synths (Classic Fleet, `Macro-24`, `LiveDsp`, `SoundFont`),
+/// `fundsp` FX + sidechains, and the offline `audio-clap` host are registered with `audio-core`.
 pub fn open_forge_store(cfg: &Config) -> Result<AudioForgeStore> {
-    audio_synths::register_builtin_synths();
+    audio_core::register_plugin_factory(Box::new(CompositePluginFactory));
     AudioForgeStore::open(cfg.data_home.join("audio-forge"))
         .map_err(|e| Error::other(format!("open audio-forge store: {e}")))
+}
+
+/// Scan default OS CLAP directories (`~/.clap`, `/usr/lib/clap`, `/usr/local/lib/clap`, `CLAP_PATH`)
+/// or optional custom directories for installed `.clap` plugins.
+pub fn clap_scan_plugins(extra_dirs: &[PathBuf]) -> audio_clap::ClapScanReport {
+    audio_clap::scan_clap_plugins(extra_dirs)
+}
+
+/// Introspect a `.clap` plugin's JSON parameter schema and `InstrumentManifest`.
+pub fn clap_inspect_plugin_params(
+    plugin_path: &std::path::Path,
+    plugin_id: &str,
+) -> Result<audio_clap::ClapInspectResult> {
+    audio_clap::inspect_clap_plugin_params(plugin_path, plugin_id)
+        .map_err(|e| Error::other(format!("inspect CLAP plugin: {e}")))
 }
 
 /// Result of hot-evaluating a Live Runtime DSP script onto an Audio Forge track.

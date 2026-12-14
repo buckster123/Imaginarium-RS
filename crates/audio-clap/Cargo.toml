@@ -1,0 +1,24 @@
+[package]
+name = "audio-clap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Imaginarium Audio Forge Phase 5 — pure-Rust CLAP plugin scanner, JSON parameter introspection, state save/restore, and deterministic offline block host via clack-host"
+
+[dependencies]
+audio-core.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+clack-host.workspace = true
+clack-extensions.workspace = true
+
+[dev-dependencies]
+clack-plugin = "0.2"
+clack-host = { version = "0.2", features = ["clack-plugin"] }
+clack-extensions = { version = "0.2", features = ["clack-host", "clack-plugin", "params", "state", "audio-ports", "note-ports"] }
+tempfile = "3"
