@@ -9,6 +9,7 @@
 //! `fl2va`, or `ref2va` in `extra_params`.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +19,7 @@ use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
 use reqwest::multipart::{Form, Part};
 use reqwest::Client;
 use serde_json::{json, Value};
+use tokio::sync::OnceCell;
 use tracing::{debug, info, warn};
 
 use crate::client::{
@@ -50,6 +52,7 @@ pub struct MinimaxOmniClient {
     base_url: String,
     api_key: Option<String>,
     model_name: String,
+    discovered_model: Arc<OnceCell<String>>,
     default_steps: u32,
     default_flow_shift: f32,
     default_audio_flow_shift: f32,
@@ -71,6 +74,7 @@ impl MinimaxOmniClient {
             base_url: cfg.resolve_minimax_omni_url(),
             api_key: cfg.resolve_minimax_omni_token(),
             model_name: cfg.minimax_omni.model.clone(),
+            discovered_model: Arc::new(OnceCell::new()),
             default_steps: cfg.minimax_omni.default_steps.max(1),
             default_flow_shift: cfg.minimax_omni.default_flow_shift,
             default_audio_flow_shift: cfg.minimax_omni.default_audio_flow_shift,
@@ -78,6 +82,57 @@ impl MinimaxOmniClient {
             poll_interval: Duration::from_millis(cfg.poll.interval_ms.max(500)),
             poll_timeout: Duration::from_secs(timeout_s),
         })
+    }
+
+    /// Resolve the active upstream model identifier. When `[minimax_omni] model`
+    /// is `"auto"` or empty, queries `GET {base_url}/v1/models` once and caches
+    /// the first served model ID so switching between Full H3 and `FastH3` never
+    /// triggers an HTTP 400 model-name mismatch.
+    pub async fn resolve_model_name(&self) -> Result<String> {
+        let trimmed = self.model_name.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(trimmed.to_string());
+        }
+        let resolved = self
+            .discovered_model
+            .get_or_try_init(|| async {
+                let url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
+                let headers = self.auth_headers()?;
+                let resp = self
+                    .http
+                    .get(&url)
+                    .headers(headers)
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await?;
+                let status = resp.status();
+                let body = resp.text().await.unwrap_or_default();
+                if !status.is_success() {
+                    return Err(Error::Upstream {
+                        status: status.as_u16(),
+                        body: format!(
+                            "auto-discover H3 model via GET {url} failed: {}",
+                            body.trim()
+                        ),
+                    });
+                }
+                let doc: Value = serde_json::from_str(&body).map_err(|e| {
+                    Error::other(format!("parse /v1/models JSON from {url}: {e}"))
+                })?;
+                let model_id = parse_first_model_id(&doc).ok_or_else(|| {
+                    Error::other(format!(
+                        "GET {url} returned no model entries in `data[0].id` (set [minimax_omni] model explicitly)"
+                    ))
+                })?;
+                info!(
+                    base_url = %self.base_url,
+                    model = %model_id,
+                    "auto-discovered self-hosted H3 model from /v1/models"
+                );
+                Ok(model_id)
+            })
+            .await?;
+        Ok(resolved.clone())
     }
 
     fn auth_headers(&self) -> Result<HeaderMap> {
@@ -249,6 +304,14 @@ impl MinimaxOmniClient {
             );
         }
 
+        if prompt_has_waist_up_footwear_conflict(&lower) {
+            warnings.push(
+                "Waist-up / booth framing prompt mentions footwear (boots/shoes) — split into \
+                 WARDROBE_UPPER (mask, jacket, gloves, hair only) so H3 does not hallucinate \
+                 boots onto the DJ booth or desk",
+            );
+        }
+
         warnings
     }
 
@@ -378,6 +441,7 @@ impl MinimaxOmniClient {
         normalized_prompt: &str,
         task: &str,
     ) -> Result<Form> {
+        let model_name = self.resolve_model_name().await?;
         let duration = req.duration.unwrap_or(8).clamp(4, 15);
         let (width, height) =
             h3_dimensions_for(req.resolution.as_deref(), req.aspect_ratio.as_deref());
@@ -387,10 +451,10 @@ impl MinimaxOmniClient {
             "audio_flow_shift": self.default_audio_flow_shift,
         });
 
-        let steps = Self::effective_steps(&self.model_name, self.default_steps);
+        let steps = Self::effective_steps(&model_name, self.default_steps);
         if steps != self.default_steps {
             debug!(
-                model = %self.model_name,
+                model = %model_name,
                 configured_steps = self.default_steps,
                 effective_steps = steps,
                 "auto-tuned FastH3 denoising steps from BF16 default"
@@ -398,7 +462,7 @@ impl MinimaxOmniClient {
         }
 
         let mut form = Form::new()
-            .text("model", self.model_name.clone())
+            .text("model", model_name)
             .text("prompt", normalized_prompt.to_string())
             .text("width", width.to_string())
             .text("height", height.to_string())
@@ -1087,6 +1151,64 @@ fn guess_mime<'a>(path: &Path, fallback: &'a str) -> &'a str {
     }
 }
 
+/// Extract the first served model ID from an OpenAI-compatible `GET /v1/models` payload.
+fn parse_first_model_id(doc: &Value) -> Option<String> {
+    doc.get("data")?
+        .as_array()?
+        .first()?
+        .get("id")?
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+}
+
+/// Detect prompts that frame a subject waist-up / close-up / behind a DJ booth or
+/// desk while still listing footwear (`boots`/`shoes`), which causes H3 to
+/// hallucinate boots onto the desk or table.
+fn prompt_has_waist_up_footwear_conflict(lower: &str) -> bool {
+    const UPPER_FRAMING: &[&str] = &[
+        "waist-up",
+        "waist up",
+        "chest-up",
+        "chest up",
+        "shoulders-up",
+        "shoulders up",
+        "close-up",
+        "closeup",
+        "medium close",
+        "behind the dj",
+        "behind the booth",
+        "behind the desk",
+        "behind the turntable",
+        "behind a dj",
+    ];
+    const FULL_BODY_EXEMPT: &[&str] = &[
+        "full-body",
+        "full body",
+        "head-to-toe",
+        "head to toe",
+        "wide shot",
+        "wide full",
+    ];
+    const FOOTWEAR: &[&str] = &[
+        "combat boot",
+        "boots",
+        "sneakers",
+        "footwear",
+        "high heels",
+        "shoes",
+    ];
+    let has_upper = UPPER_FRAMING.iter().any(|k| lower.contains(k));
+    if !has_upper {
+        return false;
+    }
+    if FULL_BODY_EXEMPT.iter().any(|k| lower.contains(k)) {
+        return false;
+    }
+    FOOTWEAR.iter().any(|k| lower.contains(k))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1685,5 +1807,77 @@ non_diegetic_music:\n\
             MinimaxOmniClient::format_h3_fl2va_header(false, true, 6.0, 1).as_deref(),
             Some("How the reference pictures align with the target video — <Picture 1> (from [Shot 1]) aligns with the 6.00-second mark of the target video.")
         );
+    }
+
+    #[test]
+    fn lint_h3_prompt_catches_footwear_in_waist_up_booth_shots() {
+        let bad_booth = "\
+subject_definitions:\n\
+<Subject 1> wears a copper mask, black jacket, and heavy matte-black combat boots.\n\
+detailed_description:\n\
+Medium waist-up shot behind the DJ booth as she cues vinyl.\n\
+non_diegetic_music: N/A";
+        let warnings = MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 2,
+            video_count: 0,
+            audio_count: 0,
+            duration_s: 14.0,
+            normalized_prompt: bad_booth,
+        });
+        assert!(
+            warnings.iter().any(|w| w.contains("WARDROBE_UPPER")),
+            "expected WARDROBE_UPPER warning, got {warnings:?}"
+        );
+
+        // Clean WARDROBE_UPPER (no footwear) => 0 warnings
+        let clean_booth = bad_booth.replace(
+            "and heavy matte-black combat boots",
+            "and fingerless gloves",
+        );
+        assert!(MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 2,
+            video_count: 0,
+            audio_count: 0,
+            duration_s: 14.0,
+            normalized_prompt: &clean_booth,
+        })
+        .is_empty());
+
+        // Full-body shot mentioning boots => 0 warnings
+        let full_body = bad_booth.replace(
+            "Medium waist-up shot behind the DJ booth",
+            "Full-body wide shot in the warehouse",
+        );
+        assert!(MinimaxOmniClient::lint_h3_prompt(&H3PromptLintInput {
+            task: "ref2va",
+            has_image: false,
+            has_last_frame: false,
+            image_count: 2,
+            video_count: 0,
+            audio_count: 0,
+            duration_s: 14.0,
+            normalized_prompt: &full_body,
+        })
+        .is_empty());
+    }
+
+    #[test]
+    fn parse_first_model_id_extracts_served_fasth3_checkpoint() {
+        let doc = json!({
+            "object": "list",
+            "data": [
+                { "id": "FastVideo/FastH3-Omni-NVFP4-QAD", "object": "model" }
+            ]
+        });
+        let id = parse_first_model_id(&doc).unwrap();
+        assert_eq!(id, "FastVideo/FastH3-Omni-NVFP4-QAD");
+        assert_eq!(MinimaxOmniClient::effective_steps(&id, 40), 8);
+        assert_eq!(parse_first_model_id(&json!({"data": []})), None);
     }
 }
