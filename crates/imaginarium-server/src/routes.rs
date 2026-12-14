@@ -98,6 +98,34 @@ pub fn api_router(state: AppState) -> Router {
         )
         .route("/v1/audio-forge/analyze-source", post(forge_analyze_source))
         .route(
+            "/v1/audio-forge/projects/{id}/samples/ingest",
+            post(forge_sample_ingest),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/samples/upload-mic",
+            post(forge_sample_upload_mic),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/samples/{sample_id}/inspect",
+            get(forge_sample_inspect),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/samples/{sample_id}/recipe",
+            post(forge_sample_recipe),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/samples/{sample_id}/slice",
+            post(forge_sample_slice),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/samples/{sample_id}/pitch-to-midi",
+            post(forge_sample_pitch_to_midi),
+        )
+        .route(
+            "/v1/audio-forge/projects/{id}/samples/bounce",
+            post(forge_sample_bounce),
+        )
+        .route(
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
         )
@@ -2261,6 +2289,277 @@ async fn forge_project_events(
     match store.read_events(&id, q.unread_only, q.mark_read) {
         Ok(events) => Json(json!({ "ok": true, "events": events })).into_response(),
         Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSampleIngestBody {
+    sample_id: String,
+    source: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default)]
+    auto_trim_mic: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSampleUploadMicBody {
+    sample_id: String,
+    /// Base64 or `data:audio/...;base64,...` encoded WAV/WebM/OGG/M4A audio bytes.
+    audio_b64: String,
+    #[serde(default)]
+    note: Option<String>,
+    #[serde(default = "default_true_flag")]
+    auto_trim_mic: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSampleRecipeBody {
+    ops: Vec<imaginarium_core::audio_sample_forge::SampleOp>,
+    #[serde(default)]
+    replace: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSampleSliceBody {
+    #[serde(default = "default_slice_sens")]
+    sensitivity: f32,
+    #[serde(default = "default_slice_min_ms")]
+    min_slice_ms: f32,
+    #[serde(default)]
+    choke_group: Option<u8>,
+    #[serde(default)]
+    target_bpm: Option<f64>,
+    #[serde(default)]
+    create_kit_track_id: Option<String>,
+}
+
+fn default_slice_sens() -> f32 {
+    0.5
+}
+fn default_slice_min_ms() -> f32 {
+    60.0
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSamplePitchToMidiBody {
+    #[serde(default = "default_hum_pat")]
+    pattern_id: String,
+    #[serde(default)]
+    bpm: f64,
+    #[serde(default = "default_hum_subdiv")]
+    quantize_subdivision: u8,
+    #[serde(default = "default_hum_min_ms")]
+    min_note_ms: f32,
+    #[serde(default = "default_hum_min_conf")]
+    min_confidence: f32,
+    #[serde(default)]
+    preserve_microtiming: bool,
+    #[serde(default)]
+    scale_root_midi: Option<u8>,
+    #[serde(default)]
+    scale_kind: Option<imaginarium_core::audio_sample_forge::ScaleKind>,
+}
+
+fn default_hum_pat() -> String {
+    "hum_melody".to_string()
+}
+fn default_hum_subdiv() -> u8 {
+    4
+}
+fn default_hum_min_ms() -> f32 {
+    70.0
+}
+fn default_hum_min_conf() -> f32 {
+    0.25
+}
+
+#[derive(Debug, Deserialize)]
+struct ForgeSampleBounceBody {
+    sample_id: String,
+    #[serde(default)]
+    source_tracks: Vec<String>,
+    #[serde(default)]
+    start_beat: f64,
+    #[serde(default = "default_bounce_end")]
+    end_beat: f64,
+    #[serde(default)]
+    create_sampler_track_id: Option<String>,
+}
+
+fn default_bounce_end() -> f64 {
+    4.0
+}
+
+async fn forge_sample_ingest(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeSampleIngestBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::ingest_sample_to_project(
+            &cfg,
+            &id,
+            &body.sample_id,
+            &body.source,
+            body.note.as_deref(),
+            body.auto_trim_mic,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(rep)) => Json(json!({ "ok": true, "sample": rep })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_sample_upload_mic(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeSampleUploadMicBody>,
+) -> Response {
+    let (bytes, _) = match imaginarium_core::library::decode_data_url_or_b64(&body.audio_b64) {
+        Ok(v) => v,
+        Err(e) => return client_err(e),
+    };
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::upload_mic_audio_to_project(
+            &cfg,
+            &id,
+            &body.sample_id,
+            &bytes,
+            body.note.as_deref(),
+            body.auto_trim_mic,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(rep)) => Json(json!({ "ok": true, "sample": rep })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_sample_inspect(
+    State(state): State<AppState>,
+    Path((id, sample_id)): Path<(String, String)>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::inspect_sample_in_project(&cfg, &id, &sample_id)
+    })
+    .await;
+    match res {
+        Ok(Ok(rep)) => Json(json!({ "ok": true, "sample": rep })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_sample_recipe(
+    State(state): State<AppState>,
+    Path((id, sample_id)): Path<(String, String)>,
+    Json(body): Json<ForgeSampleRecipeBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::apply_sample_recipe_in_project(
+            &cfg,
+            &id,
+            &sample_id,
+            body.ops,
+            body.replace,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(rep)) => Json(json!({ "ok": true, "sample": rep })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_sample_slice(
+    State(state): State<AppState>,
+    Path((id, sample_id)): Path<(String, String)>,
+    Json(body): Json<ForgeSampleSliceBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::auto_slice_sample_in_project(
+            &cfg,
+            &id,
+            &sample_id,
+            body.sensitivity,
+            body.min_slice_ms,
+            body.choke_group,
+            body.target_bpm,
+            body.create_kit_track_id.as_deref(),
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(sl)) => Json(json!({ "ok": true, "slice": sl })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_sample_pitch_to_midi(
+    State(state): State<AppState>,
+    Path((id, sample_id)): Path<(String, String)>,
+    Json(body): Json<ForgeSamplePitchToMidiBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let opts = imaginarium_core::audio_sample_forge::HumToMidiOptions {
+        bpm: body.bpm,
+        quantize_subdivision: body.quantize_subdivision,
+        min_note_ms: body.min_note_ms,
+        min_confidence: body.min_confidence,
+        preserve_microtiming: body.preserve_microtiming,
+        scale_root_midi: body.scale_root_midi,
+        scale_kind: body.scale_kind,
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::pitch_to_midi_in_project(&cfg, &id, &sample_id, &body.pattern_id, &opts)
+    })
+    .await;
+    match res {
+        Ok(Ok(m)) => Json(json!({ "ok": true, "midi": m })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn forge_sample_bounce(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<ForgeSampleBounceBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::bounce_tracks_to_sample_in_project(
+            &cfg,
+            &id,
+            &body.sample_id,
+            body.source_tracks,
+            body.start_beat,
+            body.end_beat,
+            body.create_sampler_track_id.as_deref(),
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(b)) => Json(json!({ "ok": true, "bounce": b })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

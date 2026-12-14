@@ -87,6 +87,18 @@ pub enum DuplexEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         library_job_id: Option<String>,
     },
+    /// Emitted when a human mic take or sample asset is ingested & analyzed in Sample Forge.
+    SampleCaptured {
+        at: DateTime<Utc>,
+        sample_id: SampleId,
+        duration_s: f64,
+        root_note: u8,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        detected_notes: Vec<String>,
+        transient_count: usize,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        note: Option<String>,
+    },
 }
 
 /// Root project document persisted as `project.json` and mutated exclusively via `AudioCommand`.
@@ -204,8 +216,11 @@ pub struct TempoPoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SampleAsset {
     pub id: SampleId,
-    /// Relative path inside project directory or absolute path to source WAV/FLAC file.
+    /// Relative path inside project directory or absolute path to cooked 48 kHz WAV file.
     pub file_path: String,
+    /// Optional immutable raw source WAV path for non-destructive `SampleOp` re-cooking.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_file_path: Option<String>,
     /// Optional `library:{job_id}` provenance reference when ingested from Imaginarium Library.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub library_ref: Option<String>,
@@ -217,6 +232,17 @@ pub struct SampleAsset {
     pub duration_s: f64,
     #[serde(default = "default_root_note")]
     pub root_note: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_pitch_hz: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_bpm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_start_frame: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_end_frame: Option<usize>,
+    /// Ordered non-destructive `SampleOp` recipe chain (serialized JSON for crate decoupling).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub recipe: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
 }

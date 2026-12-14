@@ -78,6 +78,8 @@ pub trait Backend: Send + Sync {
     async fn forge_analyze(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 2: sub-50ms single-track patch audition with temporary param overrides.
     async fn forge_audition(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Phase 3: Sample Forge & Mic Capture (ingest/inspect/recipe/auto_slice/pitch_to_midi/bounce).
+    async fn forge_sample(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
 }
@@ -1211,6 +1213,139 @@ impl Backend for LocalBackend {
         Ok(json!({ "ok": true, "audition": res }))
     }
 
+    async fn forge_sample(&self, args: &Value) -> Result<Value> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("action required"))?
+            .to_string();
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let sample_id = args["sample_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("sample_id required"))?
+            .to_string();
+        let cfg = self.cfg.clone();
+        let args_cloned = args.clone();
+        tokio::task::spawn_blocking(move || -> Result<Value> {
+            match action.as_str() {
+                "ingest" => {
+                    let source = args_cloned["source"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("source required for action=ingest"))?;
+                    let note = args_cloned["note"].as_str();
+                    let auto_trim = args_cloned["auto_trim_mic"].as_bool().unwrap_or(false);
+                    let rep = imaginarium_core::ingest_sample_to_project(
+                        &cfg,
+                        &project_id,
+                        &sample_id,
+                        source,
+                        note,
+                        auto_trim,
+                    )
+                    .map_err(|e| anyhow!(e))?;
+                    Ok(json!({ "ok": true, "sample": rep }))
+                }
+                "inspect" => {
+                    let rep =
+                        imaginarium_core::inspect_sample_in_project(&cfg, &project_id, &sample_id)
+                            .map_err(|e| anyhow!(e))?;
+                    Ok(json!({ "ok": true, "sample": rep }))
+                }
+                "recipe" => {
+                    let ops: Vec<imaginarium_core::audio_sample_forge::SampleOp> =
+                        serde_json::from_value(args_cloned["ops"].clone())
+                            .map_err(|e| anyhow!("invalid ops array: {e}"))?;
+                    let replace = args_cloned["replace"].as_bool().unwrap_or(false);
+                    let rep = imaginarium_core::apply_sample_recipe_in_project(
+                        &cfg,
+                        &project_id,
+                        &sample_id,
+                        ops,
+                        replace,
+                    )
+                    .map_err(|e| anyhow!(e))?;
+                    Ok(json!({ "ok": true, "sample": rep }))
+                }
+                "auto_slice" => {
+                    let sens = args_cloned["sensitivity"].as_f64().unwrap_or(0.5) as f32;
+                    let min_ms = args_cloned["min_slice_ms"].as_f64().unwrap_or(60.0) as f32;
+                    let choke = args_cloned["choke_group"].as_u64().map(|v| v as u8);
+                    let target_bpm = args_cloned["target_bpm"].as_f64();
+                    let kit_track = args_cloned["create_kit_track_id"].as_str();
+                    let res = imaginarium_core::auto_slice_sample_in_project(
+                        &cfg,
+                        &project_id,
+                        &sample_id,
+                        sens,
+                        min_ms,
+                        choke,
+                        target_bpm,
+                        kit_track,
+                    )
+                    .map_err(|e| anyhow!(e))?;
+                    Ok(json!({ "ok": true, "slice": res }))
+                }
+                "pitch_to_midi" => {
+                    let pattern_id = args_cloned["pattern_id"].as_str().unwrap_or("hum_melody");
+                    let opts = imaginarium_core::audio_sample_forge::HumToMidiOptions {
+                        bpm: args_cloned["bpm"].as_f64().unwrap_or(0.0),
+                        quantize_subdivision: args_cloned["quantize_subdivision"]
+                            .as_u64()
+                            .unwrap_or(4) as u8,
+                        min_note_ms: args_cloned["min_note_ms"].as_f64().unwrap_or(70.0) as f32,
+                        min_confidence: args_cloned["min_confidence"].as_f64().unwrap_or(0.25)
+                            as f32,
+                        preserve_microtiming: args_cloned["preserve_microtiming"]
+                            .as_bool()
+                            .unwrap_or(false),
+                        scale_root_midi: args_cloned["scale_root_midi"].as_u64().map(|v| v as u8),
+                        scale_kind: args_cloned["scale_kind"]
+                            .as_str()
+                            .and_then(|s| serde_json::from_value(json!(s)).ok()),
+                    };
+                    let res = imaginarium_core::pitch_to_midi_in_project(
+                        &cfg,
+                        &project_id,
+                        &sample_id,
+                        pattern_id,
+                        &opts,
+                    )
+                    .map_err(|e| anyhow!(e))?;
+                    Ok(json!({ "ok": true, "midi": res }))
+                }
+                "bounce" => {
+                    let source_tracks: Vec<String> = args_cloned["source_tracks"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let start_beat = args_cloned["start_beat"].as_f64().unwrap_or(0.0);
+                    let end_beat = args_cloned["end_beat"].as_f64().unwrap_or(4.0);
+                    let sampler_track = args_cloned["create_sampler_track_id"].as_str();
+                    let res = imaginarium_core::bounce_tracks_to_sample_in_project(
+                        &cfg,
+                        &project_id,
+                        &sample_id,
+                        source_tracks,
+                        start_beat,
+                        end_beat,
+                        sampler_track,
+                    )
+                    .map_err(|e| anyhow!(e))?;
+                    Ok(json!({ "ok": true, "bounce": res }))
+                }
+                other => Err(anyhow!("unknown forge_sample action: {other}")),
+            }
+        })
+        .await
+        .map_err(|e| anyhow!("forge sample task failed: {e}"))?
+    }
+
     async fn forge_events(&self, args: &Value) -> Result<Value> {
         let store = imaginarium_core::open_forge_store(&self.cfg).map_err(|e| anyhow!(e))?;
         let project_id = args["project_id"]
@@ -1555,6 +1690,59 @@ impl Backend for ProxyBackend {
             args.clone(),
         )
         .await
+    }
+
+    async fn forge_sample(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let sid = args["sample_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("sample_id required"))?;
+        match args["action"].as_str().unwrap_or("") {
+            "ingest" => {
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/samples/ingest"),
+                    args.clone(),
+                )
+                .await
+            }
+            "inspect" => {
+                self.get(&format!(
+                    "/v1/audio-forge/projects/{id}/samples/{sid}/inspect"
+                ))
+                .await
+            }
+            "recipe" => {
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/samples/{sid}/recipe"),
+                    args.clone(),
+                )
+                .await
+            }
+            "auto_slice" => {
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/samples/{sid}/slice"),
+                    args.clone(),
+                )
+                .await
+            }
+            "pitch_to_midi" => {
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/samples/{sid}/pitch-to-midi"),
+                    args.clone(),
+                )
+                .await
+            }
+            "bounce" => {
+                self.post(
+                    &format!("/v1/audio-forge/projects/{id}/samples/bounce"),
+                    args.clone(),
+                )
+                .await
+            }
+            other => Err(anyhow!("unknown forge_sample action: {other}")),
+        }
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {

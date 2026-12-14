@@ -2,6 +2,7 @@
 
 pub use audio_analyze;
 pub use audio_core;
+pub use audio_sample_forge;
 
 pub mod audio_analysis;
 pub mod audio_forge;
@@ -23,6 +24,7 @@ pub mod paths;
 pub mod provider;
 pub mod rate_limit;
 pub mod reviews;
+pub mod sample_forge;
 pub mod speech;
 pub mod svg_render;
 pub mod tokens;
@@ -61,6 +63,11 @@ pub use models::{
 };
 pub use provider::{MediaProvider, ProviderRouter, ProviderStatus};
 pub use rate_limit::{is_paid_upstream, RateLimiter};
+pub use sample_forge::{
+    apply_sample_recipe_in_project, auto_slice_sample_in_project,
+    bounce_tracks_to_sample_in_project, ingest_sample_to_project, inspect_sample_in_project,
+    pitch_to_midi_in_project, upload_mic_audio_to_project, ForgeBounceResult, ForgeSliceResult,
+};
 pub use speech::SpeechGenerateRequest;
 pub use svg_render::{
     detect_svg_renderer, render_svg_to_library, SvgPreset, SvgRenderRequest, SvgRendererStatus,

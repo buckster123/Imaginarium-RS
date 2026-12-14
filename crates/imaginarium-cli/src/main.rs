@@ -805,6 +805,94 @@ enum ForgeCmd {
         pattern_id: String,
         out_file: PathBuf,
     },
+    /// Sample Forge & Mic Capture (ingest, inspect, recipe, slice, pitch-to-midi, bounce)
+    Sample {
+        #[command(subcommand)]
+        cmd: ForgeSampleCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ForgeSampleCmd {
+    /// Ingest a library:{job_id} asset or local audio/video file into a project's Sample Vault
+    Ingest {
+        project_id: String,
+        sample_id: String,
+        source: String,
+        /// Auto-apply StripSilence + 75 Hz HighPass + -1 dBFS Normalize (ideal for mic takes)
+        #[arg(long)]
+        mic_trim: bool,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect pitch, root MIDI, BPM, transients, and loudness of a project sample
+    Inspect {
+        project_id: String,
+        sample_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Non-destructively apply SampleOp JSON array (inline JSON or @file.json)
+    Recipe {
+        project_id: String,
+        sample_id: String,
+        payload: String,
+        /// Replace existing recipe chain instead of appending
+        #[arg(long)]
+        replace: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Auto-slice a sample with STFT spectral-flux slicer (+ optional BPM warp & SlicedKit track)
+    Slice {
+        project_id: String,
+        sample_id: String,
+        #[arg(long, default_value_t = 0.5)]
+        sensitivity: f32,
+        #[arg(long, default_value_t = 60.0)]
+        min_ms: f32,
+        #[arg(long)]
+        choke_group: Option<u8>,
+        #[arg(long)]
+        target_bpm: Option<f64>,
+        #[arg(long)]
+        kit_track: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Convert a hummed melody / vocal sample into a quantized MIDI Pattern via pitch-core
+    PitchToMidi {
+        project_id: String,
+        sample_id: String,
+        #[arg(long, default_value = "hum_melody")]
+        pattern: String,
+        #[arg(long, default_value_t = 0.0)]
+        bpm: f64,
+        #[arg(long, default_value_t = 4)]
+        subdiv: u8,
+        #[arg(long)]
+        microtiming: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Bounce selected tracks into a new SampleAsset (+ optional playable chromatic Sampler track)
+    Bounce {
+        project_id: String,
+        target_sample_id: String,
+        /// Comma-separated source track IDs (omit to bounce master mix)
+        #[arg(long)]
+        tracks: Option<String>,
+        #[arg(long, default_value_t = 0.0)]
+        start_beat: f64,
+        #[arg(long, default_value_t = 4.0)]
+        end_beat: f64,
+        #[arg(long)]
+        sampler_track: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2550,6 +2638,203 @@ async fn main() -> Result<()> {
                         out_file.display()
                     );
                 }
+                ForgeCmd::Sample { cmd: scmd } => match scmd {
+                    ForgeSampleCmd::Ingest {
+                        project_id,
+                        sample_id,
+                        source,
+                        mic_trim,
+                        note,
+                        json,
+                    } => {
+                        let rep = imaginarium_core::ingest_sample_to_project(
+                            &cfg,
+                            project_id,
+                            sample_id,
+                            source,
+                            note.as_deref(),
+                            *mic_trim,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&rep)?);
+                        } else {
+                            println!(
+                                "ingested '{}' dur={:.2}s root=MIDI {} ({:?} Hz) bpm={:?} transients={} notes={:?}",
+                                rep.sample_id,
+                                rep.duration_s,
+                                rep.recommended_root_midi,
+                                rep.detected_pitch_hz,
+                                rep.estimated_bpm,
+                                rep.transient_count,
+                                rep.detected_notes
+                            );
+                        }
+                    }
+                    ForgeSampleCmd::Inspect {
+                        project_id,
+                        sample_id,
+                        json,
+                    } => {
+                        let rep = imaginarium_core::inspect_sample_in_project(
+                            &cfg, project_id, sample_id,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&rep)?);
+                        } else {
+                            println!(
+                                "sample '{}' dur={:.2}s peak={:.1}dBFS LUFS={:.1} root={} pitch={:?}Hz bpm={:?} slices={}",
+                                rep.sample_id,
+                                rep.duration_s,
+                                rep.peak_dbfs,
+                                rep.integrated_lufs,
+                                rep.recommended_root_midi,
+                                rep.detected_pitch_hz,
+                                rep.estimated_bpm,
+                                rep.transient_count
+                            );
+                        }
+                    }
+                    ForgeSampleCmd::Recipe {
+                        project_id,
+                        sample_id,
+                        payload,
+                        replace,
+                        json,
+                    } => {
+                        let raw_json = if let Some(path) = payload.strip_prefix('@') {
+                            std::fs::read_to_string(path)
+                                .with_context(|| format!("read recipe file {path}"))?
+                        } else if std::path::Path::new(payload).exists() {
+                            std::fs::read_to_string(payload)
+                                .with_context(|| format!("read recipe file {payload}"))?
+                        } else {
+                            payload.clone()
+                        };
+                        let trimmed = raw_json.trim();
+                        let ops: Vec<imaginarium_core::audio_sample_forge::SampleOp> =
+                            if trimmed.starts_with('[') {
+                                serde_json::from_str(trimmed)
+                                    .with_context(|| "parse SampleOp JSON array")?
+                            } else {
+                                vec![serde_json::from_str(trimmed)
+                                    .with_context(|| "parse SampleOp JSON object")?]
+                            };
+                        let rep = imaginarium_core::apply_sample_recipe_in_project(
+                            &cfg, project_id, sample_id, ops, *replace,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&rep)?);
+                        } else {
+                            println!(
+                                "cooked '{}' dur={:.2}s peak={:.1}dBFS root={} loop={:?}",
+                                rep.sample_id,
+                                rep.duration_s,
+                                rep.peak_dbfs,
+                                rep.recommended_root_midi,
+                                rep.loop_points
+                            );
+                        }
+                    }
+                    ForgeSampleCmd::Slice {
+                        project_id,
+                        sample_id,
+                        sensitivity,
+                        min_ms,
+                        choke_group,
+                        target_bpm,
+                        kit_track,
+                        json,
+                    } => {
+                        let res = imaginarium_core::auto_slice_sample_in_project(
+                            &cfg,
+                            project_id,
+                            sample_id,
+                            *sensitivity,
+                            *min_ms,
+                            *choke_group,
+                            *target_bpm,
+                            kit_track.as_deref(),
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "sliced '{}' -> {} slices (warped_bpm={:?}, kit_track={:?})",
+                                res.sample_id, res.slice_count, res.warped_to_bpm, res.kit_track_id
+                            );
+                        }
+                    }
+                    ForgeSampleCmd::PitchToMidi {
+                        project_id,
+                        sample_id,
+                        pattern,
+                        bpm,
+                        subdiv,
+                        microtiming,
+                        json,
+                    } => {
+                        let opts = imaginarium_core::audio_sample_forge::HumToMidiOptions {
+                            bpm: *bpm,
+                            quantize_subdivision: *subdiv,
+                            preserve_microtiming: *microtiming,
+                            ..Default::default()
+                        };
+                        let res = imaginarium_core::pitch_to_midi_in_project(
+                            &cfg, project_id, sample_id, pattern, &opts,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "pitch-to-MIDI '{}' -> pattern '{}' ({} notes: {:?})",
+                                sample_id,
+                                res.pattern.id,
+                                res.pattern.events.len(),
+                                res.note_names
+                            );
+                        }
+                    }
+                    ForgeSampleCmd::Bounce {
+                        project_id,
+                        target_sample_id,
+                        tracks,
+                        start_beat,
+                        end_beat,
+                        sampler_track,
+                        json,
+                    } => {
+                        let source_tracks: Vec<String> = tracks
+                            .as_deref()
+                            .map(|s| {
+                                s.split(',')
+                                    .map(str::trim)
+                                    .filter(|x| !x.is_empty())
+                                    .map(str::to_string)
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        let res = imaginarium_core::bounce_tracks_to_sample_in_project(
+                            &cfg,
+                            project_id,
+                            target_sample_id,
+                            source_tracks,
+                            *start_beat,
+                            *end_beat,
+                            sampler_track.as_deref(),
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "bounced '{}' dur={:.2}s root=MIDI {} sampler_track={:?}",
+                                res.sample_id,
+                                res.inspect.duration_s,
+                                res.inspect.recommended_root_midi,
+                                res.sampler_track_id
+                            );
+                        }
+                    }
+                },
             }
         }
         Commands::Craft(ref cmd) => {
