@@ -100,6 +100,119 @@ export const api = {
     const t = getToken()
     return t ? `/v1/reviews/events?token=${encodeURIComponent(t)}` : '/v1/reviews/events'
   },
+  reviewCreate: (body) =>
+    request('/v1/reviews', { method: 'POST', body: JSON.stringify(body) }),
+
+  // Imaginarium Audio Forge (Phases 1–6)
+  forgeProjects: () => request('/v1/audio-forge/projects'),
+  forgeCreateProject: (body) =>
+    request('/v1/audio-forge/projects', { method: 'POST', body: JSON.stringify(body) }),
+  forgeProject: (id) => request(`/v1/audio-forge/projects/${encodeURIComponent(id)}`),
+  forgeCommands: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/commands`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeCheckpoints: (id) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/checkpoints`),
+  forgeCreateCheckpoint: (id, label) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/checkpoints`, {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+  forgeRollbackCheckpoint: (id, chkId) =>
+    request(
+      `/v1/audio-forge/projects/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(chkId)}/rollback`,
+      { method: 'POST', body: '{}' }
+    ),
+  forgeRender: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/render`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeAnalyze: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/analyze`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeAudition: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/audition`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeEvents: (id, unreadOnly = false, markRead = false) =>
+    request(
+      `/v1/audio-forge/projects/${encodeURIComponent(id)}/events?unread_only=${unreadOnly}&mark_read=${markRead}`
+    ),
+  forgeSynths: () => request('/v1/audio-forge/synths'),
+  forgeSynthManifest: (modelId) =>
+    request(`/v1/audio-forge/synths/${encodeURIComponent(modelId)}/manifest`),
+  forgeSynthPresets: (modelId) =>
+    request(`/v1/audio-forge/synths/${encodeURIComponent(modelId)}/presets`),
+  forgeSynthMorph: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/synths/morph`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeSynthEvalDsp: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/synths/eval-dsp`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeClapScan: (dirs = []) => {
+    const qs = dirs.length ? `?dirs=${encodeURIComponent(dirs.join(','))}` : ''
+    return request(`/v1/audio-forge/clap/scan${qs}`)
+  },
+  forgeClapInspect: (plugin_path, plugin_id) =>
+    request('/v1/audio-forge/clap/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ plugin_path, plugin_id }),
+    }),
+  forgeSampleIngest: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/ingest`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeSampleUploadMic: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/upload-mic`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeSampleInspect: (id, sampleId) =>
+    request(
+      `/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/${encodeURIComponent(sampleId)}/inspect`
+    ),
+  forgeSampleRecipe: (id, sampleId, body) =>
+    request(
+      `/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/${encodeURIComponent(sampleId)}/recipe`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  forgeSampleSlice: (id, sampleId, body) =>
+    request(
+      `/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/${encodeURIComponent(sampleId)}/slice`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  forgeSamplePitchToMidi: (id, sampleId, body) =>
+    request(
+      `/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/${encodeURIComponent(sampleId)}/pitch-to-midi`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+  forgeSampleBounce: (id, body) =>
+    request(`/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/bounce`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  forgeSampleAudioUrl: (id, sampleId) => {
+    const base = `/v1/audio-forge/projects/${encodeURIComponent(id)}/samples/${encodeURIComponent(sampleId)}/audio`
+    const t = getToken()
+    return t ? `${base}?token=${encodeURIComponent(t)}` : base
+  },
+  forgeWsUrl: (id) => {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const t = getToken()
+    const base = `${proto}//${window.location.host}/ws/audio/${encodeURIComponent(id)}`
+    return t ? `${base}?token=${encodeURIComponent(t)}` : base
+  },
 }
 
 /** Build an authenticated library content URL with optional multi-asset index. */

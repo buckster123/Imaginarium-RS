@@ -110,6 +110,10 @@ pub fn api_router(state: AppState) -> Router {
             get(forge_sample_inspect),
         )
         .route(
+            "/v1/audio-forge/projects/{id}/samples/{sample_id}/audio",
+            get(forge_sample_audio),
+        )
+        .route(
             "/v1/audio-forge/projects/{id}/samples/{sample_id}/recipe",
             post(forge_sample_recipe),
         )
@@ -148,6 +152,7 @@ pub fn api_router(state: AppState) -> Router {
             "/v1/audio-forge/projects/{id}/events",
             get(forge_project_events),
         )
+        .route("/ws/audio/{id}", get(crate::forge_ws::ws_audio_forge))
         .route("/v1/reviews/events", get(reviews_events))
         .route("/v1/reviews/{id}", get(reviews_get).delete(reviews_delete))
         .route("/v1/reviews/{id}/decide", post(reviews_decide))
@@ -2112,13 +2117,26 @@ async fn forge_project_commands(
         Ok(s) => s,
         Err(e) => return client_err(e),
     };
+    let actor_label = match body.actor {
+        imaginarium_core::audio_core::Actor::Human => "human",
+        imaginarium_core::audio_core::Actor::Agent => "agent",
+    };
     match store.apply_commands(&id, body.actor, body.commands) {
-        Ok((project, outcomes)) => Json(json!({
-            "ok": true,
-            "outcomes": outcomes,
-            "project": project,
-        }))
-        .into_response(),
+        Ok((project, outcomes)) => {
+            crate::forge_ws::broadcast_forge_project_delta(
+                &state,
+                &id,
+                actor_label,
+                &project,
+                json!(outcomes),
+            );
+            Json(json!({
+                "ok": true,
+                "outcomes": outcomes,
+                "project": project,
+            }))
+            .into_response()
+        }
         Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -2158,7 +2176,16 @@ async fn forge_checkpoint_rollback(
         Err(e) => return client_err(e),
     };
     match store.rollback_checkpoint(&id, &chk_id) {
-        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Ok(project) => {
+            crate::forge_ws::broadcast_forge_project_delta(
+                &state,
+                &id,
+                "rollback",
+                &project,
+                json!([]),
+            );
+            Json(json!({ "ok": true, "project": project })).into_response()
+        }
         Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
@@ -2182,6 +2209,7 @@ async fn forge_project_render(
     let include_analysis = body.analyze;
     let include_spectrogram = body.spectrogram;
     let note = body.note;
+    let pid_for_ws = id.clone();
     let res = tokio::task::spawn_blocking(move || {
         imaginarium_core::render_project_to_library_with_analysis(
             &cfg,
@@ -2196,7 +2224,19 @@ async fn forge_project_render(
     })
     .await;
     match res {
-        Ok(Ok(report)) => Json(json!({ "ok": true, "render": report })).into_response(),
+        Ok(Ok(report)) => {
+            crate::forge_ws::broadcast_forge_frame(
+                &state,
+                &pid_for_ws,
+                json!({
+                    "type": "telemetry",
+                    "project_id": pid_for_ws,
+                    "telemetry": report.telemetry,
+                    "render": report,
+                }),
+            );
+            Json(json!({ "ok": true, "render": report })).into_response()
+        }
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -2480,6 +2520,43 @@ async fn forge_sample_inspect(
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
+}
+
+async fn forge_sample_audio(
+    State(state): State<AppState>,
+    Path((id, sample_id)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let store = match imaginarium_core::open_forge_store(&state.cfg) {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    let project = match store.load_project(&id) {
+        Ok(p) => p,
+        Err(e) => return err_response(StatusCode::NOT_FOUND, e.to_string()),
+    };
+    let Some(asset) = project.sample_vault.get(&sample_id) else {
+        return err_response(
+            StatusCode::NOT_FOUND,
+            format!("sample '{sample_id}' not found in project '{id}'"),
+        );
+    };
+    let p = std::path::PathBuf::from(&asset.file_path);
+    let full = if p.is_absolute() {
+        p
+    } else {
+        match store.project_dir(&id) {
+            Ok(dir) => dir.join(p),
+            Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        }
+    };
+    if !full.is_file() {
+        return err_response(StatusCode::NOT_FOUND, "sample audio file missing on disk");
+    }
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    stream_file_range(&full, "audio/wav", range).await
 }
 
 async fn forge_sample_recipe(

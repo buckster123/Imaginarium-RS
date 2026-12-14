@@ -160,6 +160,10 @@ fn required_scope(path: &str, method: &str) -> TokenScope {
     if path.starts_with("/v1/tokens") {
         return TokenScope::Admin;
     }
+    // Live Audio Forge WebSocket accepts mutating AudioCommands, so GET upgrade requires Write.
+    if path.starts_with("/ws/audio/") {
+        return TokenScope::Write;
+    }
     if method.eq_ignore_ascii_case("GET") || method.eq_ignore_ascii_case("HEAD") {
         return TokenScope::Read;
     }
@@ -210,6 +214,7 @@ mod tests {
             TokenScope::Write
         );
         assert_eq!(required_scope("/v1/tokens", "POST"), TokenScope::Admin);
+        assert_eq!(required_scope("/ws/audio/01ABC", "GET"), TokenScope::Write);
     }
 
     #[test]
@@ -231,5 +236,6 @@ mod tests {
         assert!(!is_lan_review_route("/v1/tokens", "GET"));
         assert!(!is_lan_review_route("/v1/models", "GET"));
         assert!(!is_lan_review_route("/v1/library/01ABC/content", "GET"));
+        assert!(!is_lan_review_route("/ws/audio/01ABC", "GET"));
     }
 }

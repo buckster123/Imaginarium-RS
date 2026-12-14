@@ -87,6 +87,11 @@
           @done="onJob"
           @busy="onBusy"
         />
+        <ForgeShell
+          v-if="tab === 'forge'"
+          :initial-project-id="initialForgeProjectId"
+          @busy="onBusy"
+        />
         <CraftShell
           v-show="tab === 'craft'"
           :chain-payload="craftChain"
@@ -119,6 +124,7 @@ import ImageStudio from './components/ImageStudio.vue'
 import VideoStudio from './components/VideoStudio.vue'
 import VoiceStudio from './components/VoiceStudio.vue'
 import AudioStudio from './components/AudioStudio.vue'
+import ForgeShell from './components/ForgeShell.vue'
 import CraftShell from './components/CraftShell.vue'
 import ScreeningRoom from './components/ScreeningRoom.vue'
 import JobBoard from './components/JobBoard.vue'
@@ -131,6 +137,7 @@ const tabs = [
   { id: 'video', label: 'Video', icon: '▶' },
   { id: 'voice', label: 'Voice', icon: '🎙' },
   { id: 'audio', label: 'Audio', icon: '🎵' },
+  { id: 'forge', label: 'Audio Forge', icon: '🎛' },
   { id: 'craft', label: 'Craft', icon: '✎' },
   { id: 'screening', label: 'Screening', icon: '🎬' },
   { id: 'library', label: 'Library', icon: '⊞' },
@@ -143,6 +150,7 @@ const screeningOnly = ref(false)
 const showUnlockGate = ref(false)
 const pendingReviews = ref(0)
 const initialReviewId = ref('')
+const initialForgeProjectId = ref('')
 const tab = ref('image')
 const healthLabel = ref('…')
 const providers = ref([])
@@ -199,6 +207,11 @@ async function tryAuth() {
   if (match) {
     tab.value = 'screening'
     if (match[1]) initialReviewId.value = match[1]
+  }
+  const forgeMatch = hash.match(/^#\/forge(?:\/([A-Za-z0-9_-]+))?/)
+  if (forgeMatch) {
+    tab.value = 'forge'
+    if (forgeMatch[1]) initialForgeProjectId.value = forgeMatch[1]
   }
   if (!getToken()) {
     try {
