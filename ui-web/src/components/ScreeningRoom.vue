@@ -68,6 +68,15 @@
         </div>
         <div class="sr-stage-tools">
           <button
+            v-if="videoItems.length >= 2"
+            class="btn btn-sm"
+            :class="abMode ? 'sr-ab-btn active' : 'btn-ghost sr-ab-btn'"
+            @click="toggleAbMode"
+            title="Side-by-side synced playback for comparing two video cuts (e.g. v2 vs v3)"
+          >
+            {{ abMode ? '✕ Exit A/B' : '⇄ A/B Sync' }}
+          </button>
+          <button
             v-if="playingItemId"
             class="btn btn-sm btn-ghost"
             @click="stopAllMedia"
@@ -80,6 +89,111 @@
           </label>
         </div>
       </header>
+
+      <!-- Side-by-Side Synced A/B Video Compare Stage -->
+      <section v-if="abMode && videoItems.length >= 2" class="sr-ab-stage">
+        <div class="sr-ab-bar">
+          <div class="sr-ab-selectors">
+            <label class="sr-ab-sel">
+              <span class="sr-ab-tag a">A</span>
+              <select v-model="abIdA" @change="resetAbSync">
+                <option v-for="v in videoItems" :key="v.id" :value="v.id">{{ v.label }}</option>
+              </select>
+            </label>
+            <span class="sr-ab-vs">vs</span>
+            <label class="sr-ab-sel">
+              <span class="sr-ab-tag b">B</span>
+              <select v-model="abIdB" @change="resetAbSync">
+                <option v-for="v in videoItems" :key="v.id" :value="v.id">{{ v.label }}</option>
+              </select>
+            </label>
+          </div>
+          <div class="sr-ab-transport">
+            <button class="btn btn-sm sr-ab-play" @click="toggleAbPlay">
+              {{ abPlaying ? '⏸ Pause Both' : '▶ Play Both' }}
+            </button>
+            <button class="btn btn-sm btn-ghost" @click="seekAb(0)" title="Restart both at 0:00">⏮ 0:00</button>
+            <button
+              class="btn btn-sm btn-ghost"
+              :class="{ 'sr-ab-audio-on': abAudioSource === 'a' }"
+              @click="setAbAudio('a')"
+              title="Listen to A audio only (mutes B)"
+            >
+              🔊 Hear A
+            </button>
+            <button
+              class="btn btn-sm btn-ghost"
+              :class="{ 'sr-ab-audio-on': abAudioSource === 'b' }"
+              @click="setAbAudio('b')"
+              title="Listen to B audio only (mutes A)"
+            >
+              🔊 Hear B
+            </button>
+          </div>
+        </div>
+
+        <div class="sr-ab-scrub">
+          <span class="sr-ab-time">{{ formatMmss(abTime) }}</span>
+          <input
+            type="range"
+            min="0"
+            :max="abDuration || 1"
+            step="0.04"
+            :value="abTime"
+            @input="seekAb(Number($event.target.value))"
+          />
+          <span class="sr-ab-time">{{ formatMmss(abDuration) }}</span>
+        </div>
+
+        <div class="sr-ab-grid">
+          <div class="sr-ab-pane" v-if="abItemA">
+            <div class="sr-ab-pane-head">
+              <span><strong class="sr-ab-tag a">A</strong> {{ abItemA.label }}</span>
+              <button
+                class="sr-pick-btn"
+                :class="{ picked: isPicked(abItemA.id) }"
+                @click="togglePick(abItemA.id)"
+              >
+                {{ isPicked(abItemA.id) ? '★ Picked A' : '☆ Pick A' }}
+              </button>
+            </div>
+            <video
+              ref="abVideoA"
+              preload="metadata"
+              :loop="loopVideo"
+              :muted="abAudioSource !== 'a'"
+              class="sr-video sr-ab-video"
+              :src="authedReviewUrl(abItemA.content_url)"
+              @loadedmetadata="onAbMeta"
+              @timeupdate="onAbTimeUpdate"
+              @ended="abPlaying = false"
+              @click="toggleAbPlay"
+            ></video>
+          </div>
+          <div class="sr-ab-pane" v-if="abItemB">
+            <div class="sr-ab-pane-head">
+              <span><strong class="sr-ab-tag b">B</strong> {{ abItemB.label }}</span>
+              <button
+                class="sr-pick-btn"
+                :class="{ picked: isPicked(abItemB.id) }"
+                @click="togglePick(abItemB.id)"
+              >
+                {{ isPicked(abItemB.id) ? '★ Picked B' : '☆ Pick B' }}
+              </button>
+            </div>
+            <video
+              ref="abVideoB"
+              preload="metadata"
+              :loop="loopVideo"
+              :muted="abAudioSource !== 'b'"
+              class="sr-video sr-ab-video"
+              :src="authedReviewUrl(abItemB.content_url)"
+              @loadedmetadata="onAbMeta"
+              @click="toggleAbPlay"
+            ></video>
+          </div>
+        </div>
+      </section>
 
       <!-- Group Filter Pills -->
       <div class="sr-groups" v-if="groups.length > 1">
@@ -293,6 +407,15 @@ const playingItemId = ref('')
 const loopVideo = ref(true)
 const lightboxItem = ref(null)
 const chimeEnabled = ref(localStorage.getItem('imaginarium_screening_chime') !== 'off')
+const abMode = ref(false)
+const abIdA = ref('')
+const abIdB = ref('')
+const abPlaying = ref(false)
+const abAudioSource = ref('a')
+const abTime = ref(0)
+const abDuration = ref(0)
+const abVideoA = ref(null)
+const abVideoB = ref(null)
 
 let eventSource = null
 let activeMediaEl = null
@@ -307,6 +430,106 @@ watch(pendingCount, (n) => emit('pending-count', n), { immediate: true })
 const hasVideo = computed(() =>
   Boolean(active.value?.items?.some((it) => it.kind === 'video'))
 )
+const videoItems = computed(() =>
+  (active.value?.items || []).filter((it) => it.kind === 'video' && it.content_url)
+)
+const abItemA = computed(() => videoItems.value.find((it) => it.id === abIdA.value) || videoItems.value[0] || null)
+const abItemB = computed(() => videoItems.value.find((it) => it.id === abIdB.value) || videoItems.value[1] || videoItems.value[0] || null)
+
+function formatMmss(sec) {
+  const s = Math.max(0, Math.floor(sec || 0))
+  const m = Math.floor(s / 60)
+  const r = s % 60
+  return `${m}:${String(r).padStart(2, '0')}`
+}
+
+function toggleAbMode() {
+  stopAllMedia()
+  abMode.value = !abMode.value
+  abPlaying.value = false
+  if (abMode.value && videoItems.value.length >= 2) {
+    abIdA.value = videoItems.value[0].id
+    abIdB.value = videoItems.value[1].id
+    abTime.value = 0
+    abDuration.value = 0
+  }
+}
+
+function resetAbSync() {
+  abPlaying.value = false
+  abTime.value = 0
+  for (const el of [abVideoA.value, abVideoB.value]) {
+    if (el) {
+      try {
+        el.pause()
+        el.currentTime = 0
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function onAbMeta() {
+  const dA = abVideoA.value?.duration || 0
+  const dB = abVideoB.value?.duration || 0
+  abDuration.value = Math.max(Number.isFinite(dA) ? dA : 0, Number.isFinite(dB) ? dB : 0)
+}
+
+function onAbTimeUpdate() {
+  const a = abVideoA.value
+  const b = abVideoB.value
+  if (!a) return
+  abTime.value = a.currentTime || 0
+  if (b && abPlaying.value && Math.abs((b.currentTime || 0) - a.currentTime) > 0.14) {
+    try {
+      b.currentTime = a.currentTime
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function toggleAbPlay() {
+  const a = abVideoA.value
+  const b = abVideoB.value
+  if (!a || !b) return
+  if (abPlaying.value) {
+    a.pause()
+    b.pause()
+    abPlaying.value = false
+  } else {
+    try {
+      b.currentTime = a.currentTime
+    } catch {
+      /* ignore */
+    }
+    a.muted = abAudioSource.value !== 'a'
+    b.muted = abAudioSource.value !== 'b'
+    Promise.all([a.play().catch(() => {}), b.play().catch(() => {})]).then(() => {
+      abPlaying.value = !a.paused
+    })
+  }
+}
+
+function seekAb(sec) {
+  abTime.value = sec
+  for (const el of [abVideoA.value, abVideoB.value]) {
+    if (el) {
+      try {
+        el.currentTime = sec
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+}
+
+function setAbAudio(which) {
+  abAudioSource.value = which
+  if (abVideoA.value) abVideoA.value.muted = which !== 'a'
+  if (abVideoB.value) abVideoB.value.muted = which !== 'b'
+}
 
 const groups = computed(() => {
   if (!active.value) return []
@@ -383,6 +606,8 @@ function togglePick(id) {
 
 function selectReview(id) {
   stopAllMedia()
+  abMode.value = false
+  abPlaying.value = false
   activeId.value = id
   activeGroup.value = '__all__'
   const rec = reviews.value.find((r) => r.review_id === id)
@@ -425,6 +650,16 @@ function stopAllMedia() {
     }
     activeMediaEl = null
   }
+  for (const el of [abVideoA.value, abVideoB.value]) {
+    if (el) {
+      try {
+        el.pause()
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  abPlaying.value = false
   playingItemId.value = ''
 }
 
@@ -1146,7 +1381,124 @@ onUnmounted(() => {
   border-radius: var(--radius);
 }
 
+.sr-ab-btn.active {
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid var(--gold-dim);
+}
+.sr-ab-stage {
+  background: rgba(13, 18, 28, 0.88);
+  border: 1px solid var(--gold-dim);
+  border-radius: var(--radius);
+  padding: 0.85rem 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+.sr-ab-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+.sr-ab-selectors,
+.sr-ab-transport {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+.sr-ab-sel {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+.sr-ab-sel select {
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 0.3rem 0.55rem;
+  font-size: 0.84rem;
+  max-width: 240px;
+}
+.sr-ab-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 0.75rem;
+  font-weight: 800;
+}
+.sr-ab-tag.a {
+  background: rgba(231, 189, 98, 0.22);
+  color: var(--gold);
+  border: 1px solid var(--gold-dim);
+}
+.sr-ab-tag.b {
+  background: rgba(110, 211, 232, 0.2);
+  color: #6ed3e8;
+  border: 1px solid rgba(110, 211, 232, 0.45);
+}
+.sr-ab-vs {
+  color: var(--muted);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+.sr-ab-play {
+  background: linear-gradient(135deg, #e7bd62, #b88425);
+  color: #161005;
+  font-weight: 700;
+  border: none;
+}
+.sr-ab-audio-on {
+  background: rgba(115, 183, 255, 0.16);
+  color: var(--accent);
+  border-color: rgba(115, 183, 255, 0.45);
+}
+.sr-ab-scrub {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.sr-ab-scrub input[type='range'] {
+  flex: 1;
+  accent-color: var(--gold);
+}
+.sr-ab-time {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--muted);
+  min-width: 38px;
+}
+.sr-ab-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+.sr-ab-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+.sr-ab-pane-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.86rem;
+}
+.sr-ab-video {
+  cursor: pointer;
+}
+
 @media (max-width: 860px) {
+  .sr-ab-grid {
+    grid-template-columns: 1fr;
+  }
   .sr-shell {
     grid-template-columns: 1fr;
   }

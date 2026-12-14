@@ -911,7 +911,7 @@ struct BlenderRenderArgs {
     /// Spawn a grounded 1.75m articulated humanoid mannequin at world origin for motion_guide / H3 Ref2VA
     #[arg(long)]
     subject_proxy: bool,
-    /// Beat-synced procedural choreography for motion_guide (stage_sway_sing|groove_step|spin_360|walk_forward|walk_away_ots|dj_deck_groove)
+    /// Beat-synced procedural choreography for motion_guide (stage_sway_sing|groove_step|spin_360|walk_forward|walk_away_ots|dj_deck_groove|club_shuffle|liquid_arms|drop_headnod_deck|vinyl_cue_lean|crowd_hands_up|slow_trance_sway|shoulder_groove_turn)
     #[arg(long)]
     choreo_motion: Option<String>,
     /// Directional key-light azimuth in degrees for motion_guide (-45=camera-left, 45=camera-right)
