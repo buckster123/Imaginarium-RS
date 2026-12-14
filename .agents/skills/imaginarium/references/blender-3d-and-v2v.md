@@ -39,6 +39,13 @@
        - `spin_360` — weighted 360° pivot timed to phrase peak (pair with `hero_rear34`!)
        - `walk_forward` / `walk_away_ots` — grounded walk cycle + OTS shoulder glance (`hero_rear34`)
        - `dj_deck_groove` — DJ console plinth with twin platters + mixer, hands riding decks & beat-locked head/shoulder groove (built for DJ MC!)
+       - `club_shuffle` — snappy lateral Melbourne/house shuffle footwork, alternating high-knee kicks & counter-pumping forearms
+       - `liquid_arms` — hypnotic rave sine-wave arm ripple passing left hand → shoulders → chest → right hand with trance torso undulation
+       - `drop_headnod_deck` — heavy peak-drop DJ booth headbang with left hand slamming fader & right arm pumping skyward on beat peaks
+       - `vinyl_cue_lean` — intimate nocturnal DJ booth lean with left hand cupping headphone to ear while right hand cues the vinyl platter
+       - `crowd_hands_up` — euphoric 4-on-the-floor V-raised arms pulsing skyward on every kick
+       - `slow_trance_sway` — dreamy half-time pendulum sway with wide sweeping wrist arcs (bridges & ~89 BPM downtempo tracks)
+       - `shoulder_groove_turn` — rhythmic alternating shoulder pops with stylish 68° half-turn glances locked back toward camera
    - **Align lighting & lens to `<Picture N>`:** Pass `key_light_azimuth_deg` (`-45.0` = camera-left, `45.0` = camera-right, `0.0` = frontal) and `lens_mm` (`35.0` / `50.0`) so Blender `workbench` and `eevee` shading matches your environment plate.
    - **Respect the `21:9` vertical safe zone (`safe_zone_21_9: true`):** Automatically computes camera distance from `lens_mm` so the full 1.75m mannequin sits inside the **middle ~78% vertical band** of a `16:9` (`1344×768`) render, preventing head or boot clipping when center-cropping to `1456×624` (`21:9`).
    - **Half-res `ref_video` VRAM tip on solo `96 GB` Blackwell:** Downscaling a `13–14s` `motion_guide` MP4 to `768×336` (`21:9`) or `672×384` (`16:9`) before passing `--ref-video` to `FastH3-Omni` cuts conditioning tokens by `4×` (~3–5 GiB VRAM saved) with zero loss in orbit/motion fidelity.

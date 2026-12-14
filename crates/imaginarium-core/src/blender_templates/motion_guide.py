@@ -203,8 +203,8 @@ def build_subject_proxy(scene, style, palette, choreo_motion):
         bpy.ops.mesh.primitive_cube_add(size=1.0)
         _attach_part(bpy.context.active_object, kn, accent_mat, (0.0, -0.045, -0.405), (0.095, 0.24, 0.09))
 
-    # Optional DJ console / modular deck plinth for dj_deck_groove
-    if choreo_motion == "dj_deck_groove":
+    # Optional DJ console / modular deck plinth for DJ-booth choreography moves
+    if choreo_motion in ("dj_deck_groove", "drop_headnod_deck", "vinyl_cue_lean"):
         console_mat = common.make_pbr_mat("DjConsoleMat", (0.10, 0.12, 0.15), metallic=0.35, roughness=0.42)
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, -0.48, 0.46))
         plinth = bpy.context.active_object
@@ -389,6 +389,143 @@ def animate_subject_proxy(rig, params, frames, fps, choreo_motion, speed, intens
             insert(rig["hip_r"], f, rot=(-kb, math.radians(-4.0), 0.0))
             insert(rig["knee_r"], f, rot=(1.65 * kb, 0.0, 0.0))
 
+        elif motion == "club_shuffle":
+            # Crisp Melbourne/house shuffle: snappy lateral glide, alternating high-knee heel-toe kicks, counter-pumping arms!
+            lat = math.sin(phi * 0.5) * 0.28 * amp
+            l_kick = max(0.0, math.sin(phi))
+            r_kick = max(0.0, -math.sin(phi))
+            bounce = -0.042 * abs(math.sin(phi)) * amp
+            insert(rig["root"], f, (lat, 0.0, 0.0), (0.0, 0.0, math.radians(16.0) * math.cos(phi * 0.5)))
+            insert(rig["pelvis"], f, (0.0, 0.0, 0.90 + bounce), (0.0, math.radians(-8.0) * math.sin(phi), math.radians(14.0) * math.sin(phi)))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(8.0 + 6.0 * p), math.radians(7.0) * math.sin(phi), math.radians(-16.0) * math.sin(phi)))
+            insert(rig["head"], f, rot=(math.radians(9.0 * p), 0.0, math.radians(10.0) * math.sin(phi * 0.5)))
+            insert(rig["shoulder_l"], f, rot=(math.radians(-(24.0 + 52.0 * r_kick * amp)), a_roll + math.radians(24.0 * l_kick), 0.0))
+            insert(rig["elbow_l"], f, rot=(math.radians(-(52.0 + 34.0 * r_kick)), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-(24.0 + 52.0 * l_kick * amp)), -(a_roll + math.radians(24.0 * r_kick)), 0.0))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(52.0 + 34.0 * l_kick)), 0.0, 0.0))
+            insert(rig["hip_l"], f, rot=(math.radians(-(10.0 + 36.0 * l_kick * amp)), math.radians(7.0), 0.0))
+            insert(rig["knee_l"], f, rot=(math.radians(18.0 + 48.0 * l_kick * amp), 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(math.radians(-(10.0 + 36.0 * r_kick * amp)), math.radians(-7.0), 0.0))
+            insert(rig["knee_r"], f, rot=(math.radians(18.0 + 48.0 * r_kick * amp), 0.0, 0.0))
+
+        elif motion == "liquid_arms":
+            # Hypnotic rave liquid-wave passing smoothly from left hand -> shoulders -> chest -> right hand!
+            w0 = math.sin(phi * 0.5)
+            w1 = math.sin(phi * 0.5 - 0.85)
+            w2 = math.sin(phi * 0.5 - 1.70)
+            w3 = math.sin(phi * 0.5 - 2.55)
+            insert(rig["root"], f, (math.sin(phi * 0.25) * 0.12 * amp, 0.0, 0.0), (0.0, 0.0, math.radians(8.0) * w1))
+            insert(rig["pelvis"], f, (0.0, 0.0, 0.90 - 0.022 * p * amp), (0.0, math.radians(5.0) * w1, math.radians(7.0) * w2))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(6.0 * w1), math.radians(8.0 * w2), math.radians(-10.0 * w1)))
+            insert(rig["head"], f, rot=(math.radians(-5.0 * w2), math.radians(8.0 * w1), math.radians(14.0 * w2)))
+            insert(rig["shoulder_l"], f, rot=(math.radians(-(52.0 + 36.0 * w0 * amp)), a_roll + math.radians(48.0 + 28.0 * w1), math.radians(16.0 * w0)))
+            insert(rig["elbow_l"], f, rot=(math.radians(-(44.0 + 44.0 * w1 * amp)), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-(52.0 + 36.0 * w2 * amp)), -(a_roll + math.radians(48.0 + 28.0 * w3)), math.radians(-16.0 * w2)))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(44.0 + 44.0 * w3 * amp)), 0.0, 0.0))
+            kb = math.radians(10.0 + 8.0 * p)
+            insert(rig["hip_l"], f, rot=(-kb, math.radians(5.0), 0.0))
+            insert(rig["knee_l"], f, rot=(1.65 * kb, 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(-kb, math.radians(-5.0), 0.0))
+            insert(rig["knee_r"], f, rot=(1.65 * kb, 0.0, 0.0))
+
+        elif motion == "drop_headnod_deck":
+            # Peak-drop DJ booth energy: heavy headbang on every beat + double-hand fader slam / sky pump!
+            slam = max(0.0, math.sin(phi))
+            bounce = -0.055 * slam * amp
+            insert(rig["root"], f, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
+            insert(rig["pelvis"], f, (math.sin(phi * 0.5) * 0.05 * amp, 0.0, 0.90 + bounce), (0.0, 0.0, math.radians(7.0) * math.sin(phi * 0.5)))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(14.0 + 14.0 * slam * amp), math.radians(5.0) * math.sin(phi * 0.5), math.radians(-8.0) * math.sin(phi * 0.5)))
+            insert(rig["head"], f, rot=(math.radians(12.0 + 26.0 * slam * amp), 0.0, math.radians(8.0) * math.sin(phi * 0.5)))
+            # Left hand rides filter/fader hard; right arm pumps high on beat peaks
+            pump = math.sin(phi) * 0.5 + 0.5
+            insert(rig["shoulder_l"], f, rot=(math.radians(-(42.0 + 14.0 * slam)), a_roll * 0.8, math.radians(12.0)))
+            insert(rig["elbow_l"], f, rot=(math.radians(-(58.0 + 18.0 * slam)), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-(85.0 + 55.0 * pump * amp)), -(a_roll + math.radians(24.0 * pump)), math.radians(-10.0)))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(36.0 + 42.0 * (1.0 - pump))), 0.0, 0.0))
+            kb = math.radians(14.0 * slam * amp)
+            insert(rig["hip_l"], f, rot=(-kb, math.radians(5.0), 0.0))
+            insert(rig["knee_l"], f, rot=(1.7 * kb, 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(-kb, math.radians(-5.0), 0.0))
+            insert(rig["knee_r"], f, rot=(1.7 * kb, 0.0, 0.0))
+
+        elif motion == "vinyl_cue_lean":
+            # Intimate nocturnal DJ booth: left hand holds headphone cup to ear, torso leans over vinyl deck, right hand nudges platter!
+            sway = math.sin(phi * 0.25) * 0.05 * amp
+            bounce = -0.018 * p * amp
+            insert(rig["root"], f, (0.0, 0.0, 0.0), (0.0, 0.0, math.radians(-8.0 + 10.0 * math.sin(phi * 0.25))))
+            insert(rig["pelvis"], f, (sway, 0.0, 0.90 + bounce), (0.0, math.radians(-4.0), math.radians(4.0) * math.sin(phi * 0.25)))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(16.0 + 4.0 * p), math.radians(-8.0), math.radians(6.0)))
+            insert(rig["head"], f, rot=(math.radians(12.0 + 6.0 * p), math.radians(16.0), math.radians(-10.0 + 8.0 * math.sin(phi * 0.25))))
+            # Left arm raised tightly to left ear (headphone cue!), right hand smoothly sweeps across turntable/crossfader
+            insert(rig["shoulder_l"], f, rot=(math.radians(-68.0), a_roll + math.radians(22.0), math.radians(-26.0)))
+            insert(rig["elbow_l"], f, rot=(math.radians(-108.0), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-(38.0 + 10.0 * math.sin(phi * 0.5))), -(a_roll * 0.65), math.radians(-14.0 + 16.0 * math.sin(phi * 0.5))))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(54.0 + 14.0 * math.cos(phi * 0.5))), 0.0, 0.0))
+            kb = math.radians(6.0 + 5.0 * p)
+            insert(rig["hip_l"], f, rot=(-kb, math.radians(4.0), 0.0))
+            insert(rig["knee_l"], f, rot=(1.6 * kb, 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(-kb, math.radians(-4.0), 0.0))
+            insert(rig["knee_r"], f, rot=(1.6 * kb, 0.0, 0.0))
+
+        elif motion == "crowd_hands_up":
+            # Euphoric 4-on-the-floor climax: both arms raised skyward pulsing on every kick with open joyful torso sway!
+            pulse = max(0.0, math.sin(phi))
+            sway = math.sin(phi * 0.5) * 0.14 * amp
+            bounce = -0.045 * pulse * amp
+            insert(rig["root"], f, (sway, 0.0, 0.0), (0.0, 0.0, math.radians(10.0) * math.sin(phi * 0.25)))
+            insert(rig["pelvis"], f, (0.0, 0.0, 0.90 + bounce), (0.0, math.radians(-5.0) * math.sin(phi * 0.5), math.radians(8.0) * math.sin(phi * 0.5)))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(-8.0 + 8.0 * pulse), math.radians(7.0) * math.sin(phi * 0.5), math.radians(-10.0) * math.sin(phi * 0.5)))
+            insert(rig["head"], f, rot=(math.radians(-14.0 + 10.0 * pulse), 0.0, math.radians(12.0) * math.sin(phi * 0.25)))
+            # High V-shape raised arms pumping skyward
+            lift = 132.0 + 26.0 * pulse * amp
+            insert(rig["shoulder_l"], f, rot=(math.radians(-lift), a_roll + math.radians(32.0), 0.0))
+            insert(rig["elbow_l"], f, rot=(math.radians(-(18.0 + 28.0 * (1.0 - pulse))), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-lift), -(a_roll + math.radians(32.0)), 0.0))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(18.0 + 28.0 * (1.0 - pulse))), 0.0, 0.0))
+            kb = math.radians(10.0 + 12.0 * pulse * amp)
+            insert(rig["hip_l"], f, rot=(-kb, math.radians(6.0), 0.0))
+            insert(rig["knee_l"], f, rot=(1.65 * kb, 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(-kb, math.radians(-6.0), 0.0))
+            insert(rig["knee_r"], f, rot=(1.65 * kb, 0.0, 0.0))
+
+        elif motion == "slow_trance_sway":
+            # Dreamy half-time pendulum sway with wide atmospheric wrist arcs (ideal for bridges & 89 BPM tracks!)
+            s = math.sin(phi * 0.25)
+            c = math.cos(phi * 0.25)
+            insert(rig["root"], f, (s * 0.14 * amp, 0.0, 0.0), (0.0, 0.0, math.radians(12.0) * s))
+            insert(rig["pelvis"], f, (0.0, 0.0, 0.90 - 0.018 * abs(s) * amp), (0.0, math.radians(-6.0) * s, math.radians(8.0) * s))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(-5.0 * c), math.radians(9.0) * s, math.radians(-12.0) * s))
+            insert(rig["head"], f, rot=(math.radians(-8.0 * c), math.radians(10.0) * s, math.radians(14.0) * s))
+            insert(rig["shoulder_l"], f, rot=(math.radians(-(24.0 + 38.0 * max(0.0, s) * amp)), a_roll + math.radians(36.0 * (0.5 + 0.5 * s)), 0.0))
+            insert(rig["elbow_l"], f, rot=(math.radians(-(22.0 + 26.0 * (0.5 + 0.5 * c))), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-(24.0 + 38.0 * max(0.0, -s) * amp)), -(a_roll + math.radians(36.0 * (0.5 - 0.5 * s))), 0.0))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(22.0 + 26.0 * (0.5 - 0.5 * c))), 0.0, 0.0))
+            kb = math.radians(7.0 + 6.0 * abs(s))
+            insert(rig["hip_l"], f, rot=(-kb, math.radians(5.0), 0.0))
+            insert(rig["knee_l"], f, rot=(1.6 * kb, 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(-kb, math.radians(-5.0), 0.0))
+            insert(rig["knee_r"], f, rot=(1.6 * kb, 0.0, 0.0))
+
+        elif motion == "shoulder_groove_turn":
+            # Rhythmic alternating shoulder pops + stylish 90-degree half-turn glances back over shoulder toward camera!
+            pop = math.sin(phi)
+            turn_phase = math.sin(t_norm * math.pi)
+            body_yaw = math.radians(68.0 * turn_phase)
+            insert(rig["root"], f, (math.sin(phi * 0.5) * 0.12 * amp, 0.0, 0.0), (0.0, 0.0, body_yaw))
+            insert(rig["pelvis"], f, (0.0, 0.0, 0.90 - 0.028 * p * amp), (0.0, math.radians(-6.0) * pop, math.radians(14.0) * pop))
+            insert(rig["torso"], f, (0.0, 0.0, 0.06), (math.radians(6.0 * p), math.radians(10.0) * pop, math.radians(-18.0) * pop))
+            # Counter-rotate head so eyes stay magnetically locked toward camera during the half-turn!
+            insert(rig["head"], f, rot=(math.radians(-4.0 + 6.0 * p), math.radians(-5.0) * pop, -body_yaw * 0.72 + math.radians(8.0) * pop))
+            insert(rig["shoulder_l"], f, rot=(math.radians(-(18.0 + 34.0 * max(0.0, pop) * amp)), a_roll + math.radians(26.0 * max(0.0, pop)), 0.0))
+            insert(rig["elbow_l"], f, rot=(math.radians(-(42.0 + 28.0 * max(0.0, pop))), 0.0, 0.0))
+            insert(rig["shoulder_r"], f, rot=(math.radians(-(18.0 + 34.0 * max(0.0, -pop) * amp)), -(a_roll + math.radians(26.0 * max(0.0, -pop))), 0.0))
+            insert(rig["elbow_r"], f, rot=(math.radians(-(42.0 + 28.0 * max(0.0, -pop))), 0.0, 0.0))
+            kb = math.radians(9.0 + 9.0 * p)
+            insert(rig["hip_l"], f, rot=(-kb, math.radians(5.0), 0.0))
+            insert(rig["knee_l"], f, rot=(1.65 * kb, 0.0, 0.0))
+            insert(rig["hip_r"], f, rot=(-kb, math.radians(-5.0), 0.0))
+            insert(rig["knee_r"], f, rot=(1.65 * kb, 0.0, 0.0))
+
     for obj in rig.values():
         common.set_bezier_interpolation(obj)
 
@@ -397,7 +534,7 @@ def animate_subject_proxy(rig, params, frames, fps, choreo_motion, speed, intens
             return (0.0, -(t_norm - 0.5) * walk_dist, 0.90)
         if motion == "walk_away_ots":
             return (0.0, (t_norm - 0.5) * walk_dist, 0.90)
-        if motion == "dj_deck_groove":
+        if motion in ("dj_deck_groove", "drop_headnod_deck", "vinyl_cue_lean"):
             return (0.0, -0.14, 1.05)
         return (0.0, 0.0, 0.90)
 
@@ -425,7 +562,7 @@ def frame_camera_for_subject_proxy(scene, cam, frames, params, scene_name, chore
     base_dist = max(2.6, min(11.5, base_dist))
 
     motion = choreo_motion or "stage_sway_sing"
-    if motion == "dj_deck_groove":
+    if motion in ("dj_deck_groove", "drop_headnod_deck", "vinyl_cue_lean"):
         base_dist *= 0.80  # Medium-wide booth shot (console + upper body/head centered cleanly!)
 
     # Clear existing scene camera animation before writing proxy-locked path
@@ -442,7 +579,7 @@ def frame_camera_for_subject_proxy(scene, cam, frames, params, scene_name, chore
         cx, cy, cz = proxy_center_at(t)
         target = Vector((cx, cy, cz))
 
-        if motion == "dj_deck_groove":
+        if motion in ("dj_deck_groove", "drop_headnod_deck", "vinyl_cue_lean"):
             ang = math.radians((-36.0 + 72.0 * t) * min(1.4, speed))
             r = base_dist * (1.03 - 0.06 * math.sin(t * math.pi))
             cam_z = 1.24 + 0.12 * math.sin(t * math.pi)

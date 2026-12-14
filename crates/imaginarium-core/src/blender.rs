@@ -184,7 +184,9 @@ pub struct BlenderRenderRequest {
     #[serde(default)]
     pub subject_proxy: bool,
     /// Optional beat-synced procedural choreography for `motion_guide` (implies `subject_proxy: true`):
-    /// `stage_sway_sing` | `groove_step` | `spin_360` | `walk_forward` | `walk_away_ots` | `dj_deck_groove`.
+    /// `stage_sway_sing` | `groove_step` | `spin_360` | `walk_forward` | `walk_away_ots` | `dj_deck_groove` |
+    /// `club_shuffle` | `liquid_arms` | `drop_headnod_deck` | `vinyl_cue_lean` | `crowd_hands_up` |
+    /// `slow_trance_sway` | `shoulder_groove_turn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choreo_motion: Option<String>,
     /// Optional directional key-light azimuth in degrees for `motion_guide`
@@ -392,6 +394,13 @@ pub const CHOREO_MOTIONS: &[&str] = &[
     "walk_forward",
     "walk_away_ots",
     "dj_deck_groove",
+    "club_shuffle",
+    "liquid_arms",
+    "drop_headnod_deck",
+    "vinyl_cue_lean",
+    "crowd_hands_up",
+    "slow_trance_sway",
+    "shoulder_groove_turn",
 ];
 
 /// Validate optional `choreo_motion` preset name for `motion_guide`.
