@@ -153,7 +153,16 @@ pub fn audition_track_patch(
         pos = block_end;
     }
 
-    let (analysis, spec) = analyze_stereo_buffer(&out_l, &out_r, sr)?;
+    let (mut analysis, spec) = analyze_stereo_buffer(&out_l, &out_r, sr)?;
+    // Mk1.1 Intonation MIR: compare detected pitch against the commanded root MIDI note on pitched phrases!
+    if !matches!(req.phrase, AuditionPhrase::DrumHit { .. }) {
+        if let (Some(det_hz), Some(first_note)) = (analysis.detected_pitch_hz, notes.first()) {
+            analysis.tuning_error_cents = Some(crate::spectral::compute_tuning_error_cents(
+                det_hz,
+                first_note.note,
+            ));
+        }
+    }
     let spectrogram_png = if req.include_spectrogram {
         Some(render_spectrogram_png(
             &spec,

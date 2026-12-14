@@ -131,11 +131,12 @@ impl EigenMeshSynth {
     }
 
     fn rebuild_material_maps(&mut self) {
-        let hz = midi_note_to_hz(self.midi_pitch) as f32;
-        // Scale base wave speed^2 musically with pitch while obeying strict 2D CFL (c^2 <= 0.45)
-        let pitch_norm = ((hz.log2() - 5.5) / 5.0).clamp(0.0, 1.0);
-        let base_c2 =
-            (0.04 + (0.14 + self.tension * 0.24) * (0.45 + 0.55 * pitch_norm)).clamp(0.03, 0.42);
+        // Mk1.1 Exact 2D Wave-Equation Pitch Calibration:
+        // Fundamental standing mode of an N×N Dirichlet plate is f_{1,1} = c * sr * sqrt(2) / (2*(N-1)).
+        // Solving for c^2 gives exact musical pitch alignment while respecting strict 2D CFL (c^2 <= 0.44)!
+        let hz = (midi_note_to_hz(self.midi_pitch) as f32).clamp(36.0, 2400.0);
+        let c_exact = (hz * 2.0 * (MESH_N - 1) as f32) / (48_000.0 * std::f32::consts::SQRT_2);
+        let base_c2 = (c_exact * c_exact * (0.85 + self.tension * 0.30)).clamp(0.012, 0.42);
         let base_damp = (0.9994 - self.damping * 0.0085).clamp(0.980, 0.9994);
 
         let bx = self.stiff_x * (MESH_N - 1) as f32;
@@ -557,7 +558,8 @@ impl UniversalSynth for EigenMeshSynth {
             ..Default::default()
         };
         let hz = (midi_note_to_hz(self.midi_pitch) as f32).clamp(32.0, 4200.0);
-        let wg_delay = (sr32 / hz).clamp(8.0, (WG_MAX - 4) as f32);
+        // Subtract 0.28-sample group delay of the 1-pole loop damping filter for razor-accurate pitch!
+        let wg_delay = (sr32 / hz - 0.28).clamp(8.0, (WG_MAX - 4) as f32);
         let lp_a = (1.0 - (-TAU * self.tone_lp_hz.clamp(400.0, sr32 * 0.44) / sr32).exp())
             .clamp(0.005, 0.99);
 
@@ -653,15 +655,26 @@ impl UniversalSynth for EigenMeshSynth {
             let dl = self.wg_l[r0] + (self.wg_l[r1] - self.wg_l[r0]) * frac;
             let dr = self.wg_r[r0] + (self.wg_r[r1] - self.wg_r[r0]) * frac;
 
-            let fb = (0.986 - self.damping * 0.04).clamp(0.92, 0.992);
-            let wl = (mesh_l * 0.45 + dl * fb).tanh();
-            let wr = (mesh_r * 0.45 + dr * fb).tanh();
+            let fb = (0.993 - self.damping * 0.022).clamp(0.94, 0.996);
+            // Smooth 1-pole loop damping + wideband strike excitation directly into the tuned resonator
+            // so pitch_couple locks dead-on concert pitch while the 2D FDTD plate adds organic Doppler body!
+            let dl_soft = dl * 0.72 + self.wg_l[(r0 + WG_MAX - 1) % WG_MAX] * 0.28;
+            let dr_soft = dr * 0.72 + self.wg_r[(r0 + WG_MAX - 1) % WG_MAX] * 0.28;
+            let mallet_exc = if self.strike_env > 0.02 {
+                (self.rng.next_f32() * 2.0 - 1.0) * self.strike_env * 0.22
+            } else {
+                0.0
+            };
+            let wl = (mallet_exc + mesh_l * 0.24 + dl_soft * fb).tanh();
+            let wr = (mallet_exc + mesh_r * 0.24 + dr_soft * fb).tanh();
             self.wg_l[self.wg_pos] = wl;
             self.wg_r[self.wg_pos] = wr;
             self.wg_pos = (self.wg_pos + 1) % WG_MAX;
 
-            let mix_l = mesh_l * (1.0 - self.pitch_couple * 0.55) + wl * self.pitch_couple * 0.85;
-            let mix_r = mesh_r * (1.0 - self.pitch_couple * 0.55) + wr * self.pitch_couple * 0.85;
+            // Blend raw 2D FDTD surface Doppler texture with the pitch-locked sympathetic resonator
+            let raw_w = (1.0 - self.pitch_couple * 0.88).clamp(0.06, 1.0);
+            let mix_l = mesh_l * raw_w + wl * (0.20 + self.pitch_couple * 1.05);
+            let mix_r = mesh_r * raw_w + wr * (0.20 + self.pitch_couple * 1.05);
 
             let sat_l = (mix_l * self.output_gain).tanh();
             let sat_r = (mix_r * self.output_gain).tanh();

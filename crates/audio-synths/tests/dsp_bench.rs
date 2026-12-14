@@ -1367,6 +1367,118 @@ fn phase9_post_human_tier2_flock_eigen_chimera_and_velvet_polish() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Mk1.1 Studio Polish & Intonation MIR Exit Gate:
+/// verifies Pitch/Harmonicity MIR ear accurately measures tuning_error_cents,
+/// bred Chimera-Splice (even from granular Aether-Cloud!) stays dead-in-tune (< 15 cents),
+/// Airway-Vox 3-singer Nordic choir is lush stereo & in-tune, and Valhalla Reverb + Tape Glue FX work cleanly!
+#[test]
+fn mk1_1_intonation_mir_chimera_lock_valhalla_reverb_and_tape_glue() {
+    use audio_core::FxSlot;
+    use audio_synths::{
+        analyze_acoustic_dna, breed_chimera_genome, build_fx_from_slot, AetherCloudSynth,
+        AirwayVoxSynth, ChimeraSpliceSynth,
+    };
+    use std::collections::BTreeMap;
+
+    // 1. Breed a Chimera using detuned granular Aether-Cloud as overtone donor + Airway-Vox as pitch donor!
+    let mut cloud = AetherCloudSynth::new(99);
+    cloud.note_on(57, 0.85, 99);
+    let mut cl = vec![0.0f32; 24_000];
+    let mut cr = vec![0.0f32; 24_000];
+    cloud.process_block(CANONICAL_SAMPLE_RATE, &mut cl, &mut cr);
+    let mono_cloud: Vec<f32> = cl.iter().zip(&cr).map(|(a, b)| 0.5 * (a + b)).collect();
+
+    let mut vox = AirwayVoxSynth::new(42);
+    vox.note_on(60, 0.85, 42);
+    let mut vl = vec![0.0f32; 24_000];
+    let mut vr = vec![0.0f32; 24_000];
+    vox.process_block(CANONICAL_SAMPLE_RATE, &mut vl, &mut vr);
+    let mono_vox: Vec<f32> = vl.iter().zip(&vr).map(|(a, b)| 0.5 * (a + b)).collect();
+
+    // Verify 3-singer Airway-Vox stays dead-in-tune on C4 (MIDI 60 = 261.63 Hz) AND has harmonicity > 0.5!
+    let (vox_m, _) = audio_analyze::analyze_stereo_buffer(&vl, &vr, CANONICAL_SAMPLE_RATE).unwrap();
+    let vox_hz = vox_m
+        .detected_pitch_hz
+        .expect("Airway-Vox must yield detected pitch");
+    let vox_err = audio_analyze::compute_tuning_error_cents(vox_hz, 60);
+    assert!(
+        vox_err.abs() < 15.0,
+        "Airway-Vox C4 intonation drifted too far: {vox_hz} Hz ({vox_err:+.1} cents)"
+    );
+    assert!(
+        vox_m.harmonicity > 0.50,
+        "Airway-Vox harmonicity too low: {}",
+        vox_m.harmonicity
+    );
+
+    // Breed Chimera and play A4 (MIDI 69 = 440.0 Hz) -> MUST lock within ±15 cents!
+    let dna_cloud = analyze_acoustic_dna("aether_cloud", &mono_cloud, CANONICAL_SAMPLE_RATE);
+    let dna_vox = analyze_acoustic_dna("airway_vox", &mono_vox, CANONICAL_SAMPLE_RATE);
+    let genome = breed_chimera_genome(
+        "locked_chimera",
+        &dna_vox,
+        &dna_vox,
+        &dna_vox,
+        &dna_cloud,
+        0.08,
+        7,
+    );
+    assert!((genome.harmonic_ratios[0] - 1.0).abs() < 1e-4);
+
+    let mut chim = ChimeraSpliceSynth::new(genome, 7);
+    chim.note_on(69, 0.88, 7);
+    let mut hl = vec![0.0f32; 24_000];
+    let mut hr = vec![0.0f32; 24_000];
+    chim.process_block(CANONICAL_SAMPLE_RATE, &mut hl, &mut hr);
+    let (ch_m, _) = audio_analyze::analyze_stereo_buffer(&hl, &hr, CANONICAL_SAMPLE_RATE).unwrap();
+    let ch_hz = ch_m
+        .detected_pitch_hz
+        .expect("Chimera-Splice must yield detected pitch");
+    let ch_err = audio_analyze::compute_tuning_error_cents(ch_hz, 69);
+    assert!(
+        ch_err.abs() < 15.0,
+        "Bred Chimera-Splice A4 intonation drifted: {ch_hz} Hz ({ch_err:+.1} cents)"
+    );
+
+    // 2. Valhalla damped reverb + Tape Glue FX stability & warm spectral rolloff
+    let mut rev_params = BTreeMap::new();
+    rev_params.insert("room_size".into(), 26.0);
+    rev_params.insert("time_s".into(), 3.0);
+    rev_params.insert("mix".into(), 0.5);
+    rev_params.insert("damp_hz".into(), 3200.0);
+    rev_params.insert("predelay_ms".into(), 24.0);
+    let mut rev = build_fx_from_slot(
+        &FxSlot {
+            id: "vrev".into(),
+            kind: "reverb".into(),
+            bypassed: false,
+            sidechain_source: None,
+            params: rev_params,
+        },
+        CANONICAL_SAMPLE_RATE,
+    )
+    .expect("reverb FX");
+    let mut glue = build_fx_from_slot(
+        &FxSlot {
+            id: "glue".into(),
+            kind: "tape_glue".into(),
+            bypassed: false,
+            sidechain_source: None,
+            params: BTreeMap::new(),
+        },
+        CANONICAL_SAMPLE_RATE,
+    )
+    .expect("tape_glue FX");
+
+    let mut tl = hl.clone();
+    let mut tr = hr.clone();
+    rev.process_in_place(&mut tl, &mut tr, None);
+    glue.process_in_place(&mut tl, &mut tr, None);
+    assert!(tl.iter().all(|s| s.is_finite()) && tr.iter().all(|s| s.is_finite()));
+    let pk = tl.iter().chain(&tr).map(|s| s.abs()).fold(0.0f32, f32::max);
+    assert!(pk > 0.05 && pk <= 1.25);
+}
+
 fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32

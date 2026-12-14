@@ -53,7 +53,10 @@ struct VoxVoice {
     midi_pitch: f64,
     velocity: f32,
     age: u64,
+    time_s: f64,
     phase: f64,
+    phase_l: f64,
+    phase_r: f64,
     vib_phase: f64,
     env: Dahdsr,
     f1: BandpassResonator,
@@ -61,6 +64,8 @@ struct VoxVoice {
     f3: BandpassResonator,
     f4: BandpassResonator,
     nasal: BandpassResonator,
+    velvet_l: f64,
+    velvet_r: f64,
     rng: SeededRng,
 }
 
@@ -71,7 +76,10 @@ impl VoxVoice {
             midi_pitch: 60.0,
             velocity: 0.0,
             age: 0,
+            time_s: 0.0,
             phase: 0.0,
+            phase_l: 0.31,
+            phase_r: 0.67,
             vib_phase: 0.0,
             env: Dahdsr::new(),
             f1: BandpassResonator::new(),
@@ -79,6 +87,8 @@ impl VoxVoice {
             f3: BandpassResonator::new(),
             f4: BandpassResonator::new(),
             nasal: BandpassResonator::new(),
+            velvet_l: 0.0,
+            velvet_r: 0.0,
             rng: SeededRng::new(seed),
         }
     }
@@ -86,7 +96,10 @@ impl VoxVoice {
     fn reset(&mut self) {
         self.active_key = None;
         self.age = 0;
+        self.time_s = 0.0;
         self.phase = 0.0;
+        self.phase_l = 0.31;
+        self.phase_r = 0.67;
         self.vib_phase = 0.0;
         self.env.reset();
         self.f1.reset();
@@ -94,6 +107,8 @@ impl VoxVoice {
         self.f3.reset();
         self.f4.reset();
         self.nasal.reset();
+        self.velvet_l = 0.0;
+        self.velvet_r = 0.0;
     }
 }
 
@@ -194,7 +209,10 @@ impl AirwayVoxSynth {
         v.midi_pitch = midi_pitch;
         v.velocity = velocity.clamp(0.05, 1.0);
         v.age = self.age_counter;
+        v.time_s = 0.0;
         v.rng = SeededRng::new(seed ^ 0x51A7_0001);
+        v.phase_l = f64::from(v.rng.next_f32());
+        v.phase_r = f64::from(v.rng.next_f32());
         v.env.trigger(velocity, 0.55, &ep);
     }
 }
@@ -408,6 +426,7 @@ impl UniversalSynth for AirwayVoxSynth {
             release_s: self.release_s,
             ..Default::default()
         };
+        let lp_a = (1.0 - (-TAU * 4200.0 / sr).exp()).clamp(0.02, 0.95);
         let frames = out_l.len().min(out_r.len());
 
         for i in 0..frames {
@@ -418,34 +437,57 @@ impl UniversalSynth for AirwayVoxSynth {
                     continue;
                 }
                 let env_amp = v.env.tick(&ep, sr);
+                v.time_s += dt;
                 v.vib_phase = (v.vib_phase + self.vibrato_hz * dt).fract();
-                let vib = (v.vib_phase * TAU).sin() * self.vibrato_depth;
-                let jitter = (f64::from(v.rng.next_f32()) - 0.5) * 0.04;
-                let hz = midi_note_to_hz(v.midi_pitch + vib + jitter).clamp(30.0, sr * 0.35);
+                // Mk1.1 Organic Singer Vibrato: blooms smoothly over 380 ms (locks pitch on attack!)
+                let vib_ramp = (v.time_s / 0.38).min(1.0);
+                let vib = (v.vib_phase * TAU).sin() * self.vibrato_depth * vib_ramp;
+                let hz = midi_note_to_hz(v.midi_pitch + vib).clamp(30.0, sr * 0.35);
 
+                // Mk1.1 3-Singer Nordic Chamber Choir Ensemble (-7.5¢ L, 0¢ C, +7.5¢ R)
                 let prev_g = rosenberg_glottal(v.phase, self.fold_tension);
                 v.phase = (v.phase + hz * dt).fract();
                 let cur_g = rosenberg_glottal(v.phase, self.fold_tension);
-                // Lip radiation derivative (+6 dB/oct) naturally brightens glottal pulse without harshness
-                let glottal_flow = (cur_g - prev_g) * 6.5 + (cur_g - 0.35) * 0.8;
-                let breath = (f64::from(v.rng.next_f32()) * 2.0 - 1.0) * self.breathiness * 0.45;
-                let exc = glottal_flow * (1.0 - self.breathiness * 0.45) + breath;
+                let glottal_c = (cur_g - prev_g) * 5.2 + (cur_g - 0.35) * 0.75;
 
-                // Parallel formant resonators (rich vocal choir warmth!)
-                let y1 = v.f1.process(exc, f1, 7.5, sr) * 1.15;
-                let y2 = v.f2.process(exc, f2, 10.0, sr) * 0.72;
-                let y3 = v.f3.process(exc, f3, 12.5, sr) * 0.38;
-                let y4 = v.f4.process(exc, f4, 14.0, sr) * 0.22;
+                let prev_l = rosenberg_glottal(v.phase_l, self.fold_tension * 0.92);
+                v.phase_l = (v.phase_l + hz * 0.99567 * dt).fract();
+                let cur_l = rosenberg_glottal(v.phase_l, self.fold_tension * 0.92);
+                let glottal_l = (cur_l - prev_l) * 4.2 + (cur_l - 0.35) * 0.65;
+
+                let prev_r = rosenberg_glottal(v.phase_r, self.fold_tension * 0.92);
+                v.phase_r = (v.phase_r + hz * 1.00434 * dt).fract();
+                let cur_r = rosenberg_glottal(v.phase_r, self.fold_tension * 0.92);
+                let glottal_r = (cur_r - prev_r) * 4.2 + (cur_r - 0.35) * 0.65;
+
+                let glottal_flow = glottal_c * 0.56 + (glottal_l + glottal_r) * 0.22;
+                let breath = (f64::from(v.rng.next_f32()) * 2.0 - 1.0) * self.breathiness * 0.36;
+                let exc = glottal_flow * (1.0 - self.breathiness * 0.40) + breath;
+
+                // Warm rounded formant resonators (smoother Q prevents metallic 'Speak & Spell' ring!)
+                let y1 = v.f1.process(exc, f1, 5.2, sr) * 1.25;
+                let y2 = v.f2.process(exc, f2, 7.2, sr) * 0.68;
+                let y3 = v.f3.process(exc, f3, 9.5, sr) * 0.30;
+                let y4 = v.f4.process(exc, f4, 11.0, sr) * 0.14;
                 let yn = v
                     .nasal
-                    .process(exc, 275.0 / self.tract_scale.clamp(0.5, 2.0), 5.5, sr)
+                    .process(exc, 275.0 / self.tract_scale.clamp(0.5, 2.0), 4.8, sr)
                     * self.nasal_coupling
-                    * 0.85;
+                    * 0.75;
+                // Sub-chest fundamental warmth (human vocal body glue)
+                let chest = (v.phase * TAU).sin() * 0.24
+                    + ((v.phase_l * TAU).sin() + (v.phase_r * TAU).sin()) * 0.08;
 
-                let sig = (y1 + y2 + y3 + y4 + yn) * env_amp * f64::from(v.velocity) * 0.48;
+                let core = y1 + y2 + y3 + y4 + yn + chest;
+                let stereo_diff = (glottal_l - glottal_r) * 0.26;
+                let raw_l = (core + stereo_diff) * env_amp * f64::from(v.velocity) * 0.44;
+                let raw_r = (core - stereo_diff) * env_amp * f64::from(v.velocity) * 0.44;
+                v.velvet_l += lp_a * (raw_l - v.velvet_l);
+                v.velvet_r += lp_a * (raw_r - v.velvet_r);
+
                 let pan = ((vi as f64 / (VOX_VOICES - 1) as f64) - 0.5) * 0.55;
-                sum_l += sig * (1.0 - pan * 0.5);
-                sum_r += sig * (1.0 + pan * 0.5);
+                sum_l += v.velvet_l * (1.0 - pan * 0.45);
+                sum_r += v.velvet_r * (1.0 + pan * 0.45);
             }
             let l = self.dc_l.process((sum_l * self.output_gain).tanh(), sr);
             let r = self.dc_r.process((sum_r * self.output_gain).tanh(), sr);

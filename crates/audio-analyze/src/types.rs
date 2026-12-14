@@ -129,6 +129,18 @@ pub struct MasterAnalysis {
     pub onset_count: usize,
     /// Dominant frequency band label.
     pub dominant_band: String,
+    /// Detected fundamental pitch (Hz) on pitched sustain windows (Mk1.1 Intonation MIR).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_pitch_hz: Option<f32>,
+    /// Signed intonation error in cents vs commanded MIDI pitch (populated on pitched patch auditions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning_error_cents: Option<f32>,
+    /// Harmonic purity ratio (`0.0..=1.0`: fraction of energy locked to integer harmonics of f0).
+    #[serde(default)]
+    pub harmonicity: f32,
+    /// Spectral flatness / Wiener entropy (`0.0` pure tonal .. `1.0` white noise/buzz).
+    #[serde(default)]
+    pub spectral_flatness: f32,
 }
 
 /// Per-track stem MIR summary used for mix balance & clash detection.
@@ -148,6 +160,12 @@ pub struct StemAnalysis {
     pub onsets_per_bar: Vec<usize>,
     /// Fraction of STFT frames above `-50 dBFS` (`0.0..=1.0`).
     pub active_ratio: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_pitch_hz: Option<f32>,
+    #[serde(default)]
+    pub harmonicity: f32,
+    #[serde(default)]
+    pub spectral_flatness: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

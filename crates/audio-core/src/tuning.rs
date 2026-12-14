@@ -190,10 +190,15 @@ pub fn solve_ratio_gravity_chord(
             }
         }
 
-        // Blend smoothly by `just_strength`
+        // Blend smoothly by `just_strength`, with Mk1.1 comma-drift guard on 5-limit progressions
+        // (preserves pure 5:4 = -13.7¢ & 6:5 = +15.6¢ while preventing >= 22¢ sour overlaps across barlines!)
         for (i, &n) in notes.iter().enumerate() {
             let eq = f64::from(n);
-            pitches[i] = eq + (pitches[i] - eq) * strength;
+            let mut delta = (pitches[i] - eq) * strength;
+            if cfg.prime_limit <= 5 && cfg.beat_lock_subdiv.is_none() {
+                delta = delta.clamp(-0.165, 0.165);
+            }
+            pitches[i] = eq + delta;
         }
     }
 

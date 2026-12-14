@@ -26,7 +26,9 @@ use audio_core::{
 pub use audition::audition_track_patch;
 pub use diagnostics::run_diagnostics;
 pub use loudness::measure_loudness_and_stereo;
-pub use spectral::{analyze_spectrum, bin_onsets_per_bar, SpectralAnalysis};
+pub use spectral::{
+    analyze_spectrum, bin_onsets_per_bar, compute_tuning_error_cents, SpectralAnalysis,
+};
 pub use spectrogram::{render_spectrogram_png, DEFAULT_SPEC_HEIGHT, DEFAULT_SPEC_WIDTH};
 pub use types::*;
 
@@ -59,6 +61,10 @@ pub fn analyze_stereo_buffer(
         spectral_centroid_hz: spec.spectral_centroid_hz,
         onset_count: spec.onset_times_s.len(),
         dominant_band,
+        detected_pitch_hz: spec.detected_pitch_hz,
+        tuning_error_cents: None,
+        harmonicity: spec.harmonicity,
+        spectral_flatness: spec.spectral_flatness,
     };
     Ok((master, spec))
 }
@@ -98,6 +104,9 @@ pub fn analyze_render_buffers(
             onset_count: st_master.onset_count,
             onsets_per_bar,
             active_ratio: st_spec.active_ratio,
+            detected_pitch_hz: st_spec.detected_pitch_hz,
+            harmonicity: st_spec.harmonicity,
+            spectral_flatness: st_spec.spectral_flatness,
         });
         stem_spectra.insert(tid.clone(), st_spec);
     }
