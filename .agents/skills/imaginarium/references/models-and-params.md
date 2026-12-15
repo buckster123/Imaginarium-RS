@@ -58,7 +58,7 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 
 ---
 
-## 2. All 38 MCP Tools at a Glance
+## 2. All 48 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
@@ -100,6 +100,16 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_forge_chimera` | Free (`$0`) | Sync | 4-gene sub-acoustic DNA cross-breeding (`transient`+`pitch`+`body`+`overtones`) → `chimera_splice` |
 | `imaginarium_forge_compare` | Free (`$0`) | Sync | Mk1.2 seed-vs-reference 7-band/LUFS/LRA/width X-ray + auto mastering recs → `calibration_log.jsonl` |
 | `imaginarium_forge_events` | Free (`$0`) | Sync | Read/drain full-duplex `DuplexEvents` (human Vue viewport nudges, lock changes, checkpoints) |
+| `imaginarium_visual_project` | Free (`$0`) | Sync | Create, inspect, or list Visual Forge Mk2 GPU projects (bind audio track or Audio Forge project) |
+| `imaginarium_visual_command` | Free (`$0`) | Sync | Dispatch ordered `VisualCommand` mutations (layers, presets, WGSL, params, bindings, `SynthAnatomy`, `vello`, locks) |
+| `imaginarium_visual_checkpoint` | Free (`$0`) | Sync | Create, list, or rollback atomic Visual Forge checkpoints |
+| `imaginarium_visual_eval_wgsl` | Free (`$0`) | Sync | Compile &amp; validate custom WGSL via `naga 30` with exact user line numbers (self-healing shader loop) |
+| `imaginarium_visual_capture` | Free (`$0`) | Sync | Render single GPU frame PNG + `VisionTelemetry` (`mean_luma`, `dominant_hex`, `edge_density`, flash safety) |
+| `imaginarium_visual_render` | Free (`$0`) | Sync | Faster-than-realtime headless GPU MP4 render + 5-pass AI Video Bridge (`beauty_alpha`, `edges`, `depth`, `flow`) |
+| `imaginarium_visual_events` | Free (`$0`) | Sync | Read/drain full-duplex `VisualDuplexEvent` stream (human VJ Deck slider/toggle gestures, lock changes) |
+| `imaginarium_visual_isf` | Free (`$0`) | Sync | List built-in MIT ISF v2.0 presets, transpile custom `.fs` ISF shaders to WGSL via `naga 30`, or apply |
+| `imaginarium_visual_evolve` | Free (`$0`) | Sync | GPU Evolutionary Look Discovery (80+ genomes in ~104 ms against `VisionTelemetry` targets) + optional apply |
+| `imaginarium_visual_io` | Free (`$0`) | Sync | Pro VJ &amp; Room Lighting I/O (`status`, `midi_devices`, `send_osc`, `send_dmx` Art-Net/sACN/WLED DDP, `sync_project_lights`) |
 
 ---
 

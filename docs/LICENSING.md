@@ -1,23 +1,26 @@
 # Licensing
 
-## Headless Stack &amp; Audio Forge (Default)
+## Headless Stack, Audio Forge &amp; Visual Forge (Default)
 
-All nine headless studio and Audio Forge crates — `audio-core`, `audio-analyze`,
-`audio-sample-forge`, `audio-synths`, `audio-clap`, `imaginarium-core`,
+All twelve headless studio, Audio Forge, and Visual Forge crates — `audio-core`,
+`audio-analyze`, `audio-sample-forge`, `audio-synths`, `audio-clap`,
+`visual-core`, `visual-engine`, `visual-io`, `imaginarium-core`,
 `imaginarium-cli`, `imaginarium-mcp`, `imaginarium-server` — plus the Vue 3
-Studio+ / Audio Forge / Screening Room assets embedded by the server are
-dual-licensed under:
+Studio+ / Audio Forge / Visual Forge VJ Deck / Screening Room assets embedded by
+the server are dual-licensed under:
 
 - **MIT** ([`LICENSE-MIT`](../LICENSE-MIT))
 - **Apache-2.0** ([`LICENSE-APACHE`](../LICENSE-APACHE))
 
 You may choose either license.
 
-### Audio Forge Commercial License Firewall
-All five `audio-*` crates enforce a strict permissive-only dependency policy via
-[`deny.toml`](../deny.toml) (**`233/233` crates verified MIT / Apache-2.0 / BSD /
-ISC / Unlicense — zero GPL/LGPL/AGPL**), ensuring commercial music &amp; DSP
-products built with Audio Forge remain clean.
+### Commercial License Firewall (Audio Forge + Visual Forge)
+All `audio-*` and `visual-*` crates enforce a strict permissive-only dependency
+policy via [`deny.toml`](../deny.toml) (MIT / Apache-2.0 / BSD / ISC / Zlib /
+CC0 / Unlicense — **zero GPL/LGPL/AGPL**, explicitly banning copyleft/proprietary
+VJ traps like `ableton-link`, `ndi`, `hydra-synth`, `ghost-arcade`, and
+unmaintained `isf`), ensuring commercial music, visuals, and lighting workflows
+built with Imaginarium-RS remain clean.
 
 ## Native Slint App
 

@@ -1,8 +1,7 @@
 # Imaginarium Visual Forge (Mk2) — Phase V0 Reconciliation & Implementation Plan
 
-> **Status:** Phase V0 Reconciliation Complete (verified against `Imaginarium-RS` `master @ 831e17c`, Audio Forge Mk1.2, and live `crates.io` / Vulkan 1.4.341 / `wasm32` audit on `2026-12-15`).
-> **Source Blueprint:** [`docs/audio-forge/VISUAL_FORGE_TRAILING_PLAN.md`](audio-forge/VISUAL_FORGE_TRAILING_PLAN.md)
-> **Rule:** This document supersedes draft crate paths, tool names, and unverified crate assumptions from the web-draft trailing plan and serves as the authoritative build contract for Phases **V1–V5**.
+> **Status:** **SHIPPED END-TO-END (Phases V0–V5 · PRs #67–#73 · `master @ 7155528`)!** See the live operator handbook in [`docs/VISUAL_FORGE.md`](VISUAL_FORGE.md).
+> **Origin:** Phase V0 Reconciliation audited against `Imaginarium-RS` `master @ 831e17c`, Audio Forge Mk1.2, and live `crates.io` / Vulkan 1.4.341 on `2026-12-15` (superseding draft crate assumptions in [`docs/audio-forge/VISUAL_FORGE_TRAILING_PLAN.md`](audio-forge/VISUAL_FORGE_TRAILING_PLAN.md)). Note: Phase V2 delivered a zero-WASM dual-backend `naga 30` browser shader bundler (raw WGSL + WebGL2 GLSL ES 3.00) directly inside `visual-engine`, avoiding a separate `visual-wasm` build artifact while achieving smooth 60 fps even on Raspberry Pi 5 over plain HTTP LAN.
 
 ---
 
