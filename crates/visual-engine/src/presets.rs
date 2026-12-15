@@ -264,25 +264,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (fi >= ribbons) {
             break;
         }
-        let phase = t * (0.62 + 0.16 * fi) + fi * 1.15 + sub * 0.55;
-        let y_curve = (0.32 + 0.30 * sub) * sin(p.x * (1.6 + 0.35 * fi) + phase)
-            + (0.14 + 0.28 * bass) * cos(p.x * (3.2 - 0.2 * fi) - phase * 1.4)
-            + 0.08 * pres * sin(p.x * 7.5 + t * 4.0)
-            + (fi - ribbons * 0.5) * (0.13 + 0.06 * mid);
+        let phase = t * (0.60 + 0.14 * fi) + fi * 1.15 + sub * 0.42;
+        let y_curve = clamp(
+            (0.22 + 0.18 * sub) * sin(p.x * (1.6 + 0.32 * fi) + phase)
+                + (0.10 + 0.16 * bass) * cos(p.x * (3.1 - 0.18 * fi) - phase * 1.35)
+                + 0.055 * pres * sin(p.x * 6.8 + t * 3.6)
+                + (fi - ribbons * 0.5) * (0.10 + 0.035 * mid),
+            -0.78,
+            0.78,
+        );
         let dist = abs(p.y - y_curve);
-        let width = 0.010 + 0.032 * (0.55 * sub + 0.45 * mid + 0.35 * pres);
-        let band = width / (dist + 0.007);
-        let pal_a = mix(c_cyan, c_emerald, 0.5 + 0.5 * sin(fi * 1.3 + t * 0.6 + bass * 1.2));
-        let pal_b = mix(c_gold, c_violet, 0.5 + 0.5 * cos(p.x * 1.4 - t * 0.7 - sub * 1.4));
-        let rcol = mix(pal_a, pal_b, clamp(0.25 + 0.65 * pres + 0.35 * bass, 0.0, 1.0));
-        col += rcol * band * (0.16 + 0.78 * (0.6 * mid + 0.5 * air + 0.55 * bass)) * shimmer;
+        let width = 0.011 + 0.024 * (0.50 * sub + 0.45 * mid + 0.30 * pres);
+        let band = width / (dist + 0.008);
+        let pal_a = mix(c_cyan, c_emerald, 0.5 + 0.5 * sin(fi * 1.3 + t * 0.6 + bass * 1.1));
+        let pal_b = mix(c_gold, c_violet, 0.5 + 0.5 * cos(p.x * 1.4 - t * 0.7 - sub * 1.2));
+        let rcol = mix(pal_a, pal_b, clamp(0.25 + 0.58 * pres + 0.30 * bass, 0.0, 1.0));
+        col += rcol * band * (0.18 + 0.62 * (0.55 * mid + 0.45 * air + 0.45 * bass)) * shimmer;
     }
 
-    // Punchy harmonic bass horizon flare + central energy burst
-    let horizon = exp(-abs(p.y) * (8.5 - 3.5 * sub)) * (0.12 + 1.15 * sub);
+    // Balanced harmonic bass horizon flare kept comfortably inside frame
+    let horizon = exp(-abs(p.y) * (9.0 - 2.8 * sub)) * (0.12 + 0.85 * sub);
     col += mix(c_gold, c_cyan, air) * horizon;
 
-    let fb_uv = (in.uv - 0.5) * (1.0 - 0.018 * sub) + 0.5 + vec2<f32>(0.0, -0.0035 * (1.0 + 1.8 * u_drop_urgency() + bass));
+    let fb_uv = (in.uv - 0.5) * (1.0 - 0.012 * sub) + 0.5 + vec2<f32>(0.0, -0.0028 * (1.0 + 1.4 * u_drop_urgency() + 0.6 * bass));
     let prev = textureSample(prev_frame, prev_sampler, clamp(fb_uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     col = mix(col, max(col, prev * 0.93), fb);
 
@@ -313,43 +317,43 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let pres = u_presence();
     let drop_u = u_drop_urgency();
 
-    // Polar cyber tunnel depth coordinates slammed by sub-bass pressure & drop urgency
-    let p_zoom = p * (1.0 - 0.16 * sub * punch - 0.14 * drop_u);
-    let r = max(0.035, length(p_zoom));
+    // Polar cyber tunnel depth coordinates driven by sub-bass pressure & drop urgency (sweet-spot tuned)
+    let p_zoom = p * (1.0 - 0.11 * sub * punch - 0.10 * drop_u);
+    let r = max(0.04, length(p_zoom));
     let ang = atan2(p_zoom.y, p_zoom.x);
 
-    let inv_r = (0.52 + 0.30 * drop_u) / r + t * 1.55 + sub * 0.95 * punch;
-    let sector = ang * density / 6.2831853 + sin(inv_r * 0.9) * (0.14 + 0.42 * bass * punch);
+    let inv_r = (0.54 + 0.24 * drop_u) / r + t * 1.45 + sub * 0.62 * punch;
+    let sector = ang * density / 6.2831853 + sin(inv_r * 0.85) * (0.12 + 0.30 * bass * punch);
 
     let grid_z = abs(fract(inv_r) - 0.5);
     let grid_a = abs(fract(sector) - 0.5);
-    let line_z = (0.012 + 0.024 * sub * punch) / (grid_z + 0.010);
-    let line_a = (0.010 + 0.020 * pres) / (grid_a + 0.010);
+    let line_z = (0.013 + 0.016 * sub * punch) / (grid_z + 0.012);
+    let line_a = (0.011 + 0.014 * pres) / (grid_a + 0.012);
 
-    let copper = vec3<f32>(1.00, 0.42, 0.14);
-    let cyan = vec3<f32>(0.18, 0.90, 1.00);
-    let gold = vec3<f32>(1.00, 0.80, 0.24);
+    let copper = vec3<f32>(0.98, 0.44, 0.16);
+    let cyan = vec3<f32>(0.20, 0.88, 0.98);
+    let gold = vec3<f32>(0.98, 0.78, 0.28);
 
-    var col = vec3<f32>(0.018, 0.022, 0.038);
-    let depth_fade = smoothstep(0.04, 0.95, r);
-    col += copper * line_z * (0.18 + 1.55 * sub * punch) * depth_fade;
-    col += cyan * line_a * (0.16 + 1.30 * pres) * depth_fade;
+    var col = vec3<f32>(0.02, 0.024, 0.04);
+    let depth_fade = smoothstep(0.05, 0.95, r);
+    col += copper * line_z * (0.22 + 1.05 * sub * punch) * depth_fade;
+    col += cyan * line_a * (0.18 + 0.92 * pres) * depth_fade;
 
-    // Seismic sub-bass shockwave ring expanding from reactor core on every kick
-    let shock_r = fract(u_beat() * 0.5) * 1.35;
-    let shock = (0.012 + 0.026 * sub * punch) / (abs(r - shock_r) + 0.012);
-    col += gold * shock * (0.20 + 1.85 * sub * punch);
+    // Smooth seismic sub-bass shockwave ring expanding from reactor core
+    let shock_r = fract(u_beat() * 0.5) * 1.25;
+    let shock = (0.013 + 0.018 * sub * punch) / (abs(r - shock_r) + 0.015);
+    col += gold * shock * (0.22 + 1.15 * sub * punch);
 
-    // Central reactor plasma core slamming with bass & sub
-    let core = (0.028 + 0.048 * sub * punch) / (r + 0.030);
-    col += mix(cyan, copper, clamp(sub * 1.3, 0.0, 1.0)) * core * (0.30 + 1.45 * max(sub, bass));
+    // Central reactor plasma core
+    let core = (0.030 + 0.032 * sub * punch) / (r + 0.035);
+    col += mix(cyan, copper, clamp(sub * 1.15, 0.0, 1.0)) * core * (0.34 + 1.05 * max(sub, bass));
 
-    // Radial warp feedback persistence pulling harder on sub hits
-    let fb_uv = (in.uv - 0.5) * (0.985 - 0.026 * sub * punch) + 0.5;
+    // Radial warp feedback persistence
+    let fb_uv = (in.uv - 0.5) * (0.986 - 0.018 * sub * punch) + 0.5;
     let prev = textureSample(prev_frame, prev_sampler, clamp(fb_uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     col = mix(col, max(col, prev * 0.92), fb);
 
-    col = (col / (vec3<f32>(1.0) + col * 0.65)) * u_gain();
+    col = (col / (vec3<f32>(1.0) + col * 0.85)) * u_gain();
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
 "#;

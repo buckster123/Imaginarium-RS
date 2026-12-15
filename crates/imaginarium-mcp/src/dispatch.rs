@@ -136,6 +136,7 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         "imaginarium_visual_capture" => backend.visual_capture(args).await,
         "imaginarium_visual_render" => backend.visual_render(args).await,
         "imaginarium_visual_events" => backend.visual_events(args).await,
+        "imaginarium_visual_isf" => backend.visual_isf(args).await,
         other => Err(anyhow::anyhow!("unknown tool: {other}")),
     }
 }

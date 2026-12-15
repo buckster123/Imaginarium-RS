@@ -15,9 +15,12 @@ use visual_core::{
     SignalBindingEvaluator, VisualLayer, VisualProject,
 };
 
+use crate::anatomy::anatomy_wgsl;
+use crate::isf::{builtin_isf_source, transpile_isf_to_wgsl};
 use crate::presets::{preset_wgsl, WGSL_OBSIDIAN_MERIDIAN};
 use crate::uniforms::{assemble_wgsl, FrameUniforms};
 use crate::validator::validate_wgsl;
+use crate::vector_overlay::VelloOverlayCompositor;
 use crate::vision::{
     analyze_rgba_frame, encode_rgba_png, measure_safety_luma_red, VisionTelemetry,
 };
@@ -81,7 +84,7 @@ impl HeadlessVisualRenderer {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("visual_forge_headless"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults().using_resolution(adapter.limits()),
+            required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
             memory_hints: wgpu::MemoryHints::Performance,
             trace: wgpu::Trace::Off,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -97,7 +100,11 @@ impl HeadlessVisualRenderer {
     }
 
     fn resolve_active_layer(project: &VisualProject) -> (VisualLayer, String, String) {
-        if let Some(layer) = project.layers.iter().find(|l| l.enabled) {
+        if let Some(layer) = project
+            .layers
+            .iter()
+            .find(|l| l.enabled && !matches!(l.source, LayerSource::VectorOverlay { .. }))
+        {
             let (code, entry) = match &layer.source {
                 LayerSource::LiveWgsl {
                     code, entry_point, ..
@@ -108,6 +115,23 @@ impl HeadlessVisualRenderer {
                         .to_string(),
                     "fs_main".to_string(),
                 ),
+                LayerSource::SynthAnatomy { mode, .. } => {
+                    (anatomy_wgsl(*mode).to_string(), "fs_main".to_string())
+                }
+                LayerSource::IsfShader { isf_path, .. } => {
+                    let src_opt = builtin_isf_source(isf_path)
+                        .map(str::to_string)
+                        .or_else(|| std::fs::read_to_string(isf_path).ok());
+                    if let Some(raw_isf) = src_opt {
+                        if let Ok(tr) = transpile_isf_to_wgsl(&raw_isf) {
+                            (tr.wgsl, "fs_main".to_string())
+                        } else {
+                            (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string())
+                        }
+                    } else {
+                        (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string())
+                    }
+                }
                 _ => (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string()),
             };
             let mut l = layer.clone();
@@ -250,6 +274,11 @@ impl HeadlessVisualRenderer {
         let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
 
         let mut rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
+        let mut vello = if VelloOverlayCompositor::has_vector_overlays(project) {
+            Some(VelloOverlayCompositor::new(&self.device, w, h)?)
+        } else {
+            None
+        };
         let mut binding_eval = SignalBindingEvaluator::default();
         let mut gov = PhotosensitivityGovernor::new(project.safety.clone());
         let dt_ms = 1000.0 / project.target_fps.max(12) as f32;
@@ -257,7 +286,9 @@ impl HeadlessVisualRenderer {
         // Warm 2 ping-pong frames if feedback_taps > 0 so trails are populated on capture!
         let warmup = match layer.source {
             LayerSource::LiveWgsl { feedback_taps, .. } if feedback_taps > 0 => 2,
-            LayerSource::BuiltinPreset { .. } => 2,
+            LayerSource::BuiltinPreset { .. }
+            | LayerSource::SynthAnatomy { .. }
+            | LayerSource::IsfShader { .. } => 2,
             _ => 1,
         };
         let mut last_rgba = Vec::new();
@@ -282,6 +313,18 @@ impl HeadlessVisualRenderer {
             );
             let t0 = Instant::now();
             last_rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
+            if step + 1 == warmup {
+                if let Some(ref mut vc) = vello {
+                    vc.composite_onto(
+                        &self.device,
+                        &self.queue,
+                        project,
+                        t,
+                        telemetry,
+                        &mut last_rgba,
+                    )?;
+                }
+            }
             last_ms = t0.elapsed().as_secs_f32() * 1000.0;
             let (luma, red) = measure_safety_luma_red(&last_rgba, w, h);
             last_safety = gov.step(luma, red, dt_ms as f64 / 1000.0);
@@ -329,6 +372,11 @@ impl HeadlessVisualRenderer {
         let (layer, code, entry) = Self::resolve_active_layer(project);
         let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
         let mut rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
+        let mut vello = if VelloOverlayCompositor::has_vector_overlays(project) {
+            Some(VelloOverlayCompositor::new(&self.device, w, h)?)
+        } else {
+            None
+        };
         let mut binding_eval = SignalBindingEvaluator::default();
         let mut gov = PhotosensitivityGovernor::new(project.safety.clone());
 
@@ -408,7 +456,10 @@ impl HeadlessVisualRenderer {
             let u =
                 FrameUniforms::from_telemetry(t_sec, w, h, exposure_gain, tf, &layer, &overrides);
             let ft0 = Instant::now();
-            let rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
+            let mut rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
+            if let Some(ref mut vc) = vello {
+                vc.composite_onto(&self.device, &self.queue, project, t_sec, tf, &mut rgba)?;
+            }
             let fms = ft0.elapsed().as_secs_f32() * 1000.0;
             gpu_ms_acc += f64::from(fms);
             last_gpu_ms = fms;

@@ -22,6 +22,9 @@ pub struct FrameUniforms {
     pub bands_0_3: [f32; 4],
     /// `[upper_mid, presence, air, master_peak_norm]` (`0.0..=1.0`)
     pub bands_4_6_peak: [f32; 4],
+    /// 8 live Post-Human `synth_probes` channels packed as 2×`vec4<f32>`
+    /// (populated from real Audio Forge `synth_probes` or harmonic physics proxies).
+    pub probes: [[f32; 4]; 2],
     /// 16 live `@param(...)` float uniform slots packed as 4×`vec4<f32>`.
     pub params: [[f32; 4]; 4],
 }
@@ -33,6 +36,7 @@ impl Default for FrameUniforms {
             res_lookahead: [1280.0, 720.0, 0.0, 0.0],
             bands_0_3: [0.0; 4],
             bands_4_6_peak: [0.0; 4],
+            probes: [[0.0; 4]; 2],
             params: [[0.0; 4]; 4],
         }
     }
@@ -78,6 +82,68 @@ impl FrameUniforms {
             params[idx / 4][idx % 4] = val;
         }
 
+        // Extract up to 8 Post-Human synth probe floats (prioritizing SynthAnatomy source_track
+        // when present, then any active synth_probes, falling back to harmonic band proxies).
+        let mut flat_probes = [0.0f32; 8];
+        let preferred_track = match &layer.source {
+            visual_core::LayerSource::SynthAnatomy { source_track, .. }
+                if !source_track.trim().is_empty() =>
+            {
+                Some(source_track.as_str())
+            }
+            _ => None,
+        };
+        let mut filled = 0usize;
+        if let Some(tid) = preferred_track {
+            for (k, vals) in &frame.synth_probes {
+                if k.contains(tid) {
+                    for &v in vals {
+                        if filled < 8 {
+                            flat_probes[filled] = v.clamp(-2.0, 2.0);
+                            filled += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if filled == 0 {
+            for vals in frame.synth_probes.values() {
+                for &v in vals {
+                    if filled < 8 {
+                        flat_probes[filled] = v.clamp(-2.0, 2.0);
+                        filled += 1;
+                    }
+                }
+            }
+        }
+        if filled == 0 {
+            // Standalone audio track (Suno/Music3/ACE/WAV): derive rich physics proxies from 7 bands + peak
+            flat_probes = [
+                frame.master_bands_7[0],
+                frame.master_bands_7[1],
+                frame.master_bands_7[2],
+                frame.master_bands_7[3],
+                frame.master_bands_7[4],
+                frame.master_bands_7[5],
+                frame.master_bands_7[6],
+                peak_norm,
+            ];
+        }
+        let probes = [
+            [
+                flat_probes[0],
+                flat_probes[1],
+                flat_probes[2],
+                flat_probes[3],
+            ],
+            [
+                flat_probes[4],
+                flat_probes[5],
+                flat_probes[6],
+                flat_probes[7],
+            ],
+        ];
+
         Self {
             time_beat_bpm_gain: [
                 time_sec,
@@ -98,6 +164,7 @@ impl FrameUniforms {
                 frame.master_bands_7[6],
                 peak_norm,
             ],
+            probes,
             params,
         }
     }
@@ -110,6 +177,7 @@ struct FrameUniforms {
     res_lookahead: vec4<f32>,
     bands_0_3: vec4<f32>,
     bands_4_6_peak: vec4<f32>,
+    probes: array<vec4<f32>, 2>,
     params: array<vec4<f32>, 4>,
 };
 
@@ -142,6 +210,7 @@ fn u_bpm() -> f32 { return u.time_beat_bpm_gain.z; }
 fn u_gain() -> f32 { return u.time_beat_bpm_gain.w; }
 fn u_res() -> vec2<f32> { return u.res_lookahead.xy; }
 fn u_drop_urgency() -> f32 { return u.res_lookahead.z; }
+fn u_energy_delta() -> f32 { return u.res_lookahead.w; }
 fn u_sub() -> f32 { return u.bands_0_3.x; }
 fn u_bass() -> f32 { return u.bands_0_3.y; }
 fn u_low_mid() -> f32 { return u.bands_0_3.z; }
@@ -150,6 +219,15 @@ fn u_upper_mid() -> f32 { return u.bands_4_6_peak.x; }
 fn u_presence() -> f32 { return u.bands_4_6_peak.y; }
 fn u_air() -> f32 { return u.bands_4_6_peak.z; }
 fn u_peak() -> f32 { return u.bands_4_6_peak.w; }
+
+fn u_probe(idx: u32) -> f32 {
+    let slot = u.probes[min(idx / 4u, 1u)];
+    let lane = idx % 4u;
+    if (lane == 0u) { return slot.x; }
+    if (lane == 1u) { return slot.y; }
+    if (lane == 2u) { return slot.z; }
+    return slot.w;
+}
 
 fn param(idx: u32) -> f32 {
     let slot = u.params[min(idx / 4u, 3u)];

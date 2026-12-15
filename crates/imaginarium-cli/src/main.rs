@@ -682,8 +682,20 @@ enum AudioCmd {
 
 #[derive(Subcommand, Debug)]
 enum VisualCmd {
-    /// List built-in MIT/Apache-2.0 WGSL showcase presets
+    /// List built-in MIT/Apache-2.0 WGSL, Post-Human SynthAnatomy, and ISF v2.0 presets
     Presets {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pure-Rust ISF v2.0 transpiler (list, transpile, or hot-load onto a visual layer)
+    Isf {
+        /// Built-in ISF ID (isf_chromatic_vortex, isf_plasma_lattice) or path to a .fs file
+        source: String,
+        /// Optional visual project ID to load the ISF shader into (if omitted, prints transpiled WGSL summary)
+        #[arg(long)]
+        project: Option<String>,
+        #[arg(long, default_value = "bg")]
+        layer: String,
         #[arg(long)]
         json: bool,
     },
@@ -2517,9 +2529,19 @@ async fn main() -> Result<()> {
             match cmd {
                 VisualCmd::Presets { json } => {
                     let presets = imaginarium_core::visual_list_presets();
+                    let anatomy = imaginarium_core::visual_list_anatomy_presets();
+                    let isf = imaginarium_core::visual_list_isf_shaders();
                     if *json {
-                        println!("{}", serde_json::to_string_pretty(&presets)?);
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&serde_json::json!({
+                                "presets": presets,
+                                "anatomy": anatomy,
+                                "isf": isf,
+                            }))?
+                        );
                     } else {
+                        println!("── WGSL Showcase Presets ──");
                         for p in presets {
                             println!(
                                 "{:<22} {:<24} ({} params) — {}",
@@ -2527,6 +2549,65 @@ async fn main() -> Result<()> {
                                 p.name,
                                 p.manifest.params.len(),
                                 p.description
+                            );
+                        }
+                        println!("\n── Post-Human SynthAnatomy Modes ──");
+                        for a in anatomy {
+                            println!(
+                                "{:<22} {:<28} ({} params) — {}",
+                                a.id,
+                                a.name,
+                                a.manifest.params.len(),
+                                a.description
+                            );
+                        }
+                        println!("\n── Built-In MIT ISF v2.0 Shaders ──");
+                        for s in isf {
+                            println!(
+                                "{:<22} {:<24} ({} inputs) — {}",
+                                s.id,
+                                s.name,
+                                s.manifest.params.len(),
+                                s.description
+                            );
+                        }
+                    }
+                }
+                VisualCmd::Isf {
+                    source,
+                    project,
+                    layer,
+                    json,
+                } => {
+                    if let Some(pid) = project {
+                        let res = imaginarium_core::visual_load_isf_on_layer(
+                            &cfg,
+                            pid,
+                            layer,
+                            source,
+                            imaginarium_core::audio_core::Actor::Human,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "LOADED ISF {} -> project={} layer={} ({} inputs)",
+                                res.source_ref,
+                                res.project_id,
+                                res.layer_id,
+                                res.manifest.params.len()
+                            );
+                        }
+                    } else {
+                        let tr = imaginarium_core::visual_transpile_isf(source)?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&tr)?);
+                        } else {
+                            println!(
+                                "TRANSPILED ISF -> {} bytes WGSL ({} inputs, {} persistent passes)",
+                                tr.wgsl.len(),
+                                tr.manifest.params.len(),
+                                tr.persistent_passes
                             );
                         }
                     }

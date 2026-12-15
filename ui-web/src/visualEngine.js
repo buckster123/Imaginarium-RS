@@ -2,7 +2,7 @@
 // Automatically runs Native WebGPU (raw WGSL) when available (localhost/HTTPS)
 // and falls back seamlessly to WebGL2 (`naga 30` GLSL ES 3.00) on plain-HTTP LAN devices!
 
-const UNIFORM_FLOATS = 32 // 128 bytes = 8 * vec4<f32>, bit-identical to Rust `FrameUniforms`
+const UNIFORM_FLOATS = 40 // 160 bytes = 10 * vec4<f32>, bit-identical to Rust `FrameUniforms` (incl. probes[2])
 
 // 7 perceptual audio band edges (Hz), matching `audio-analyze`
 const BAND_EDGES = [
@@ -509,6 +509,16 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     u[14] = this.audio.bands[6]
     u[15] = this.audio.peak
 
+    // 8 Post-Human synth_probes channels (2 x vec4) — filled from live 7-band + peak physics proxies
+    u[16] = this.audio.bands[0]
+    u[17] = this.audio.bands[1]
+    u[18] = this.audio.bands[2]
+    u[19] = this.audio.bands[3]
+    u[20] = this.audio.bands[4]
+    u[21] = this.audio.bands[5]
+    u[22] = this.audio.bands[6]
+    u[23] = this.audio.peak
+
     // Evaluate active layer params + SignalBindings
     const bound = new Map()
     const bindings = this.project?.bindings || []
@@ -535,16 +545,18 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     }
 
     const activeLayer =
-      this.project?.layers?.find((l) => l.enabled) || this.project?.layers?.[0] || null
+      this.project?.layers?.find((l) => l.enabled && l.source?.kind !== 'vector_overlay') ||
+      this.project?.layers?.[0] ||
+      null
     const params =
       this.shaderBundle?.bundle?.manifest?.params || activeLayer?.manifest?.params || []
-    const storedUniforms = activeLayer?.source?.uniforms || {}
+    const storedUniforms = activeLayer?.source?.uniforms || activeLayer?.source?.inputs || {}
     const layerId = activeLayer?.id || 'bg'
 
     for (let i = 0; i < 16; i++) {
       const spec = params[i]
       if (!spec) {
-        u[16 + i] = 0
+        u[24 + i] = 0
         continue
       }
       const path = `scene.layer.${layerId}.uniform.${spec.name}`
@@ -556,7 +568,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
       } else if (typeof storedUniforms[spec.name] === 'number') {
         val = storedUniforms[spec.name]
       }
-      u[16 + i] = val
+      u[24 + i] = val
     }
   }
 

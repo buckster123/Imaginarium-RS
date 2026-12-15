@@ -106,6 +106,8 @@ pub trait Backend: Send + Sync {
     async fn visual_render(&self, args: &Value) -> Result<Value>;
     /// Visual Forge Mk2: read/drain VisualDuplexEvent inbox.
     async fn visual_events(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2 Phase V3: pure-Rust ISF v2.0 list/transpile/load via naga 30.
+    async fn visual_isf(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -1626,7 +1628,9 @@ impl Backend for LocalBackend {
         match args["action"].as_str().unwrap_or("list") {
             "presets" => {
                 let presets = imaginarium_core::visual_list_presets();
-                Ok(json!({ "ok": true, "presets": presets }))
+                let anatomy = imaginarium_core::visual_list_anatomy_presets();
+                let isf = imaginarium_core::visual_list_isf_shaders();
+                Ok(json!({ "ok": true, "presets": presets, "anatomy": anatomy, "isf": isf }))
             }
             "list" => {
                 let projects =
@@ -1801,6 +1805,52 @@ impl Backend for LocalBackend {
             imaginarium_core::visual_read_events(&self.cfg, project_id, unread_only, mark_read)
                 .map_err(|e| anyhow!(e))?;
         Ok(json!({ "ok": true, "events": events }))
+    }
+
+    async fn visual_isf(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("list_builtin") {
+            "list_builtin" => {
+                let shaders = imaginarium_core::visual_list_isf_shaders();
+                Ok(json!({ "ok": true, "isf": shaders }))
+            }
+            "transpile" => {
+                let src = args["source"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("source required for action=transpile"))?;
+                let tr = imaginarium_core::visual_transpile_isf(src).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "transpile": tr }))
+            }
+            "load" => {
+                let project_id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=load"))?
+                    .to_string();
+                let layer_id = args["layer_id"].as_str().unwrap_or("bg").to_string();
+                let src = args["source"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("source required for action=load"))?
+                    .to_string();
+                let actor = match args["actor"].as_str().unwrap_or("agent") {
+                    "human" => imaginarium_core::audio_core::Actor::Human,
+                    _ => imaginarium_core::audio_core::Actor::Agent,
+                };
+                let cfg = self.cfg.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    imaginarium_core::visual_load_isf_on_layer(
+                        &cfg,
+                        &project_id,
+                        &layer_id,
+                        &src,
+                        actor,
+                    )
+                })
+                .await
+                .map_err(|e| anyhow!("visual_isf load failed: {e}"))?
+                .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "isf": res }))
+            }
+            other => Err(anyhow!("unknown visual_isf action: {other}")),
+        }
     }
 }
 
@@ -2385,6 +2435,24 @@ impl Backend for ProxyBackend {
             "/v1/visual-forge/projects/{id}/events?unread_only={u}&mark_read={m}"
         ))
         .await
+    }
+
+    async fn visual_isf(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("list_builtin") {
+            "list_builtin" => self.get("/v1/visual-forge/isf").await,
+            "transpile" => {
+                self.post("/v1/visual-forge/isf/transpile", args.clone())
+                    .await
+            }
+            "load" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                self.post(&format!("/v1/visual-forge/projects/{id}/isf"), args.clone())
+                    .await
+            }
+            other => Err(anyhow!("unknown visual_isf action: {other}")),
+        }
     }
 }
 

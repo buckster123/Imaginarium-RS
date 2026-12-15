@@ -17,9 +17,11 @@ use visual_core::{
     VisualManifest, VisualProject,
 };
 use visual_engine::{
-    compile_browser_shader_bundle, list_builtin_presets, preset_wgsl, validate_wgsl,
-    BrowserShaderBundle, BuiltinVisualPreset, ClipRenderStats, HeadlessVisualRenderer,
-    VisionTelemetry, WgslDiagnostic,
+    anatomy_wgsl, builtin_isf_source, compile_browser_shader_bundle, list_anatomy_presets,
+    list_builtin_isf_shaders, list_builtin_presets, preset_wgsl, transpile_isf_to_wgsl,
+    validate_wgsl, BrowserShaderBundle, BuiltinIsfShader, BuiltinVisualPreset, ClipRenderStats,
+    HeadlessVisualRenderer, IsfTranspileResult, SynthAnatomyPresetInfo, VisionTelemetry,
+    WgslDiagnostic,
 };
 
 use crate::audio_forge::open_forge_store;
@@ -37,6 +39,118 @@ pub fn open_visual_store(cfg: &Config) -> Result<VisualForgeStore> {
 /// List all built-in original MIT/Apache-2.0 WGSL showcase presets.
 pub fn visual_list_presets() -> Vec<BuiltinVisualPreset> {
     list_builtin_presets()
+}
+
+/// List all 4 Post-Human `SynthAnatomy` GPU modes (`EigenHeightfield`, `PartialFlock3d`,
+/// `AirwaySculpture`, `HyperMatrixNet`).
+pub fn visual_list_anatomy_presets() -> Vec<SynthAnatomyPresetInfo> {
+    list_anatomy_presets()
+}
+
+/// List built-in MIT/Apache-2.0 ISF v2.0 showcase shaders.
+pub fn visual_list_isf_shaders() -> Vec<BuiltinIsfShader> {
+    list_builtin_isf_shaders()
+}
+
+/// Resolve an ISF source string from either a built-in ID (`isf_chromatic_vortex`),
+/// inline ISF code (starting with `/*`), or a local `.fs` file path, then transpile to WGSL.
+pub fn visual_transpile_isf(source_or_path: &str) -> Result<IsfTranspileResult> {
+    let raw = if let Some(builtin) = builtin_isf_source(source_or_path.trim()) {
+        builtin.to_string()
+    } else if source_or_path.trim_start().starts_with("/*") {
+        source_or_path.to_string()
+    } else {
+        std::fs::read_to_string(source_or_path)
+            .map_err(|e| Error::other(format!("read ISF shader '{source_or_path}': {e}")))?
+    };
+    transpile_isf_to_wgsl(&raw).map_err(|e| Error::other(e.to_string()))
+}
+
+/// Result of loading an ISF v2.0 shader onto a Visual Forge layer.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualLoadIsfResult {
+    pub project_id: String,
+    pub layer_id: String,
+    pub source_ref: String,
+    pub compiled: bool,
+    pub metadata: visual_engine::IsfMetadata,
+    pub manifest: VisualManifest,
+    pub persistent_passes: usize,
+}
+
+/// Transpile a built-in, file-backed, or inline ISF v2.0 shader via `naga 30` (`glsl-in -> wgsl-out`)
+/// and mount it live onto `layer_id` in `project_id`!
+pub fn visual_load_isf_on_layer(
+    cfg: &Config,
+    project_id: &str,
+    layer_id: &str,
+    source_or_path: &str,
+    actor: Actor,
+) -> Result<VisualLoadIsfResult> {
+    let tr = visual_transpile_isf(source_or_path)?;
+    let store = open_visual_store(cfg)?;
+    let mut proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let is_inline = source_or_path.trim_start().starts_with("/*");
+    let source = if is_inline {
+        LayerSource::LiveWgsl {
+            code: tr.wgsl.clone(),
+            entry_point: "fs_main".to_string(),
+            feedback_taps: if tr.persistent_passes > 1 { 2 } else { 1 },
+            uniforms: BTreeMap::new(),
+        }
+    } else {
+        LayerSource::IsfShader {
+            isf_path: source_or_path.trim().to_string(),
+            inputs: BTreeMap::new(),
+        }
+    };
+    let name = if tr.metadata.description.is_empty() {
+        format!("ISF ({layer_id})")
+    } else {
+        tr.metadata.description.chars().take(48).collect()
+    };
+    let cmd = VisualCommand::UpsertLayer {
+        layer: VisualLayer {
+            id: layer_id.to_string(),
+            name,
+            enabled: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            camera: Default::default(),
+            source,
+            manifest: tr.manifest.clone(),
+        },
+    };
+    let outcome = apply_visual_command(&mut proj, actor, &cmd);
+    let mut events = outcome.events;
+    events.push(VisualDuplexEvent::ShaderCompiled {
+        at: Utc::now().to_rfc3339(),
+        layer_id: layer_id.to_string(),
+        param_count: tr.manifest.params.len(),
+    });
+    store
+        .save_project(&proj)
+        .map_err(|e| Error::other(format!("save visual project: {e}")))?;
+    store
+        .append_events(project_id, &events)
+        .map_err(|e| Error::other(format!("append visual events: {e}")))?;
+
+    Ok(VisualLoadIsfResult {
+        project_id: project_id.to_string(),
+        layer_id: layer_id.to_string(),
+        source_ref: if is_inline {
+            "inline_isf".to_string()
+        } else {
+            source_or_path.trim().to_string()
+        },
+        compiled: true,
+        metadata: tr.metadata,
+        manifest: tr.manifest,
+        persistent_passes: tr.persistent_passes,
+    })
 }
 
 /// Request to create a new Visual Forge project.
@@ -192,50 +306,70 @@ pub struct ProjectShaderBundle {
 
 /// Build the dual-backend `ProjectShaderBundle` for a Visual Forge project's active layer.
 pub fn visual_project_shader_bundle_for(proj: &VisualProject) -> Result<ProjectShaderBundle> {
-    let (layer_id, source_kind, user_code, entry_point, feedback_taps) =
-        if let Some(layer) = proj.layers.iter().find(|l| l.enabled) {
-            match &layer.source {
-                LayerSource::LiveWgsl {
-                    code,
-                    entry_point,
-                    feedback_taps,
-                    ..
-                } => (
+    let (layer_id, source_kind, user_code, entry_point, feedback_taps) = if let Some(layer) = proj
+        .layers
+        .iter()
+        .find(|l| l.enabled && !matches!(l.source, LayerSource::VectorOverlay { .. }))
+    {
+        match &layer.source {
+            LayerSource::LiveWgsl {
+                code,
+                entry_point,
+                feedback_taps,
+                ..
+            } => (
+                layer.id.clone(),
+                "live_wgsl".to_string(),
+                code.clone(),
+                entry_point.clone(),
+                (*feedback_taps).min(2),
+            ),
+            LayerSource::BuiltinPreset { preset_id, .. } => {
+                let src = preset_wgsl(preset_id)
+                    .or_else(|| preset_wgsl("obsidian_meridian"))
+                    .unwrap_or("");
+                (
                     layer.id.clone(),
-                    "live_wgsl".to_string(),
-                    code.clone(),
-                    entry_point.clone(),
-                    (*feedback_taps).min(2),
-                ),
-                LayerSource::BuiltinPreset { preset_id, .. } => {
-                    let src = preset_wgsl(preset_id)
-                        .or_else(|| preset_wgsl("obsidian_meridian"))
-                        .unwrap_or("");
-                    (
-                        layer.id.clone(),
-                        format!("preset:{preset_id}"),
-                        src.to_string(),
-                        "fs_main".to_string(),
-                        1,
-                    )
-                }
-                _ => (
-                    layer.id.clone(),
-                    "preset:obsidian_meridian".to_string(),
-                    preset_wgsl("obsidian_meridian").unwrap_or("").to_string(),
+                    format!("preset:{preset_id}"),
+                    src.to_string(),
                     "fs_main".to_string(),
                     1,
-                ),
+                )
             }
-        } else {
-            (
-                "bg".to_string(),
+            LayerSource::SynthAnatomy { mode, .. } => (
+                layer.id.clone(),
+                format!("anatomy:{mode:?}"),
+                anatomy_wgsl(*mode).to_string(),
+                "fs_main".to_string(),
+                1,
+            ),
+            LayerSource::IsfShader { isf_path, .. } => {
+                let tr = visual_transpile_isf(isf_path)?;
+                (
+                    layer.id.clone(),
+                    format!("isf:{isf_path}"),
+                    tr.wgsl,
+                    "fs_main".to_string(),
+                    1,
+                )
+            }
+            _ => (
+                layer.id.clone(),
                 "preset:obsidian_meridian".to_string(),
                 preset_wgsl("obsidian_meridian").unwrap_or("").to_string(),
                 "fs_main".to_string(),
                 1,
-            )
-        };
+            ),
+        }
+    } else {
+        (
+            "bg".to_string(),
+            "preset:obsidian_meridian".to_string(),
+            preset_wgsl("obsidian_meridian").unwrap_or("").to_string(),
+            "fs_main".to_string(),
+            1,
+        )
+    };
 
     let bundle = compile_browser_shader_bundle(&user_code, &entry_point)
         .map_err(|e| Error::other(format!("compile browser shader bundle: {e}")))?;

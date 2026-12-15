@@ -861,6 +861,21 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "required": ["project_id"]
             }),
         ),
+        tool(
+            "imaginarium_visual_isf",
+            "Visual Forge Mk2 Phase V3 Pure-Rust ISF v2.0 Transpiler (GLSL -> naga 30 -> WGSL): list built-in MIT ISF v2.0 shaders, transpile any MIT/CC0 ISF .fs shader (with auto-extracted INPUTS -> @param knobs), or hot-load it live onto a Visual Forge layer.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["list_builtin", "transpile", "load"], "default": "list_builtin" },
+                    "project_id": { "type": "string", "description": "Visual project ID (action=load)" },
+                    "layer_id": { "type": "string", "default": "bg", "description": "Target layer ID (action=load)" },
+                    "source": { "type": "string", "description": "Built-in ISF ID (isf_chromatic_vortex, isf_plasma_lattice), local .fs file path, or inline ISF v2.0 source starting with /*{ ... }*/" },
+                    "actor": { "type": "string", "enum": ["agent", "human"], "default": "agent" }
+                },
+                "required": ["action"]
+            }),
+        ),
     ]
 }
 
