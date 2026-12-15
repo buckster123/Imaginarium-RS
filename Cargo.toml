@@ -8,6 +8,7 @@ members = [
     "crates/audio-clap",
     "crates/visual-core",
     "crates/visual-engine",
+    "crates/visual-io",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
     "crates/imaginarium-mcp",
@@ -22,6 +23,7 @@ default-members = [
     "crates/audio-clap",
     "crates/visual-core",
     "crates/visual-engine",
+    "crates/visual-io",
     "crates/imaginarium-core",
     "crates/imaginarium-cli",
 ]
@@ -42,6 +44,7 @@ audio-synths = { path = "crates/audio-synths", version = "0.1.0" }
 audio-clap = { path = "crates/audio-clap", version = "0.1.0" }
 visual-core = { path = "crates/visual-core", version = "0.1.0" }
 visual-engine = { path = "crates/visual-engine", version = "0.1.0" }
+visual-io = { path = "crates/visual-io", version = "0.1.0" }
 imaginarium-core = { path = "crates/imaginarium-core", version = "0.1.0" }
 imaginarium-mcp = { path = "crates/imaginarium-mcp", version = "0.1.0" }
 imaginarium-server = { path = "crates/imaginarium-server", version = "0.1.0" }

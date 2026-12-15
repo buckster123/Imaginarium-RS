@@ -261,6 +261,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  visualIoStatus: () => request('/v1/visual-forge/io/status'),
+  visualIoOsc: (body) =>
+    request('/v1/visual-forge/io/osc', { method: 'POST', body: JSON.stringify(body) }),
+  visualIoDmx: (body) =>
+    request('/v1/visual-forge/io/dmx', { method: 'POST', body: JSON.stringify(body) }),
+  visualSyncLights: (id, body) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/sync-lights`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   visualEvents: (id, unreadOnly = false, markRead = false) =>
     request(
       `/v1/visual-forge/projects/${encodeURIComponent(id)}/events?unread_only=${unreadOnly}&mark_read=${markRead}`

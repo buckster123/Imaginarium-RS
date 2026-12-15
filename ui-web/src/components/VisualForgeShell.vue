@@ -209,7 +209,10 @@
             ⚡ Bindings ({{ state.project.bindings?.length || 0 }})
           </button>
           <button class="seg-btn" :class="{ active: deckTab === 'wgsl' }" @click="deckTab = 'wgsl'">
-            🧬 Live WGSL
+            🧬 WGSL
+          </button>
+          <button class="seg-btn" :class="{ active: deckTab === 'io' }" @click="openIoTab">
+            💡 I/O
           </button>
           <button class="seg-btn" :class="{ active: deckTab === 'events' }" @click="deckTab = 'events'">
             📡 Feed ({{ state.events.length }})
@@ -403,7 +406,51 @@
           </div>
         </div>
 
-        <!-- TAB 4: Full-Duplex Events & Checkpoints -->
+        <!-- TAB 4: Phase V5 Pro VJ I/O & Room Lighting (OSC, Art-Net, sACN, WLED DDP, MIDI) -->
+        <div v-else-if="deckTab === 'io'" class="deck-body">
+          <div class="section-lbl">Room Lighting Sync (WLED DDP / Art-Net 4 / sACN E1.31)</div>
+          <div class="patch-form">
+            <div class="patch-row2">
+              <select v-model="ioForm.protocol" class="compact-inp">
+                <option value="wled_ddp">WLED DDP (:4048)</option>
+                <option value="artnet">Art-Net 4 (:6454)</option>
+                <option value="sacn">sACN E1.31 (:5568)</option>
+              </select>
+              <input v-model="ioForm.dmxTarget" class="compact-inp wide" placeholder="192.168.0.50:4048" />
+            </div>
+            <div class="patch-row2">
+              <input type="color" v-model="ioForm.colorHex" class="compact-inp sm" title="Lighting color" />
+              <label class="mini-knob mono">
+                Dim <b>{{ Math.round(ioForm.brightness * 100) }}%</b>
+                <input type="range" min="0" max="1" step="0.05" v-model.number="ioForm.brightness" />
+              </label>
+              <button class="btn btn-sm btn-primary" @click="sendLights(false)">💡 Send Color</button>
+              <button class="btn btn-sm" @click="sendLights(true)" title="Sample live GPU dominant color and sync lights">
+                ✨ Sync From Stage
+              </button>
+            </div>
+          </div>
+
+          <div class="section-lbl" style="margin-top: 0.5rem">Send UDP OSC Message (rosc 0.11)</div>
+          <div class="patch-form">
+            <div class="patch-row2">
+              <input v-model="ioForm.oscTarget" class="compact-inp" placeholder="127.0.0.1:9000" />
+              <input v-model="ioForm.oscAddr" class="compact-inp wide" placeholder="/visual/param/bg/glow_intensity" />
+              <input type="number" v-model.number="ioForm.oscVal" step="0.1" class="compact-inp sm" />
+              <button class="btn btn-sm" @click="sendOsc">Send OSC</button>
+            </div>
+          </div>
+
+          <div v-if="ioCaps" class="section-lbl" style="margin-top: 0.5rem">Node I/O Capabilities</div>
+          <div v-if="ioCaps" class="ev-list mono">
+            <div v-for="(val, key) in ioCapRows" :key="key" class="ev-item">
+              <span class="ev-tag">{{ val.available ? '●' : '○' }} {{ key }}</span>
+              <span class="ev-msg">{{ val.detail }}</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 5: Full-Duplex Events & Checkpoints -->
         <div v-else class="deck-body">
           <div class="section-lbl">Checkpoints ({{ state.checkpoints.length }})</div>
           <div v-if="!state.checkpoints.length" class="muted small">No checkpoints saved yet.</div>
@@ -463,6 +510,70 @@ const renderOpts = ref({
   fps: 60,
   pass: 'beauty',
 })
+
+const ioCaps = ref(null)
+const ioForm = ref({
+  protocol: 'wled_ddp',
+  dmxTarget: '127.0.0.1:4048',
+  colorHex: '#eeba58',
+  brightness: 1.0,
+  oscTarget: '127.0.0.1:9000',
+  oscAddr: '/visual/param/bg/glow_intensity',
+  oscVal: 1.5,
+})
+
+const ioCapRows = computed(() => {
+  if (!ioCaps.value) return {}
+  const { osc, artnet, sacn, wled_ddp, midi, lan_tv_stage, omt, syphon, spout2 } = ioCaps.value
+  return { osc, artnet, sacn, wled_ddp, midi, lan_tv_stage, omt, syphon, spout2 }
+})
+
+async function openIoTab() {
+  deckTab.value = 'io'
+  if (!ioCaps.value) {
+    try {
+      const res = await api.visualIoStatus()
+      ioCaps.value = res.capabilities
+    } catch {}
+  }
+}
+
+async function sendLights(fromStage) {
+  try {
+    if (fromStage && state.projectId) {
+      const res = await api.visualSyncLights(state.projectId, {
+        protocol: ioForm.value.protocol,
+        target: ioForm.value.dmxTarget,
+        brightness: ioForm.value.brightness,
+      })
+      toastOk(`Synced ${res.sync.color_hex} → ${ioForm.value.dmxTarget} (${res.sync.packets.length} pkt)`)
+    } else {
+      const res = await api.visualIoDmx({
+        protocol: ioForm.value.protocol,
+        target: ioForm.value.dmxTarget,
+        universe: 1,
+        color_hex: ioForm.value.colorHex,
+        brightness: ioForm.value.brightness,
+      })
+      toastOk(`Sent ${res.lighting.protocol} (${res.lighting.bytes_sent}B → ${res.lighting.target})`)
+    }
+  } catch (e) {
+    toastErr(`Lighting send failed: ${e.message}`)
+  }
+}
+
+async function sendOsc() {
+  try {
+    const res = await api.visualIoOsc({
+      target: ioForm.value.oscTarget,
+      address: ioForm.value.oscAddr,
+      args: [Number(ioForm.value.oscVal)],
+    })
+    toastOk(`OSC sent ${res.osc.address} (${res.osc.bytes_sent}B)`)
+  } catch (e) {
+    toastErr(`OSC send failed: ${e.message}`)
+  }
+}
 
 const newBind = ref({
   source_signal: 'audio.band.sub',

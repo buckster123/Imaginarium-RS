@@ -810,6 +810,73 @@ enum VisualCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Pro VJ I/O & Room Lighting (OSC, Art-Net 4, sACN E1.31, WLED DDP, MIDI, stage status)
+    Io {
+        #[command(subcommand)]
+        cmd: VisualIoCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum VisualIoCmd {
+    /// Print compiled & runtime Pro VJ I/O capabilities (OSC, DMX, WLED, MIDI, OMT/Syphon/Spout2)
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enumerate connected MIDI controller ports
+    Midi {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send a typed UDP OSC message (e.g. /visual/param/bg/glow_intensity 1.5)
+    Osc {
+        /// Destination host:port (e.g. 127.0.0.1:9000)
+        target: String,
+        /// OSC address starting with '/'
+        address: String,
+        /// Optional float argument
+        #[arg(long)]
+        float: Option<f32>,
+        /// Optional string argument
+        #[arg(long)]
+        text: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send a DMX512 (Art-Net 4 / sACN) or WLED DDP lighting frame
+    Dmx {
+        /// Protocol: artnet | sacn | wled_ddp
+        #[arg(long, default_value = "wled_ddp")]
+        protocol: String,
+        /// Destination host:port (Art-Net :6454, sACN :5568, WLED DDP :4048)
+        target: String,
+        #[arg(long, default_value_t = 1)]
+        universe: u16,
+        /// Hex RGB color (e.g. #EEBA58)
+        #[arg(long, default_value = "#EEBA58")]
+        color: String,
+        #[arg(long, default_value_t = 30)]
+        leds: usize,
+        #[arg(long, default_value_t = 1.0)]
+        brightness: f32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Sync a Visual Forge project's live GPU dominant color to LAN DMX/WLED room lights
+    SyncLights {
+        project_id: String,
+        /// Destination host:port
+        target: String,
+        #[arg(long, default_value = "wled_ddp")]
+        protocol: String,
+        #[arg(long)]
+        color: Option<String>,
+        #[arg(long, default_value_t = 1.0)]
+        brightness: f32,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -2895,6 +2962,148 @@ async fn main() -> Result<()> {
                         }
                     }
                 }
+                VisualCmd::Io { cmd } => match cmd {
+                    VisualIoCmd::Status { json } => {
+                        let caps = imaginarium_core::visual_io::io_capabilities();
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&caps)?);
+                        } else {
+                            println!("Visual Forge Pro VJ I/O (platform={}):", caps.platform);
+                            for (k, v) in [
+                                ("OSC", &caps.osc),
+                                ("Art-Net 4", &caps.artnet),
+                                ("sACN E1.31", &caps.sacn),
+                                ("WLED DDP", &caps.wled_ddp),
+                                ("MIDI", &caps.midi),
+                                ("LAN TV Stage", &caps.lan_tv_stage),
+                                ("OMT", &caps.omt),
+                                ("Syphon", &caps.syphon),
+                                ("Spout2", &caps.spout2),
+                            ] {
+                                let mark = if v.available { "READY" } else { "OPTIONAL" };
+                                println!("  {:<13} [{:<8}] {} — {}", k, mark, v.license, v.detail);
+                            }
+                        }
+                    }
+                    VisualIoCmd::Midi { json } => {
+                        let rep = imaginarium_core::visual_io::list_midi_devices();
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&rep)?);
+                        } else {
+                            println!(
+                                "MIDI inputs={} outputs={} (midir={})",
+                                rep.inputs.len(),
+                                rep.outputs.len(),
+                                rep.midir_enabled
+                            );
+                            for p in &rep.inputs {
+                                println!("  IN  [{}] {} ({})", p.index, p.name, p.backend);
+                            }
+                        }
+                    }
+                    VisualIoCmd::Osc {
+                        target,
+                        address,
+                        float,
+                        text,
+                        json,
+                    } => {
+                        let mut args = Vec::new();
+                        if let Some(f) = float {
+                            args.push(imaginarium_core::visual_io::OscArgValue::Float(*f));
+                        }
+                        if let Some(t) = text {
+                            args.push(imaginarium_core::visual_io::OscArgValue::Text(t.clone()));
+                        }
+                        let res = imaginarium_core::visual_io::send_osc_message(
+                            &imaginarium_core::visual_io::OscSendRequest {
+                                target: target.clone(),
+                                address: address.clone(),
+                                args,
+                            },
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "OSC SENT {} -> {} ({} bytes, {} args)",
+                                res.address, res.target, res.bytes_sent, res.arg_count
+                            );
+                        }
+                    }
+                    VisualIoCmd::Dmx {
+                        protocol,
+                        target,
+                        universe,
+                        color,
+                        leds,
+                        brightness,
+                        json,
+                    } => {
+                        let proto =
+                            imaginarium_core::visual_io::LightingProtocol::parse(protocol)
+                                .ok_or_else(|| {
+                                    anyhow::anyhow!(
+                                        "unknown lighting protocol '{protocol}' (use artnet, sacn, or wled_ddp)"
+                                    )
+                                })?;
+                        let res = imaginarium_core::visual_io::send_lighting_frame(
+                            &imaginarium_core::visual_io::LightingSendRequest {
+                                protocol: proto,
+                                target: target.clone(),
+                                universe: *universe,
+                                channels: Vec::new(),
+                                color_hex: Some(color.clone()),
+                                led_count: Some(*leds),
+                                brightness: *brightness,
+                            },
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "LIGHTING SENT [{}] -> {} univ={} ({} bytes, {} channels)",
+                                res.protocol,
+                                res.target,
+                                res.universe,
+                                res.bytes_sent,
+                                res.channels_written
+                            );
+                        }
+                    }
+                    VisualIoCmd::SyncLights {
+                        project_id,
+                        target,
+                        protocol,
+                        color,
+                        brightness,
+                        json,
+                    } => {
+                        let proto = imaginarium_core::visual_io::LightingProtocol::parse(protocol)
+                            .ok_or_else(|| {
+                                anyhow::anyhow!("unknown lighting protocol '{protocol}'")
+                            })?;
+                        let res = imaginarium_core::visual_sync_project_lights(
+                            &cfg,
+                            project_id,
+                            proto,
+                            target,
+                            color.as_deref(),
+                            *brightness,
+                        )?;
+                        if *json {
+                            println!("{}", serde_json::to_string_pretty(&res)?);
+                        } else {
+                            println!(
+                                "SYNCED LIGHTS project={} color={} brightness={:.2} ({} packet(s))",
+                                res.project_id,
+                                res.color_hex,
+                                res.brightness,
+                                res.packets.len()
+                            );
+                        }
+                    }
+                },
             }
         }
         Commands::Forge(ref cmd) => {
