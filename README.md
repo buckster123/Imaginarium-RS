@@ -134,7 +134,7 @@ Built across 5 zero-copyleft Rust crates (`audio-core`, `audio-analyze`, `audio-
 
 ### 🌌 Visual Forge Mk2 — Pure-Rust GPU VJ, 60fps Visualizer & AI Video Bridge
 Built across 3 zero-copyleft Rust crates (`visual-core`, `visual-engine`, `visual-io` — **100% MIT / Apache-2.0** via `deny.toml` Visual License Firewall):
-- **Unified `wgpu 30` + `naga 30` + `vello 0.12` Engine:** Faster-than-realtime 1080p60 headless MP4 rendering on Vulkan/Metal/DX12 (with automatic `llvmpipe` fallback), 4 original MIT WGSL presets (`obsidian_meridian`, `kinetic_monolith`, `neural_lattice`, `liquid_aurora`), pure-Rust **ISF v2.0** shader transpiler, 4 Post-Human **`SynthAnatomy`** GPU modes (`EigenHeightfield`, `PartialFlock3d`, `AirwaySculpture`, `HyperMatrixNet`), and GPU 2D `vello` vector overlays (`Oscilloscope`, `SpectrumBars`, `RingPulse`, `TextBanner`).
+- **Unified `wgpu 30` + `naga 30` + `vello 0.12` Engine:** Faster-than-realtime 1080p60 headless MP4 rendering on Vulkan/Metal/DX12 (with automatic `llvmpipe` fallback), 4 original MIT WGSL presets (`obsidian_meridian`, `liquid_chrome_wave`, `aurora_ribbon`, `cyber_sub_reactor`), pure-Rust **ISF v2.0** shader transpiler, 4 Post-Human **`SynthAnatomy`** GPU modes (`EigenHeightfield`, `PartialFlock3d`, `AirwaySculpture`, `HyperMatrixNet`), and GPU 2D `vello` vector overlays (`Oscilloscope`, `SpectrumBars`, `RingPulse`, `TextBanner`).
 - **Dual-Backend Browser Stage &amp; Adaptive Audio Punch:** Transpiles live shaders to both **WebGPU WGSL** and **WebGL2 GLSL ES 3.00** (smooth 60 fps even on a Raspberry Pi 5 over plain-HTTP LAN!) over `/ws/visual/{id}`, with per-band `p15..p98` adaptive dynamic contrast for mastered `-5 LUFS` tracks and an automatic **ITU-R BT.1702** Photosensitivity Governor.
 - **5-Pass AI Video Bridge &amp; GPU Look Evolution:** Single-sweep export of `beauty` MP4, `beauty_alpha` VP9 `yuva420p` transparent WebM (ready for `craft_video` overlays!), `edges` (Sobel), `depth` (Z-map), and `flow` (Lucas-Kanade HSV) — plus **GPU Evolutionary Look Discovery** evaluating 80 visual genomes in ~104 ms (`imaginarium_visual_evolve`).
 - **Native Pro VJ &amp; Room Lighting I/O (`visual-io`):** Bidirectional **OSC** (`rosc`), **Art-Net 4** DMX512 (`UDP:6454`), **sACN E1.31** (`UDP:5568`), pure-Rust **WLED DDP** (`UDP:4048`) with one-click GPU dominant-color room lighting sync, CI-safe **MIDI** discovery (`+ --features visual-io/midi`), and zero-chrome LAN TV Stage (+ optional `OMT`/`Syphon`/`Spout2`).
@@ -242,7 +242,7 @@ All 5 `audio-*` crates enforce a strict **Commercial License Firewall** via `den
 
 All 3 `visual-*` crates enforce the **Visual License Firewall** via `deny.toml` (100% MIT / Apache-2.0 / BSD / Zlib / CC0; blocks GPL/AGPL/LGPL, `ableton-link`, `ndi`, `hydra-synth`, `ghost-arcade`, unmaintained `isf`).
 
-- **Built-In MIT Shaders &amp; Transpilers:** 4 WGSL presets (`obsidian_meridian`, `kinetic_monolith`, `neural_lattice`, `liquid_aurora`) + 2 MIT ISF v2.0 presets (`isf_plasma_grid`, `isf_prism_tunnel`) + pure-Rust ISF v2.0 → `naga 30` WGSL transpiler + dual-backend browser bundler (WebGPU WGSL + WebGL2 GLSL ES 3.00).
+- **Built-In MIT Shaders &amp; Transpilers:** 4 WGSL presets (`obsidian_meridian`, `liquid_chrome_wave`, `aurora_ribbon`, `cyber_sub_reactor`) + 2 MIT ISF v2.0 presets (`isf_chromatic_vortex`, `isf_plasma_lattice`) + pure-Rust ISF v2.0 → `naga 30` WGSL transpiler + dual-backend browser bundler (WebGPU WGSL + WebGL2 GLSL ES 3.00).
 - **4 Post-Human `SynthAnatomy` GPU Modes + 8 Probes (`u_probe(0..7)`):** `EigenHeightfield`, `PartialFlock3d`, `AirwaySculpture`, `HyperMatrixNet`.
 - **`vello 0.12` GPU 2D Vector Overlays:** `Oscilloscope`, `SpectrumBars`, `RingPulse`, `TextBanner` (zero-font geometric vector type).
 - **5-Pass Simultaneous AI Video Bridge:** `beauty` (H.264 MP4), `beauty_alpha` (VP9 `yuva420p` `alpha_mode=1` WebM), `edges` (Sobel), `depth` (Z-map), `flow` (Lucas-Kanade HSV) in one GPU sweep.
@@ -278,7 +278,7 @@ imaginarium forge render <project_id> --start-beat 0 --end-beat 256 --analyze --
 imaginarium forge compare --seed library:<seed_id> --reference ./suno_cover.wav --target-model suno-v5.5 --audio-weight 0.50
 
 # Visual Forge Mk2 Pure-Rust GPU VJ, 5-Pass AI Video Bridge & Room Lighting ($0)
-imaginarium visual project create "Filth Meridian" --audio library:<track_id> --fps 60 --preset kinetic_monolith
+imaginarium visual project create "Filth Meridian" --audio library:<track_id> --fps 60 --preset cyber_sub_reactor
 imaginarium visual evolve <project_id> --target-mood "liquid obsidian neon prism" --apply-best
 imaginarium visual render <project_id> --start 0 --duration 15 --width 1920 --height 1080 --fps 60 --extra-passes beauty_alpha,edges,depth,flow
 imaginarium visual io status
