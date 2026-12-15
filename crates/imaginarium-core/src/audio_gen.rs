@@ -87,6 +87,10 @@ pub struct MusicGenerateRequest {
     /// Optional source audio for covers, audio-to-audio restyle, inpainting, or continuation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_audio: Option<MediaRef>,
+    /// Optional prior Imaginarium job ID (`library:{job_id}` or raw interaction ID) for stateful
+    /// multi-turn stem/section editing on Google `lyria-4` (`previous_interaction_id`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continue_job: Option<String>,
     /// Audio-to-audio noise level (`0.0..=1.0`, Stable Audio 3 `init_noise_level`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub init_noise_level: Option<f32>,
@@ -425,9 +429,13 @@ pub async fn music_generate(
 ) -> Result<JobResult> {
     if !req.model.is_music() {
         return Err(Error::invalid_mode(format!(
-            "{} is not a music model (use minimax-music-3, ace-music-v1-flash, acestep-1.5-xl, acestep-1.5, stable-audio-3-medium, or stable-audio-3-small-music)",
+            "{} is not a music model (use lyria-4, minimax-music-3, ace-music-v1-flash, acestep-1.5-xl, acestep-1.5, stable-audio-3-medium, or stable-audio-3-small-music)",
             req.model.as_str()
         )));
+    }
+    if req.model.provider() == ProviderId::Google {
+        let client = crate::google::GoogleClient::from_config(cfg)?;
+        return client.music_generate(&req, library, store).await;
     }
     let style = req.style.trim();
     if style.is_empty() {
@@ -1824,6 +1832,7 @@ mod tests {
                 steps: None,
                 thinking: None,
                 reference_audio: None,
+                continue_job: None,
                 init_noise_level: None,
                 repaint_start_s: None,
                 repaint_end_s: None,
@@ -1913,6 +1922,7 @@ mod tests {
                 steps: Some(8),
                 thinking: Some(true),
                 reference_audio: None,
+                continue_job: None,
                 init_noise_level: None,
                 repaint_start_s: None,
                 repaint_end_s: None,
@@ -1955,6 +1965,7 @@ mod tests {
             steps: None,
             thinking: Some(true),
             reference_audio: None,
+            continue_job: None,
             init_noise_level: None,
             repaint_start_s: None,
             repaint_end_s: None,
@@ -2058,6 +2069,7 @@ mod tests {
                 steps: None,
                 thinking: Some(true),
                 reference_audio: None,
+                continue_job: None,
                 init_noise_level: None,
                 repaint_start_s: None,
                 repaint_end_s: None,
@@ -2169,6 +2181,7 @@ mod tests {
                 steps: None,
                 thinking: Some(true),
                 reference_audio: None,
+                continue_job: None,
                 init_noise_level: None,
                 repaint_start_s: None,
                 repaint_end_s: None,

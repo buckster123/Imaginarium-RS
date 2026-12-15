@@ -207,20 +207,30 @@ pub fn estimate_speech(model: ModelId, char_count: usize) -> CostEstimate {
     }
 }
 
-/// Self-hosted open-weight music & SFX cost estimate ($0.00 marginal API spend).
+/// Music & SFX cost estimate (`$0.10/track` for Google `lyria-4`, `$0.00` for self-hosted open-weight models).
 pub fn estimate_open_audio(model: ModelId, duration_s: f64, takes: u32) -> CostEstimate {
     let info = models::get(model);
     let n = takes.max(1);
     let dur = duration_s.max(1.0);
+    let per_unit = info.approx_usd_unit.max(0.0);
+    let estimated_usd = per_unit * f64::from(n);
+    let note = if per_unit > 0.0 {
+        format!(
+            "approx ${per_unit:.2}/track on {} ({n} request(s); 48 kHz stereo up to 5 min; iterative continue_job edits billed per turn)",
+            model.as_str()
+        )
+    } else {
+        format!(
+            "self-hosted {} ({n} take(s) × {dur:.1}s) — $0.00 marginal API spend (local CPU/GPU or Vast.ai rental amortized separately)",
+            model.as_str()
+        )
+    };
     CostEstimate {
         model: model.as_str().into(),
         unit: info.unit.into(),
         units: f64::from(n),
-        estimated_usd: 0.0,
-        note: format!(
-            "self-hosted {} ({n} take(s) × {dur:.1}s) — $0.00 marginal API spend (local CPU/GPU or Vast.ai rental amortized separately)",
-            model.as_str()
-        ),
+        estimated_usd,
+        note,
         resolution: None,
     }
 }

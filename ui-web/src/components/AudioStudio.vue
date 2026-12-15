@@ -26,8 +26,11 @@
         <!-- MUSIC MODE -->
         <template v-if="mode === 'music'">
           <div class="field">
-            <label>Music Engine ($0 Self-Hosted)</label>
+            <label>Music Engine (Google Cloud + $0 Self-Hosted)</label>
             <select v-model="musicModel">
+              <optgroup label="Google Lyria 4 (Gemini API · $0.10/track · 48 kHz)">
+                <option value="lyria-4">lyria-4 (48 kHz stereo · up to 5m · Song Plan + audio seed)</option>
+              </optgroup>
               <optgroup label="MiniMax-Music3 (SGLang-Omni :8814 · &lt;$20M/yr)">
                 <option value="minimax-music-3">minimax-music-3 (flagship vocal · 32 kHz · up to 6m)</option>
               </optgroup>
@@ -508,13 +511,22 @@ const sfxPresets = [
 ]
 
 const activeModel = computed(() => (mode.value === 'music' ? musicModel.value : sfxModel.value))
+const isLyria4 = computed(() => musicModel.value === 'lyria-4')
 const isMusic3 = computed(() => musicModel.value === 'minimax-music-3')
 const isAceFlash = computed(() => musicModel.value === 'ace-music-v1-flash')
 const isAceStep = computed(() => musicModel.value.startsWith('acestep'))
 const isAceFamily = computed(() => isAceFlash.value || isAceStep.value)
 const isSa3Music = computed(() => musicModel.value.startsWith('stable-audio-3'))
 const musicMaxDur = computed(() =>
-  isMusic3.value ? 360 : isAceFamily.value ? 600 : musicModel.value === 'stable-audio-3-medium' ? 380 : 120
+  isLyria4.value
+    ? 300
+    : isMusic3.value
+      ? 360
+      : isAceFamily.value
+        ? 600
+        : musicModel.value === 'stable-audio-3-medium'
+          ? 380
+          : 120
 )
 const sfxMaxDur = computed(() => (sfxModel.value === 'stable-audio-3-medium' ? 380 : 120))
 const music3Frames = computed(() =>
@@ -522,11 +534,13 @@ const music3Frames = computed(() =>
 )
 
 const musicStylePlaceholder = computed(() =>
-  isMusic3.value
-    ? '### Global Metadata\n...\n\n### Vocal Details\n...\n\n### Arrangement\n...'
-    : isSa3Music.value
-      ? 'TrackType: Music, VocalType: Instrumental, Genre: Cinematic, ...'
-      : 'Genre, emotion, instruments, timbre, production style (set BPM/Key in ACE-Step Controls below)'
+  isLyria4.value
+    ? 'Natural studio brief for Google Lyria 4 (45–300s · 48 kHz · optional audio reference seed & lyrics; ~$0.10/track)'
+    : isMusic3.value
+      ? '### Global Metadata\n...\n\n### Vocal Details\n...\n\n### Arrangement\n...'
+      : isSa3Music.value
+        ? 'TrackType: Music, VocalType: Instrumental, Genre: Cinematic, ...'
+        : 'Genre, emotion, instruments, timbre, production style (set BPM/Key in ACE-Step Controls below)'
 )
 
 const liveWarnings = computed(() => {

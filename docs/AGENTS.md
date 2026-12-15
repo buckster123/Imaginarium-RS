@@ -105,7 +105,7 @@ restart = "always"
 | Tool | Purpose |
 |---|---|
 | `imaginarium_speech_generate` | Synthesize narration/VO (`gemini-tts` acting-directed, `grok-tts`, or `$0` `local-tts` Kokoro/Pocket-TTS) |
-| `imaginarium_music_generate` | Open-weight `$0`-API songs &amp; scores (`minimax-music-3`, `ace-music-v1-flash` 48 kHz up to 10m, `acestep-1.5-xl` / `1.5`, `stable-audio-3-medium`), `n=1..8` parallel sweeps |
+| `imaginarium_music_generate` | Full-length vocal/instrumental songs via Google **`lyria-4`** (`$0.10`/track, 48 kHz up to 5m, Song Plan, `reference_audio` seed, `continue_job` stem edits) OR `$0`-API self-hosted open-weight models (`minimax-music-3`, `ace-music-v1-flash`, `acestep-1.5-xl`/`1.5`, `stable-audio-3-medium`), `n=1..8` sweeps |
 | `imaginarium_sfx_generate` | Open-weight `$0`-API foley, risers &amp; beds (`stable-audio-3-small-sfx` CPU-capable or `stable-audio-3-medium`) |
 | `imaginarium_analyze_audio` | **3-Stage Hybrid Musical Engine:** Stage-1 offline pure-Rust DSP (BPM, downbeats, 50 ms stereo `vocal_pauses`, free) + optional `semantic: true` Stage-2/3 (`gemini-4-neon`) emitting unbroken stanza `lipsync_blocks`, emotional peaks &amp; facial acting cues |
 | `imaginarium_slice_audio` | Sample-accurate `ffmpeg` trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 (free) |

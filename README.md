@@ -11,7 +11,7 @@ Generate images &amp; cinema video, compose &amp; master music in a pure-Rust AI
 <img alt="license" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 <img alt="app license" src="https://img.shields.io/badge/native%20app-GPL--3.0-8A2BE2">
 <img alt="rust" src="https://img.shields.io/badge/rust-13%20crates-orange?logo=rust&logoColor=white">
-<img alt="capabilities" src="https://img.shields.io/badge/26%20models%20%C2%B7%2048%20MCP%20tools%20%C2%B7%2020%20synths%20%C2%B7%20Visual%20Forge%20Mk2-22c55e">
+<img alt="capabilities" src="https://img.shields.io/badge/27%20models%20%C2%B7%2048%20MCP%20tools%20%C2%B7%2020%20synths%20%C2%B7%20Visual%20Forge%20Mk2-22c55e">
 <img alt="spdx" src="https://img.shields.io/badge/headless%20stack-100%25%20permissive%20SPDX-14b8a6">
 </p>
 
@@ -105,7 +105,7 @@ flowchart LR
         Visual["Visual Forge Mk2 (wgpu 30)<br/>WGSL · ISF · Vello · 5-Pass · OSC/DMX"]
         Craft["Local Craft &amp; QA ($0)<br/>ffmpeg · Blender 5.2 · SVG · Optical Flow"]
         Lib[("Local Library + SQLite<br/>library:{job_id}")]
-        Router["Lazy ProviderRouter<br/>26 Registered Models"]
+        Router["Lazy ProviderRouter<br/>27 Registered Models"]
     end
 
     subgraph Backends["Optional Cloud & Self-Hosted Backends"]
@@ -167,7 +167,7 @@ ln -s "$(pwd)/.agents/skills/imaginarium-short-film" ~/.agents/skills/imaginariu
 Expand any section below for exact models, pricing, CLI recipes, all 48 MCP tools, Audio Forge &amp; Visual Forge specs, HTTP/WS routes, and security architecture.
 
 <details>
-<summary><strong>📊 Full 26-Model Capability &amp; Cost Matrix</strong> (xAI · Google Gemini · MiniMax H3 · Open Audio · Local TTS)</summary>
+<summary><strong>📊 Full 27-Model Capability &amp; Cost Matrix</strong> (xAI · Google Gemini &amp; Lyria 4 · MiniMax H3 · Open Audio · Local TTS)</summary>
 
 The capability matrix lives once in `crates/imaginarium-core/src/models.rs` and drives CLI, HTTP API, MCP, and Vue Studio+ validation. Providers initialize lazily on first use — configure only what you need.
 
@@ -194,6 +194,7 @@ The capability matrix lives once in `crates/imaginarium-core/src/models.rs` and 
 | `gemini-omni-1.2-flash` | `omni`, `google-video` | T2V · I2V · first+last frame (3–10s) · ≤6 refs · edit · extend · rich native ambient foley | **`4k`** | ~$0.05–$0.25 / s |
 | `gemini-3.8-flash-tts` | `gemini-tts`, `tts` | 30 voices (`Despina`, `Aoede`, `Kore`, …) + acting-directed `style` + `<short pause>`/`<breath>` | audio | ~$0.018 / 1k chars |
 | `gemini-3.8-flash-lite-tts` | `tts-lite` | Fast/budget acting-directed TTS | audio | ~$0.010 / 1k chars |
+| `lyria-4` | `lyria`, `google-music` | **Studio music co-production** · 48 kHz stereo (45s–5m) · upfront Song Plan (`song_plan.txt`) · `reference_audio` seed (Audio Forge!) · stateful stem/section edits (`continue_job`) | 48 kHz audio | $0.10 / track |
 | *Audio Director (`--semantic`)* | `gemini-4-neon` (default), `gemini-3.8-flash` | Stage-2 Native-Audio Musical Director (`MM:SS.t` sections, lyrics, emotional peaks, facial acting cues) | audio | ~$0.02–$0.15 / song |
 
 #### MiniMax H3 (`FAL_KEY` Cloud OR Self-Hosted `vLLM-Omni`) &amp; Local TTS

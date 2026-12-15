@@ -819,6 +819,10 @@ impl Backend for LocalBackend {
                     steps: args["steps"].as_u64().map(|v| v as u32),
                     thinking: args["thinking"].as_bool(),
                     reference_audio,
+                    continue_job: args["continue_job"]
+                        .as_str()
+                        .or_else(|| args["previous_interaction_id"].as_str())
+                        .map(str::to_string),
                     init_noise_level: args["init_noise_level"].as_f64().map(|v| v as f32),
                     repaint_start_s: args["repaint_start_s"].as_f64(),
                     repaint_end_s: args["repaint_end_s"].as_f64(),

@@ -1111,6 +1111,8 @@ struct MusicGenBody {
     steps: Option<u32>,
     thinking: Option<bool>,
     reference_audio: Option<String>,
+    #[serde(alias = "previous_interaction_id")]
+    continue_job: Option<String>,
     init_noise_level: Option<f32>,
     repaint_start_s: Option<f64>,
     repaint_end_s: Option<f64>,
@@ -1153,6 +1155,7 @@ async fn audio_music(State(state): State<AppState>, Json(body): Json<MusicGenBod
         steps: body.steps,
         thinking: body.thinking,
         reference_audio,
+        continue_job: body.continue_job,
         init_noise_level: body.init_noise_level,
         repaint_start_s: body.repaint_start_s,
         repaint_end_s: body.repaint_end_s,
