@@ -78,6 +78,9 @@ deny = [
     { crate = "rusty_link", reason = "GPL-2.0+/GPL-3.0 without commercial Ableton license; use OSC/MIDI/WS beat clock." },
     { crate = "ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport instead.", use-instead = "openmediatransport" },
     { crate = "grafton-ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport instead.", use-instead = "openmediatransport" },
+    { crate = "hydra-synth", reason = "AGPL-3.0; write original MIT/Apache WGSL shaders instead." },
+    { crate = "ghost-arcade", reason = "AGPL-3.0; write original MIT/Apache wgpu pipelines instead." },
+    { crate = "isf", reason = "Unmaintained since 2020 (0.1.0); use internal pure-Rust ISF v2.0 JSON + naga glsl-in transpiler." },
 ]
 
 # Hard-block LGPL-3.0 PESTO weights in `pitch-core` (Phase 3 commercial firewall):
