@@ -919,6 +919,27 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "required": ["project_id"]
             }),
         ),
+        tool(
+            "imaginarium_visual_io",
+            "Visual Forge Mk2 Phase V5 Pro VJ Protocols & Room Lighting: inspect OSC/DMX/sACN/WLED/MIDI/OMT/Syphon/Spout2 capabilities (action=status), list MIDI controllers (action=midi_devices), send UDP OSC messages (action=osc_send), send Art-Net 4 / sACN E1.31 / WLED DDP lighting frames (action=dmx_send), or sample a project's live GPU dominant color and sync room lights (action=sync_lights).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["status", "midi_devices", "osc_send", "dmx_send", "sync_lights"], "default": "status" },
+                    "project_id": { "type": "string", "description": "Visual project ID (action=sync_lights)" },
+                    "target": { "type": "string", "description": "Destination host:port (e.g. 127.0.0.1:9000 for OSC, 192.168.0.50:6454 for Art-Net, :5568 for sACN, :4048 for WLED DDP)" },
+                    "address": { "type": "string", "description": "OSC address starting with '/' (action=osc_send)" },
+                    "args": { "type": "array", "description": "Typed OSC arguments (numbers, booleans, strings) for action=osc_send" },
+                    "protocol": { "type": "string", "enum": ["artnet", "sacn", "wled_ddp"], "default": "wled_ddp" },
+                    "universe": { "type": "integer", "default": 1 },
+                    "channels": { "type": "array", "items": { "type": "integer" }, "description": "Explicit DMX512 channel values 0..255" },
+                    "color_hex": { "type": "string", "description": "Hex RGB color (e.g. '#EEBA58') for WLED / DMX fill or override" },
+                    "led_count": { "type": "integer", "description": "LED count for WLED DDP color fill (default 30)" },
+                    "brightness": { "type": "number", "default": 1.0 }
+                },
+                "required": ["action"]
+            }),
+        ),
     ]
 }
 

@@ -16,6 +16,7 @@ audio-synths.workspace = true
 audio-clap.workspace = true
 visual-core.workspace = true
 visual-engine.workspace = true
+visual-io.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 serde.workspace = true

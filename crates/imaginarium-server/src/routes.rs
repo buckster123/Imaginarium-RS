@@ -204,6 +204,14 @@ pub fn api_router(state: AppState) -> Router {
             "/v1/visual-forge/projects/{id}/evolve",
             post(visual_project_evolve),
         )
+        .route("/v1/visual-forge/io/status", get(visual_io_status))
+        .route("/v1/visual-forge/io/midi", get(visual_io_midi))
+        .route("/v1/visual-forge/io/osc", post(visual_io_osc_send))
+        .route("/v1/visual-forge/io/dmx", post(visual_io_dmx_send))
+        .route(
+            "/v1/visual-forge/projects/{id}/sync-lights",
+            post(visual_project_sync_lights),
+        )
         .route(
             "/v1/visual-forge/projects/{id}/events",
             get(visual_project_events),
@@ -3430,6 +3438,79 @@ async fn visual_project_events(
     match imaginarium_core::visual_read_events(&state.cfg, &id, q.unread_only, q.mark_read) {
         Ok(events) => Json(json!({ "ok": true, "events": events })).into_response(),
         Err(e) => client_err(e),
+    }
+}
+
+async fn visual_io_status() -> Response {
+    Json(json!({
+        "ok": true,
+        "capabilities": imaginarium_core::visual_io::io_capabilities(),
+    }))
+    .into_response()
+}
+
+async fn visual_io_midi() -> Response {
+    Json(json!({
+        "ok": true,
+        "midi": imaginarium_core::visual_io::list_midi_devices(),
+    }))
+    .into_response()
+}
+
+async fn visual_io_osc_send(
+    Json(req): Json<imaginarium_core::visual_io::OscSendRequest>,
+) -> Response {
+    match imaginarium_core::visual_io::send_osc_message(&req) {
+        Ok(osc) => Json(json!({ "ok": true, "osc": osc })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn visual_io_dmx_send(
+    Json(req): Json<imaginarium_core::visual_io::LightingSendRequest>,
+) -> Response {
+    match imaginarium_core::visual_io::send_lighting_frame(&req) {
+        Ok(lighting) => Json(json!({ "ok": true, "lighting": lighting })).into_response(),
+        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisualSyncLightsBody {
+    target: String,
+    #[serde(default)]
+    protocol: imaginarium_core::visual_io::LightingProtocol,
+    #[serde(default)]
+    color_hex: Option<String>,
+    #[serde(default = "default_sync_brightness")]
+    brightness: f32,
+}
+
+fn default_sync_brightness() -> f32 {
+    1.0
+}
+
+async fn visual_project_sync_lights(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<VisualSyncLightsBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_sync_project_lights(
+            &cfg,
+            &id,
+            body.protocol,
+            &body.target,
+            body.color_hex.as_deref(),
+            body.brightness,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(sync)) => Json(json!({ "ok": true, "sync": sync })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 

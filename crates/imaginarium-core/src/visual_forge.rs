@@ -1293,3 +1293,53 @@ pub fn visual_evolve_look_to_library(
         candidates: exported,
     })
 }
+
+/// Result of syncing a Visual Forge project's live GPU dominant color to LAN DMX/WLED lights.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualSyncLightsResult {
+    pub project_id: String,
+    pub color_hex: String,
+    pub brightness: f32,
+    pub packets: Vec<visual_io::LightingSendResult>,
+}
+
+/// Capture the project's live GPU dominant color (unless `color_hex_override` is given)
+/// and blast synchronized Art-Net / sACN / WLED DDP room lighting frames across the LAN!
+pub fn visual_sync_project_lights(
+    cfg: &Config,
+    project_id: &str,
+    protocol: visual_io::LightingProtocol,
+    target: &str,
+    color_hex_override: Option<&str>,
+    brightness: f32,
+) -> Result<VisualSyncLightsResult> {
+    let proj = visual_get_project(cfg, project_id)?;
+    let color_hex = if let Some(c) = color_hex_override {
+        c.to_string()
+    } else {
+        let syn = build_synthetic_telemetry(project_id, 24, 1.0, 128.0);
+        let cap = HeadlessVisualRenderer::with_shared(|renderer| {
+            renderer.capture_frame(&proj, 2.0, &syn[0], Some(160), Some(90))
+        })
+        .map_err(|e| Error::other(format!("capture color for light sync: {e}")))?;
+        // Pick the most vibrant non-near-black color from the dominant palette!
+        cap.telemetry
+            .dominant_palette_hex
+            .iter()
+            .find(|h| {
+                let [r, g, b] = visual_io::parse_hex_rgb(h);
+                r.max(g).max(b) > 48
+            })
+            .cloned()
+            .unwrap_or_else(|| "#EEBA58".to_string())
+    };
+    let packets =
+        visual_io::sync_project_dmx_fixtures(&proj, protocol, target, &color_hex, brightness)
+            .map_err(|e| Error::other(format!("sync project DMX/WLED lights: {e}")))?;
+    Ok(VisualSyncLightsResult {
+        project_id: proj.id,
+        color_hex,
+        brightness: brightness.clamp(0.0, 1.0),
+        packets,
+    })
+}

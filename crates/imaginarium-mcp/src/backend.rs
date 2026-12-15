@@ -110,6 +110,8 @@ pub trait Backend: Send + Sync {
     async fn visual_isf(&self, args: &Value) -> Result<Value>;
     /// Visual Forge Mk2 Phase V4: GPU evolutionary uniform & look discovery.
     async fn visual_evolve(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2 Phase V5: Pro VJ I/O (OSC, Art-Net/sACN/WLED DMX, MIDI, stage caps).
+    async fn visual_io(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -1879,6 +1881,65 @@ impl Backend for LocalBackend {
         .map_err(|e| anyhow!(e))?;
         Ok(json!({ "ok": true, "evolve": res }))
     }
+
+    async fn visual_io(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("status") {
+            "status" => Ok(json!({
+                "ok": true,
+                "capabilities": imaginarium_core::visual_io::io_capabilities(),
+            })),
+            "midi_devices" => Ok(json!({
+                "ok": true,
+                "midi": imaginarium_core::visual_io::list_midi_devices(),
+            })),
+            "osc_send" => {
+                let req: imaginarium_core::visual_io::OscSendRequest =
+                    serde_json::from_value(args.clone())
+                        .map_err(|e| anyhow!("invalid osc_send request: {e}"))?;
+                let res = imaginarium_core::visual_io::send_osc_message(&req)?;
+                Ok(json!({ "ok": true, "osc": res }))
+            }
+            "dmx_send" => {
+                let req: imaginarium_core::visual_io::LightingSendRequest =
+                    serde_json::from_value(args.clone())
+                        .map_err(|e| anyhow!("invalid dmx_send request: {e}"))?;
+                let res = imaginarium_core::visual_io::send_lighting_frame(&req)?;
+                Ok(json!({ "ok": true, "lighting": res }))
+            }
+            "sync_lights" => {
+                let project_id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=sync_lights"))?
+                    .to_string();
+                let target = args["target"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("target host:port required for action=sync_lights"))?
+                    .to_string();
+                let proto = args["protocol"]
+                    .as_str()
+                    .and_then(imaginarium_core::visual_io::LightingProtocol::parse)
+                    .unwrap_or(imaginarium_core::visual_io::LightingProtocol::WledDdp);
+                let color_hex = args["color_hex"].as_str().map(str::to_string);
+                let brightness = args["brightness"].as_f64().unwrap_or(1.0) as f32;
+                let cfg = self.cfg.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    imaginarium_core::visual_sync_project_lights(
+                        &cfg,
+                        &project_id,
+                        proto,
+                        &target,
+                        color_hex.as_deref(),
+                        brightness,
+                    )
+                })
+                .await
+                .map_err(|e| anyhow!("sync_lights task failed: {e}"))?
+                .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "sync": res }))
+            }
+            other => Err(anyhow!("unknown visual_io action: {other}")),
+        }
+    }
 }
 
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
@@ -2491,6 +2552,26 @@ impl Backend for ProxyBackend {
             args.clone(),
         )
         .await
+    }
+
+    async fn visual_io(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("status") {
+            "status" => self.get("/v1/visual-forge/io/status").await,
+            "midi_devices" => self.get("/v1/visual-forge/io/midi").await,
+            "osc_send" => self.post("/v1/visual-forge/io/osc", args.clone()).await,
+            "dmx_send" => self.post("/v1/visual-forge/io/dmx", args.clone()).await,
+            "sync_lights" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                self.post(
+                    &format!("/v1/visual-forge/projects/{id}/sync-lights"),
+                    args.clone(),
+                )
+                .await
+            }
+            other => Err(anyhow!("unknown visual_io action: {other}")),
+        }
     }
 }
 
