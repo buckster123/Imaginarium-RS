@@ -785,6 +785,28 @@ enum VisualCmd {
         bpm: Option<f64>,
         #[arg(long)]
         note: Option<String>,
+        /// Primary pass: beauty (default MP4) | beauty_alpha (VP9 WebM) | edges | depth | flow
+        #[arg(long, default_value = "beauty")]
+        pass: String,
+        /// Optional extra passes rendered simultaneously in the same GPU sweep
+        #[arg(long = "extra-pass")]
+        extra_passes: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evolve the active shader layer's @param uniform genome on the GPU against visual targets
+    Evolve {
+        project_id: String,
+        #[arg(long, default_value_t = 8)]
+        generations: usize,
+        #[arg(long, default_value_t = 10)]
+        population: usize,
+        #[arg(long, default_value_t = 3)]
+        top_k: usize,
+        #[arg(long, default_value_t = 215878099244306u64)]
+        seed: u64,
+        #[arg(long)]
+        no_mount: bool,
         #[arg(long)]
         json: bool,
     },
@@ -2762,10 +2784,24 @@ async fn main() -> Result<()> {
                     fps,
                     bpm,
                     note,
+                    pass,
+                    extra_passes,
                     json,
                 } => {
                     let library = Library::new(cfg.library_dir());
                     let jobs = JobStore::open(&cfg.db_path())?;
+                    let pass_kind = imaginarium_core::visual_engine::RenderPassKind::parse(pass)
+                        .ok_or_else(|| {
+                            anyhow::anyhow!(
+                                "unknown render pass '{pass}' (use beauty, beauty_alpha, edges, depth, or flow)"
+                            )
+                        })?;
+                    let mut parsed_extras = Vec::new();
+                    for ep in extra_passes {
+                        let k = imaginarium_core::visual_engine::RenderPassKind::parse(ep)
+                            .ok_or_else(|| anyhow::anyhow!("unknown extra pass '{ep}'"))?;
+                        parsed_extras.push(k);
+                    }
                     let req = imaginarium_core::VisualRenderRequest {
                         audio_project_id: audio_project.clone(),
                         audio_source: audio_source.clone(),
@@ -2778,6 +2814,9 @@ async fn main() -> Result<()> {
                         fps: *fps,
                         bpm: *bpm,
                         note: note.clone(),
+                        pass: pass_kind,
+                        extra_passes: parsed_extras,
+                        alpha_luma_threshold: None,
                     };
                     let res = imaginarium_core::visual_render_clip_to_library(
                         &cfg, project_id, &req, &library, &jobs,
@@ -2786,8 +2825,9 @@ async fn main() -> Result<()> {
                         println!("{}", serde_json::to_string_pretty(&res)?);
                     } else {
                         println!(
-                            "{}  ({}x{} @ {}fps, {} frames, {:.2}s in {:.2}s wall, avg GPU {:.2}ms on {} {})  clamps={}  path={}",
+                            "{} [{}] ({}x{} @ {}fps, {} frames, {:.2}s in {:.2}s wall, avg GPU {:.2}ms on {} {})  clamps={}  path={}",
                             res.library_ref,
+                            res.pass,
                             res.stats.width,
                             res.stats.height,
                             res.stats.fps,
@@ -2800,6 +2840,59 @@ async fn main() -> Result<()> {
                             res.stats.safety_clamps_triggered,
                             res.local_path.as_deref().unwrap_or("-")
                         );
+                        for (pname, exp) in &res.extra_pass_exports {
+                            println!(
+                                "  + extra pass [{pname}]: {}  path={}",
+                                exp.library_ref,
+                                exp.local_path.as_deref().unwrap_or("-")
+                            );
+                        }
+                    }
+                }
+                VisualCmd::Evolve {
+                    project_id,
+                    generations,
+                    population,
+                    top_k,
+                    seed,
+                    no_mount,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let req = imaginarium_core::visual_engine::VisualEvolveRequest {
+                        generations: *generations,
+                        population: *population,
+                        return_top_k: *top_k,
+                        seed: *seed,
+                        target_profile: Default::default(),
+                        mount_winner: !*no_mount,
+                    };
+                    let res = imaginarium_core::visual_evolve_look_to_library(
+                        &cfg, project_id, &req, &library, &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "EVOLVED {} genomes in {:.1}ms on {} (mounted={})",
+                            res.total_evaluated,
+                            res.elapsed_ms,
+                            res.adapter_name,
+                            res.mounted_winner
+                        );
+                        for c in &res.candidates {
+                            println!(
+                                "  #{} {}  fit={:.3}  luma={:.3}  contrast={:.1}  motion={:.3}  {}",
+                                c.rank,
+                                c.name,
+                                c.fitness,
+                                c.metrics.luminance,
+                                c.metrics.contrast_ratio,
+                                c.metrics.motion_energy,
+                                c.preview_library_ref
+                            );
+                        }
                     }
                 }
             }

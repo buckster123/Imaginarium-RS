@@ -201,6 +201,10 @@ pub fn api_router(state: AppState) -> Router {
             post(visual_project_render),
         )
         .route(
+            "/v1/visual-forge/projects/{id}/evolve",
+            post(visual_project_evolve),
+        )
+        .route(
             "/v1/visual-forge/projects/{id}/events",
             get(visual_project_events),
         )
@@ -3365,6 +3369,42 @@ async fn visual_project_render(
     .await;
     match res {
         Ok(Ok(render)) => Json(json!({ "ok": true, "render": render })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn visual_project_evolve(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<imaginarium_core::visual_engine::VisualEvolveRequest>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let pid = id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_evolve_look_to_library(&cfg, &pid, &req, &library, &jobs)
+    })
+    .await;
+    match res {
+        Ok(Ok(evo)) => {
+            if evo.mounted_winner {
+                if let Ok(proj) = imaginarium_core::visual_get_project(&state.cfg, &id) {
+                    crate::visual_ws::broadcast_visual_project_delta(
+                        &state,
+                        &id,
+                        "agent",
+                        &proj,
+                        json!([{ "applied": true, "summary": format!("evolved winner mounted (fitness={:.3})", evo.candidates.first().map(|c| c.fitness).unwrap_or(0.0)) }]),
+                    );
+                }
+            }
+            Json(json!({ "ok": true, "evolve": evo })).into_response()
+        }
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

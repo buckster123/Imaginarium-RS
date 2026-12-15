@@ -455,11 +455,37 @@ export const visual = {
       visualState.lastRender = res.render
       const s = res.render.stats
       toastOk(
-        `Rendered ${res.render.library_ref} (${s.frames_rendered}f in ${s.wall_time_s}s, ${s.avg_gpu_frame_ms}ms GPU)`
+        `Rendered [${res.render.pass}] ${res.render.library_ref} (${s.frames_rendered}f in ${s.wall_time_s}s, ${s.avg_gpu_frame_ms}ms GPU)`
       )
       return res.render
     } catch (e) {
       toastErr(e.message)
+      return null
+    } finally {
+      visualState.busy = false
+      visualState.busyText = ''
+    }
+  },
+
+  async evolveLook(opts = {}) {
+    if (!visualState.projectId) return null
+    visualState.busy = true
+    visualState.busyText = 'Breeding mutant shader looks on GPU…'
+    try {
+      const res = await api.visualEvolve(visualState.projectId, {
+        generations: opts.generations ?? 8,
+        population: opts.population ?? 10,
+        return_top_k: opts.return_top_k ?? 3,
+        seed: opts.seed ?? Math.floor(Math.random() * 1_000_000_000),
+        mount_winner: true,
+      })
+      const top = res.evolve?.candidates?.[0]
+      toastOk(
+        `Evolved ${res.evolve?.total_evaluated} looks in ${Math.round(res.evolve?.elapsed_ms || 0)}ms — mounted #1 (fit=${top?.fitness?.toFixed(3) ?? '?'})`
+      )
+      return res.evolve
+    } catch (e) {
+      toastErr(`Evolve failed: ${e.message}`)
       return null
     } finally {
       visualState.busy = false

@@ -843,7 +843,23 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "height": { "type": "integer" },
                     "fps": { "type": "integer" },
                     "bpm": { "type": "number" },
-                    "note": { "type": "string" }
+                    "note": { "type": "string" },
+                    "pass": {
+                        "type": "string",
+                        "enum": ["beauty", "beauty_alpha", "edges", "depth", "flow"],
+                        "default": "beauty",
+                        "description": "Primary output pass: beauty (H.264 MP4), beauty_alpha (transparent VP9 yuva420p WebM for craft_video overlays), edges (Sobel contours for V2V/Ref2VA), depth (pseudo-depth map), or flow (dense HSV optical flow)"
+                    },
+                    "extra_passes": {
+                        "type": "array",
+                        "items": { "type": "string", "enum": ["beauty", "beauty_alpha", "edges", "depth", "flow"] },
+                        "description": "Optional additional passes exported simultaneously in the SAME GPU sweep!"
+                    },
+                    "alpha_luma_threshold": {
+                        "type": "number",
+                        "default": 0.06,
+                        "description": "Luma-key floor (0.02..0.35) for beauty_alpha VP9 transparency"
+                    }
                 },
                 "required": ["project_id"]
             }),
@@ -874,6 +890,33 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "actor": { "type": "string", "enum": ["agent", "human"], "default": "agent" }
                 },
                 "required": ["action"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_evolve",
+            "Visual Forge Mk2 Phase V4 Evolutionary Look Discovery: breed @param(...) uniform genomes directly on the GPU against luminance, contrast, kinetic motion energy, color harmony, and photosafety targets, export top-k 640x360 preview cards to library:{job_id}, and optionally hot-mount the #1 winner onto the project!",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "generations": { "type": "integer", "default": 8, "description": "Evolutionary generations (2..30)" },
+                    "population": { "type": "integer", "default": 10, "description": "Genomes per generation (4..32)" },
+                    "return_top_k": { "type": "integer", "default": 3, "description": "Top evolved looks to export as 640x360 PNG previews (1..6)" },
+                    "seed": { "type": "integer", "default": 215878099244306u64 },
+                    "mount_winner": { "type": "boolean", "default": true, "description": "Auto-checkpoint and mount the #1 evolved uniform genome onto the project" },
+                    "target_profile": {
+                        "type": "object",
+                        "properties": {
+                            "target_luminance": { "type": "number", "default": 0.26 },
+                            "min_contrast": { "type": "number", "default": 6.5 },
+                            "min_motion_energy": { "type": "number", "default": 0.05 },
+                            "target_color_diversity": { "type": "number", "default": 0.45 },
+                            "max_clipped_ratio": { "type": "number", "default": 0.04 },
+                            "require_photosafe": { "type": "boolean", "default": true }
+                        }
+                    }
+                },
+                "required": ["project_id"]
             }),
         ),
     ]

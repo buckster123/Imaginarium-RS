@@ -17,11 +17,12 @@ use visual_core::{
     VisualManifest, VisualProject,
 };
 use visual_engine::{
-    anatomy_wgsl, builtin_isf_source, compile_browser_shader_bundle, list_anatomy_presets,
-    list_builtin_isf_shaders, list_builtin_presets, preset_wgsl, transpile_isf_to_wgsl,
-    validate_wgsl, BrowserShaderBundle, BuiltinIsfShader, BuiltinVisualPreset, ClipRenderStats,
-    HeadlessVisualRenderer, IsfTranspileResult, SynthAnatomyPresetInfo, VisionTelemetry,
-    WgslDiagnostic,
+    anatomy_wgsl, builtin_isf_source, compile_browser_shader_bundle, evolve_visual_look,
+    list_anatomy_presets, list_builtin_isf_shaders, list_builtin_presets, preset_wgsl,
+    transpile_isf_to_wgsl, validate_wgsl, BrowserShaderBundle, BuiltinIsfShader,
+    BuiltinVisualPreset, ClipRenderStats, HeadlessVisualRenderer, IsfTranspileResult,
+    RenderPassKind, SynthAnatomyPresetInfo, VisionTelemetry, VisualEvolveMetrics,
+    VisualEvolveRequest, VisualEvolveTarget, WgslDiagnostic,
 };
 
 use crate::audio_forge::open_forge_store;
@@ -246,7 +247,8 @@ pub struct VisualCaptureLibraryResult {
     pub safety: SafetyDecision,
 }
 
-/// Request to render a deterministic audio-reactive GPU video clip to the Library.
+/// Request to render a deterministic audio-reactive GPU video clip to the Library
+/// (supports Phase V4 multi-pass: `beauty`, `beauty_alpha` VP9 WebM, `edges`, `depth`, `flow`).
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct VisualRenderRequest {
     #[serde(default)]
@@ -275,12 +277,33 @@ pub struct VisualRenderRequest {
     pub bpm: Option<f64>,
     #[serde(default)]
     pub note: Option<String>,
+    /// Primary output pass (`beauty` default | `beauty_alpha` | `edges` | `depth` | `flow`).
+    #[serde(default)]
+    pub pass: RenderPassKind,
+    /// Optional extra passes rendered simultaneously in the SAME GPU sweep!
+    #[serde(default)]
+    pub extra_passes: Vec<RenderPassKind>,
+    /// Luma-key floor for `beauty_alpha` VP9 WebM transparency (default `0.06`).
+    #[serde(default)]
+    pub alpha_luma_threshold: Option<f32>,
+}
+
+/// Exported library asset for an individual render pass.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualPassExport {
+    pub pass: String,
+    pub job_id: String,
+    pub library_ref: String,
+    pub content_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
 }
 
 /// Result of `visual_render_clip_to_library`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualRenderLibraryResult {
     pub project_id: String,
+    pub pass: String,
     pub job_id: String,
     pub library_ref: String,
     pub content_url: String,
@@ -288,7 +311,39 @@ pub struct VisualRenderLibraryResult {
     pub local_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_source_used: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_pass_exports: BTreeMap<String, VisualPassExport>,
     pub stats: ClipRenderStats,
+}
+
+/// Exported candidate look from `visual_evolve_look_to_library`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualEvolveCandidateExport {
+    pub rank: usize,
+    pub name: String,
+    pub fitness: f32,
+    pub uniforms: BTreeMap<String, f32>,
+    pub metrics: VisualEvolveMetrics,
+    pub preview_library_ref: String,
+    pub preview_content_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_local_path: Option<String>,
+}
+
+/// Result of `visual_evolve_look_to_library` (`imaginarium_visual_evolve`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualEvolveLibraryResult {
+    pub project_id: String,
+    pub layer_id: String,
+    pub adapter_name: String,
+    pub backend: String,
+    pub generations: usize,
+    pub population: usize,
+    pub total_evaluated: usize,
+    pub elapsed_ms: f64,
+    pub target_profile: VisualEvolveTarget,
+    pub mounted_winner: bool,
+    pub candidates: Vec<VisualEvolveCandidateExport>,
 }
 
 /// Active layer dual-backend shader bundle (raw WGSL for WebGPU + `naga 30` GLSL ES 3.00
@@ -877,17 +932,16 @@ pub fn visual_capture_frame_to_library(
         syn.last().cloned().unwrap_or_else(|| syn[0].clone())
     };
 
-    let renderer = HeadlessVisualRenderer::new()
-        .map_err(|e| Error::other(format!("init headless wgpu renderer: {e}")))?;
-    let cap = renderer
-        .capture_frame(
+    let cap = HeadlessVisualRenderer::with_shared(|renderer| {
+        renderer.capture_frame(
             &proj,
             req.time_sec.max(0.0),
             &telemetry_frame,
             req.width,
             req.height,
         )
-        .map_err(|e| Error::other(format!("visual capture_frame: {e}")))?;
+    })
+    .map_err(|e| Error::other(format!("visual capture_frame: {e}")))?;
 
     let filename = format!("visual_{}_{:.2}s.png", proj.id, req.time_sec.max(0.0));
     let note = format!(
@@ -991,74 +1045,128 @@ pub fn visual_render_clip_to_library(
         (frames, None, None)
     };
 
-    let tmp_mp4 = std::env::temp_dir().join(format!("imaginarium_vf_{}.mp4", ulid::Ulid::new()));
-    temp_files.push(tmp_mp4.clone());
+    // Build deduplicated ordered list of passes (primary pass first!)
+    let mut passes_ordered: Vec<RenderPassKind> = vec![req.pass];
+    for &ep in &req.extra_passes {
+        if !passes_ordered.contains(&ep) {
+            passes_ordered.push(ep);
+        }
+    }
+    let mut pass_outputs: Vec<(RenderPassKind, PathBuf)> = Vec::with_capacity(passes_ordered.len());
+    for &p in &passes_ordered {
+        let tmp_p = std::env::temp_dir().join(format!(
+            "imaginarium_vf_{}_{}.{}",
+            p.as_str(),
+            ulid::Ulid::new(),
+            p.extension()
+        ));
+        temp_files.push(tmp_p.clone());
+        pass_outputs.push((p, tmp_p));
+    }
 
-    let renderer = HeadlessVisualRenderer::new()
-        .map_err(|e| Error::other(format!("init headless wgpu renderer: {e}")))?;
-    let render_res = renderer.render_clip_to_mp4(
-        &proj,
-        &frames,
-        &tmp_mp4,
-        mux_audio_path.as_deref(),
-        0.0, // Already sliced cleanly into tmp_wav!
-        req.width,
-        req.height,
-        Some(fps),
-    );
+    let alpha_thresh = req.alpha_luma_threshold.unwrap_or(0.06);
+    let render_res = HeadlessVisualRenderer::with_shared(|renderer| {
+        renderer.render_clip_multipass(
+            &proj,
+            &frames,
+            &pass_outputs,
+            mux_audio_path.as_deref(),
+            0.0, // Already sliced cleanly into tmp_wav!
+            req.width,
+            req.height,
+            Some(fps),
+            alpha_thresh,
+        )
+    });
     let stats = match render_res {
         Ok(s) => s,
         Err(e) => {
             for f in &temp_files {
                 let _ = std::fs::remove_file(f);
             }
-            return Err(Error::other(format!("visual render_clip_to_mp4: {e}")));
+            return Err(Error::other(format!("visual render_clip_multipass: {e}")));
         }
     };
 
-    let mp4_bytes = std::fs::read(&tmp_mp4)?;
+    let mut primary_export: Option<VisualPassExport> = None;
+    let mut extra_pass_exports: BTreeMap<String, VisualPassExport> = BTreeMap::new();
+    for (pass, path) in &pass_outputs {
+        let bytes = std::fs::read(path)?;
+        let filename = format!(
+            "visual_{}_{}_{}x{}_{}fps.{}",
+            proj.id,
+            pass.as_str(),
+            stats.width,
+            stats.height,
+            stats.fps,
+            pass.extension()
+        );
+        let base_note = req.note.clone().unwrap_or_else(|| {
+            format!(
+                "Visual Forge Mk2 '{}' [{}] ({}x{} @ {}fps, {:.2}s on {} {})",
+                proj.name,
+                pass.as_str(),
+                stats.width,
+                stats.height,
+                stats.fps,
+                stats.duration_s,
+                stats.adapter_name,
+                stats.backend
+            )
+        });
+        let note = if *pass == req.pass {
+            base_note
+        } else {
+            format!("{base_note} [{} pass]", pass.as_str())
+        };
+        let provenance = serde_json::json!({
+            "engine": "visual-forge-mk2",
+            "project_id": proj.id,
+            "pass": pass.as_str(),
+            "audio_source": audio_source_used,
+            "stats": stats,
+        });
+        let job = library.import_bytes(
+            jobs,
+            &bytes,
+            &filename,
+            Some(&note),
+            None,
+            Some(&provenance),
+        )?;
+        let jid = job.job_id.to_string();
+        let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+        let exp = VisualPassExport {
+            pass: pass.as_str().to_string(),
+            job_id: jid.clone(),
+            library_ref: format!("library:{jid}"),
+            content_url: format!("/v1/library/{jid}/content"),
+            local_path,
+        };
+        if *pass == req.pass {
+            primary_export = Some(exp);
+        } else {
+            extra_pass_exports.insert(pass.as_str().to_string(), exp);
+        }
+    }
     for f in &temp_files {
         let _ = std::fs::remove_file(f);
     }
 
-    let filename = format!(
-        "visual_{}_{}x{}_{}fps.mp4",
-        proj.id, stats.width, stats.height, stats.fps
-    );
-    let note = req.note.clone().unwrap_or_else(|| {
-        format!(
-            "Visual Forge Mk2 '{}' ({}x{} @ {}fps, {:.2}s on {} {})",
-            proj.name,
-            stats.width,
-            stats.height,
-            stats.fps,
-            stats.duration_s,
-            stats.adapter_name,
-            stats.backend
-        )
-    });
-    let provenance = serde_json::json!({
-        "engine": "visual-forge-mk2",
-        "project_id": proj.id,
-        "audio_source": audio_source_used,
-        "stats": stats,
-    });
-    let job = library.import_bytes(
-        jobs,
-        &mp4_bytes,
-        &filename,
-        Some(&note),
-        None,
-        Some(&provenance),
-    )?;
-    let jid = job.job_id.to_string();
-    let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+    let primary = primary_export
+        .ok_or_else(|| Error::other("primary visual render pass missing after export"))?;
 
     let mut events = vec![VisualDuplexEvent::RenderCompleted {
         at: Utc::now().to_rfc3339(),
-        library_job_id: jid.clone(),
+        library_job_id: primary.job_id.clone(),
         frames: stats.frames_rendered,
-        pass: format!("{}x{}@{}fps", stats.width, stats.height, stats.fps),
+        pass: format!(
+            "{}:{}x{}@{}fps",
+            req.pass.as_str(),
+            stats.width,
+            stats.height,
+            stats.fps
+        ),
     }];
     if stats.safety_clamps_triggered > 0 {
         events.push(VisualDuplexEvent::EngineDiagnostic {
@@ -1073,11 +1181,115 @@ pub fn visual_render_clip_to_library(
 
     Ok(VisualRenderLibraryResult {
         project_id: proj.id,
-        job_id: jid.clone(),
-        library_ref: format!("library:{jid}"),
-        content_url: format!("/v1/library/{jid}/content"),
-        local_path,
+        pass: primary.pass,
+        job_id: primary.job_id,
+        library_ref: primary.library_ref,
+        content_url: primary.content_url,
+        local_path: primary.local_path,
         audio_source_used,
+        extra_pass_exports,
         stats,
+    })
+}
+
+/// Phase V4 Evolutionary Look Discovery (`imaginarium_visual_evolve`):
+/// breeds `@param(...)` uniform genomes directly on the GPU against luminance, contrast,
+/// motion energy, palette harmony, and photosafety targets, imports top-k 640×360 preview
+/// cards into `library:{job_id}`, and optionally hot-mounts the #1 winner onto the project!
+pub fn visual_evolve_look_to_library(
+    cfg: &Config,
+    project_id: &str,
+    req: &VisualEvolveRequest,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<VisualEvolveLibraryResult> {
+    let store = open_visual_store(cfg)?;
+    let proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let evo =
+        HeadlessVisualRenderer::with_shared(|renderer| evolve_visual_look(renderer, &proj, req))
+            .map_err(|e| Error::other(format!("visual evolve failed: {e}")))?;
+
+    let mut exported = Vec::with_capacity(evo.candidates.len());
+    for cand in &evo.candidates {
+        let filename = format!(
+            "visual_evolve_{}_{}_fit{:.0}.png",
+            proj.id,
+            cand.name,
+            cand.fitness * 100.0
+        );
+        let note = format!(
+            "Visual Forge evolved '{}' {} (fitness={:.3}, contrast={:.1}, motion={:.3}, div={:.2})",
+            proj.name,
+            cand.name,
+            cand.fitness,
+            cand.metrics.contrast_ratio,
+            cand.metrics.motion_energy,
+            cand.metrics.color_diversity
+        );
+        let provenance = serde_json::json!({
+            "engine": "visual-forge-evolve",
+            "project_id": proj.id,
+            "layer_id": evo.layer_id,
+            "rank": cand.rank,
+            "fitness": cand.fitness,
+            "uniforms": cand.uniforms,
+            "metrics": cand.metrics,
+        });
+        let job = library.import_bytes(
+            jobs,
+            &cand.preview_png,
+            &filename,
+            Some(&note),
+            None,
+            Some(&provenance),
+        )?;
+        let jid = job.job_id.to_string();
+        let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+        exported.push(VisualEvolveCandidateExport {
+            rank: cand.rank,
+            name: cand.name.clone(),
+            fitness: cand.fitness,
+            uniforms: cand.uniforms.clone(),
+            metrics: cand.metrics.clone(),
+            preview_library_ref: format!("library:{jid}"),
+            preview_content_url: format!("/v1/library/{jid}/content"),
+            preview_local_path: local_path,
+        });
+    }
+
+    let mut mounted_winner = false;
+    if req.mount_winner {
+        if let Some(winner) = exported.first() {
+            let _ = store.create_checkpoint(&proj, "pre-evolve auto-backup");
+            let cmds: Vec<VisualCommand> = winner
+                .uniforms
+                .iter()
+                .map(|(k, &v)| VisualCommand::SetParam {
+                    path: format!("scene.layer.{}.uniform.{k}", evo.layer_id),
+                    value: visual_core::VisualValue::Float(v),
+                })
+                .collect();
+            if !cmds.is_empty() {
+                let _ = visual_apply_commands(cfg, project_id, Actor::Agent, &cmds)?;
+                mounted_winner = true;
+            }
+        }
+    }
+
+    Ok(VisualEvolveLibraryResult {
+        project_id: proj.id,
+        layer_id: evo.layer_id,
+        adapter_name: evo.adapter_name,
+        backend: evo.backend,
+        generations: evo.generations,
+        population: evo.population,
+        total_evaluated: evo.total_evaluated,
+        elapsed_ms: evo.elapsed_ms,
+        target_profile: evo.target_profile,
+        mounted_winner,
+        candidates: exported,
     })
 }

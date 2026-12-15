@@ -3,9 +3,11 @@
 //! enforcement, single-frame PNG + Vision Telemetry capture, and stdin-piped 60 fps
 //! `ffmpeg` MP4 clip rendering!
 
+use std::collections::BTreeMap;
 use std::io::Write;
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -17,6 +19,7 @@ use visual_core::{
 
 use crate::anatomy::anatomy_wgsl;
 use crate::isf::{builtin_isf_source, transpile_isf_to_wgsl};
+use crate::passes::{derive_pass_frame, RenderPassKind};
 use crate::presets::{preset_wgsl, WGSL_OBSIDIAN_MERIDIAN};
 use crate::uniforms::{assemble_wgsl, FrameUniforms};
 use crate::validator::validate_wgsl;
@@ -57,7 +60,41 @@ pub struct HeadlessVisualRenderer {
     pub backend: String,
 }
 
+static SHARED_GPU: OnceLock<Mutex<HeadlessVisualRenderer>> = OnceLock::new();
+
 impl HeadlessVisualRenderer {
+    /// Run a closure against the process-wide shared headless `wgpu 30` Vulkan/Metal/DX12
+    /// device (avoids redundant GPU init AND eliminates Mesa RADV parallel Instance teardown races).
+    pub fn with_shared<T, F>(f: F) -> Result<T>
+    where
+        F: FnOnce(&HeadlessVisualRenderer) -> Result<T>,
+    {
+        if let Some(m) = SHARED_GPU.get() {
+            let guard = m
+                .lock()
+                .map_err(|_| anyhow!("shared wgpu renderer mutex poisoned"))?;
+            return f(&guard);
+        }
+        static INIT_GUARD: Mutex<()> = Mutex::new(());
+        let _init_lock = INIT_GUARD
+            .lock()
+            .map_err(|_| anyhow!("wgpu init mutex poisoned"))?;
+        if let Some(m) = SHARED_GPU.get() {
+            let guard = m
+                .lock()
+                .map_err(|_| anyhow!("shared wgpu renderer mutex poisoned"))?;
+            return f(&guard);
+        }
+        let renderer = Self::new()?;
+        let _ = SHARED_GPU.set(Mutex::new(renderer));
+        let guard = SHARED_GPU
+            .get()
+            .ok_or_else(|| anyhow!("shared wgpu renderer unavailable"))?
+            .lock()
+            .map_err(|_| anyhow!("shared wgpu renderer mutex poisoned"))?;
+        f(&guard)
+    }
+
     /// Initialize a headless `wgpu 30` GPU device (prefers hardware Vulkan/Metal/DX12,
     /// falling back automatically to software `llvmpipe` when no hardware GPU is present).
     pub fn new() -> Result<Self> {
@@ -342,6 +379,264 @@ impl HeadlessVisualRenderer {
         })
     }
 
+    pub(crate) fn resolve_active_layer_pub(
+        project: &VisualProject,
+    ) -> (VisualLayer, String, String) {
+        Self::resolve_active_layer(project)
+    }
+
+    pub(crate) fn build_pipeline_pub(
+        &self,
+        user_code: &str,
+        entry_point: &str,
+    ) -> Result<(wgpu::RenderPipeline, wgpu::BindGroupLayout)> {
+        self.build_pipeline(user_code, entry_point)
+    }
+
+    pub(crate) fn new_target_pub(
+        &self,
+        bgl: &wgpu::BindGroupLayout,
+        width: u32,
+        height: u32,
+    ) -> PingPongRenderTarget {
+        PingPongRenderTarget::new(&self.device, bgl, width, height)
+    }
+
+    pub(crate) fn render_on_target_pub(
+        &self,
+        rt: &mut PingPongRenderTarget,
+        pipeline: &wgpu::RenderPipeline,
+        uniforms: &FrameUniforms,
+    ) -> Result<Vec<u8>> {
+        rt.render_and_readback(&self.device, &self.queue, pipeline, uniforms)
+    }
+
+    /// Render one or more `RenderPassKind` outputs (`beauty` H.264 MP4, `beauty_alpha` VP9
+    /// `yuva420p` transparent WebM, `edges` MP4, `depth` MP4, `flow` optical-flow MP4) in a
+    /// SINGLE GPU render sweep!
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_clip_multipass(
+        &self,
+        project: &VisualProject,
+        frames: &[LiveTelemetryFrame],
+        pass_outputs: &[(RenderPassKind, PathBuf)],
+        audio_path: Option<&Path>,
+        audio_start_s: f64,
+        width_override: Option<u32>,
+        height_override: Option<u32>,
+        fps_override: Option<u32>,
+        alpha_luma_threshold: f32,
+    ) -> Result<ClipRenderStats> {
+        if frames.is_empty() {
+            bail!("cannot render visual clip with 0 telemetry frames");
+        }
+        if pass_outputs.is_empty() {
+            bail!("render_clip_multipass requires at least one output pass");
+        }
+        let w = (width_override
+            .unwrap_or(project.resolution.0)
+            .clamp(64, 3840))
+            & !1;
+        let h = (height_override
+            .unwrap_or(project.resolution.1)
+            .clamp(64, 2160))
+            & !1;
+        let fps = fps_override.unwrap_or(project.target_fps).clamp(12, 120);
+
+        let (layer, code, entry) = Self::resolve_active_layer(project);
+        let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
+        let mut rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
+        let mut vello = if VelloOverlayCompositor::has_vector_overlays(project) {
+            Some(VelloOverlayCompositor::new(&self.device, w, h)?)
+        } else {
+            None
+        };
+        let mut binding_eval = SignalBindingEvaluator::default();
+        let mut gov = PhotosensitivityGovernor::new(project.safety.clone());
+
+        let size_arg = format!("{w}x{h}");
+        let fps_arg = fps.to_string();
+
+        let mut encoders: Vec<(RenderPassKind, Child, Option<ChildStdin>)> =
+            Vec::with_capacity(pass_outputs.len());
+        for (pass, out_path) in pass_outputs {
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args([
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "rawvideo",
+                "-vcodec",
+                "rawvideo",
+                "-s",
+                &size_arg,
+                "-pix_fmt",
+                "rgba",
+                "-r",
+                &fps_arg,
+                "-i",
+                "pipe:0",
+            ]);
+            let mux_audio = audio_path.is_some() && *pass != RenderPassKind::BeautyAlpha;
+            if mux_audio {
+                if let Some(ap) = audio_path {
+                    if audio_start_s > 0.001 {
+                        cmd.args(["-ss", &format!("{audio_start_s:.3}")]);
+                    }
+                    cmd.arg("-i").arg(ap);
+                }
+            }
+            if *pass == RenderPassKind::BeautyAlpha {
+                cmd.args([
+                    "-c:v",
+                    "libvpx-vp9",
+                    "-pix_fmt",
+                    "yuva420p",
+                    "-auto-alt-ref",
+                    "0",
+                    "-crf",
+                    "24",
+                    "-b:v",
+                    "0",
+                    "-deadline",
+                    "realtime",
+                    "-cpu-used",
+                    "6",
+                    "-an",
+                ]);
+            } else {
+                cmd.args([
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "medium",
+                    "-crf",
+                    "16",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-profile:v",
+                    "high",
+                    "-movflags",
+                    "+faststart",
+                ]);
+                if mux_audio {
+                    cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
+                } else {
+                    cmd.arg("-an");
+                }
+            }
+            cmd.arg(out_path)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped());
+
+            let mut child = cmd
+                .spawn()
+                .with_context(|| format!("spawn ffmpeg for pass {}", pass.as_str()))?;
+            let stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| anyhow!("failed to open ffmpeg stdin for {}", pass.as_str()))?;
+            encoders.push((*pass, child, Some(stdin)));
+        }
+
+        let wall_t0 = Instant::now();
+        let dt_s = 1.0 / fps as f64;
+        let dt_ms = (dt_s * 1000.0) as f32;
+        let mut exposure_gain = 1.0f32;
+        let mut gpu_ms_acc = 0.0f64;
+        let mut prev_beauty: Option<Vec<u8>> = None;
+        let mut last_rgba = Vec::new();
+        let mut last_gpu_ms = 0.0f32;
+        let need_prev = pass_outputs.iter().any(|(p, _)| *p == RenderPassKind::Flow);
+
+        for (idx, tf) in frames.iter().enumerate() {
+            let t_sec = idx as f32 / fps as f32;
+            let overrides = binding_eval.evaluate(project, tf, dt_ms);
+            let u =
+                FrameUniforms::from_telemetry(t_sec, w, h, exposure_gain, tf, &layer, &overrides);
+            let ft0 = Instant::now();
+            let mut rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
+            if let Some(ref mut vc) = vello {
+                vc.composite_onto(&self.device, &self.queue, project, t_sec, tf, &mut rgba)?;
+            }
+            let fms = ft0.elapsed().as_secs_f32() * 1000.0;
+            gpu_ms_acc += f64::from(fms);
+            last_gpu_ms = fms;
+
+            let (luma, red) = measure_safety_luma_red(&rgba, w, h);
+            let safety = gov.step(luma, red, dt_s);
+            exposure_gain = safety.exposure_gain;
+
+            let mut derived_cache: BTreeMap<RenderPassKind, Vec<u8>> = BTreeMap::new();
+            for (pass, _, stdin_opt) in &mut encoders {
+                let bytes: &[u8] = if *pass == RenderPassKind::Beauty {
+                    &rgba
+                } else {
+                    derived_cache
+                        .entry(*pass)
+                        .or_insert_with(|| {
+                            derive_pass_frame(
+                                *pass,
+                                prev_beauty.as_deref(),
+                                &rgba,
+                                w,
+                                h,
+                                alpha_luma_threshold,
+                            )
+                        })
+                        .as_slice()
+                };
+                if let Some(stdin) = stdin_opt.as_mut() {
+                    stdin
+                        .write_all(bytes)
+                        .with_context(|| format!("write RGBA frame to {} pipe", pass.as_str()))?;
+                }
+            }
+
+            if idx + 1 == frames.len() {
+                last_rgba = rgba;
+            } else if need_prev {
+                prev_beauty = Some(rgba);
+            }
+        }
+
+        for (pass, child, mut stdin_opt) in encoders {
+            drop(stdin_opt.take());
+            let status = child.wait_with_output()?;
+            if !status.status.success() {
+                bail!(
+                    "ffmpeg pass '{}' failed: {}",
+                    pass.as_str(),
+                    String::from_utf8_lossy(&status.stderr)
+                );
+            }
+        }
+
+        let last_frame_telemetry = analyze_rgba_frame(&last_rgba, w, h, last_gpu_ms);
+        let n_frames = frames.len() as u32;
+        Ok(ClipRenderStats {
+            adapter_name: self.adapter_name.clone(),
+            backend: self.backend.clone(),
+            width: w,
+            height: h,
+            fps,
+            frames_rendered: n_frames,
+            duration_s: (n_frames as f64 / fps as f64 * 1000.0).round() / 1000.0,
+            avg_gpu_frame_ms: ((gpu_ms_acc / n_frames.max(1) as f64) as f32 * 100.0).round()
+                / 100.0,
+            wall_time_s: (wall_t0.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+            safety_clamps_triggered: gov.total_clamps,
+            last_frame_telemetry,
+        })
+    }
+
     /// Deterministically render a full sequence of `LiveTelemetryFrame`s on the GPU
     /// and stream raw RGBA bytes directly into `ffmpeg` stdin -> H.264 High `yuv420p` MP4!
     #[allow(clippy::too_many_arguments)]
@@ -504,7 +799,7 @@ impl HeadlessVisualRenderer {
     }
 }
 
-struct PingPongRenderTarget {
+pub(crate) struct PingPongRenderTarget {
     width: u32,
     height: u32,
     padded_bytes_per_row: u32,
