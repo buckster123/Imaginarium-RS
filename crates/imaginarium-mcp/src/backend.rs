@@ -108,6 +108,8 @@ pub trait Backend: Send + Sync {
     async fn visual_events(&self, args: &Value) -> Result<Value>;
     /// Visual Forge Mk2 Phase V3: pure-Rust ISF v2.0 list/transpile/load via naga 30.
     async fn visual_isf(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2 Phase V4: GPU evolutionary uniform & look discovery.
+    async fn visual_evolve(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -1852,6 +1854,31 @@ impl Backend for LocalBackend {
             other => Err(anyhow!("unknown visual_isf action: {other}")),
         }
     }
+
+    async fn visual_evolve(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let req: imaginarium_core::visual_engine::VisualEvolveRequest =
+            serde_json::from_value(args.clone()).unwrap_or_default();
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::visual_evolve_look_to_library(
+                &cfg,
+                &project_id,
+                &req,
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("visual_evolve task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "evolve": res }))
+    }
 }
 
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
@@ -2453,6 +2480,17 @@ impl Backend for ProxyBackend {
             }
             other => Err(anyhow!("unknown visual_isf action: {other}")),
         }
+    }
+
+    async fn visual_evolve(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/visual-forge/projects/{id}/evolve"),
+            args.clone(),
+        )
+        .await
     }
 }
 

@@ -1,7 +1,9 @@
 //! Imaginarium Visual Forge (Mk2) GPU Render Engine (`wgpu 30` + `naga 30`).
 
 pub mod anatomy;
+pub mod evolve;
 pub mod isf;
+pub mod passes;
 pub mod presets;
 pub mod renderer;
 pub mod uniforms;
@@ -10,9 +12,17 @@ pub mod vector_overlay;
 pub mod vision;
 
 pub use anatomy::{anatomy_wgsl, list_anatomy_presets, SynthAnatomyPresetInfo};
+pub use evolve::{
+    evolve_visual_look, VisualEvolveMetrics, VisualEvolveOutput, VisualEvolveRequest,
+    VisualEvolveTarget, VisualEvolvedCandidate,
+};
 pub use isf::{
     builtin_isf_source, list_builtin_isf_shaders, parse_isf_header, transpile_isf_to_wgsl,
     BuiltinIsfShader, IsfInput, IsfMetadata, IsfTranspileResult,
+};
+pub use passes::{
+    derive_beauty_alpha, derive_depth_rgba, derive_edges_rgba, derive_flow_rgba, derive_pass_frame,
+    RenderPassKind,
 };
 pub use presets::{list_builtin_presets, preset_wgsl, BuiltinVisualPreset};
 pub use renderer::{ClipRenderStats, FrameCaptureOutput, HeadlessVisualRenderer};
@@ -86,7 +96,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     #[test]
     fn headless_wgpu_renders_obsidian_meridian_and_produces_vision_telemetry() {
-        let renderer = HeadlessVisualRenderer::new().expect("wgpu headless adapter");
         let mut proj = VisualProject::new("GPU Smoke", (320, 180), 24, 42);
         visual_core::apply_visual_command(
             &mut proj,
@@ -117,9 +126,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             synth_probes: Default::default(),
             lookahead: None,
         };
-        let cap = renderer
-            .capture_frame(&proj, 2.5, &tf, Some(320), Some(180))
-            .expect("headless GPU capture");
+        let cap = HeadlessVisualRenderer::with_shared(|renderer| {
+            renderer.capture_frame(&proj, 2.5, &tf, Some(320), Some(180))
+        })
+        .expect("headless GPU capture");
         assert!(cap.png_bytes.starts_with(&[137, 80, 78, 71]));
         assert!(cap.telemetry.mean_relative_luminance > 0.02);
         assert!(!cap.telemetry.dominant_palette_hex.is_empty());
@@ -171,7 +181,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
 
         // 3. Headless GPU multi-layer render: EigenHeightfield + vello 0.12 VectorOverlay!
-        let renderer = HeadlessVisualRenderer::new().expect("wgpu headless adapter");
         let mut proj = VisualProject::new("V3 Anatomy + Vello Proof", (320, 180), 24, 99);
         visual_core::apply_visual_command(
             &mut proj,
@@ -257,10 +266,96 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             synth_probes: probes,
             lookahead: None,
         };
-        let cap = renderer
-            .capture_frame(&proj, 1.5, &tf, Some(320), Some(180))
-            .expect("V3 SynthAnatomy + Vello VectorOverlay GPU capture");
+        let cap = HeadlessVisualRenderer::with_shared(|renderer| {
+            renderer.capture_frame(&proj, 1.5, &tf, Some(320), Some(180))
+        })
+        .expect("V3 SynthAnatomy + Vello VectorOverlay GPU capture");
         assert!(cap.png_bytes.starts_with(&[137, 80, 78, 71]));
         assert!(cap.telemetry.mean_relative_luminance > 0.03);
+    }
+
+    #[test]
+    fn phase_v4_multipass_derivations_and_gpu_look_evolution() {
+        // 1. Multi-pass transforms (beauty_alpha, edges, depth, flow)
+        let w = 64u32;
+        let h = 36u32;
+        let mut frame_a = vec![0u8; (w * h * 4) as usize];
+        let mut frame_b = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                let bright_a = (x as i32 - 20).abs() < 8 && (y as i32 - 18).abs() < 8;
+                let bright_b = (x as i32 - 26).abs() < 8 && (y as i32 - 18).abs() < 8;
+                let v_a = if bright_a { 240 } else { 8 };
+                let v_b = if bright_b { 240 } else { 8 };
+                frame_a[i..i + 4].copy_from_slice(&[v_a, v_a / 2, 12, 255]);
+                frame_b[i..i + 4].copy_from_slice(&[v_b, v_b / 2, 12, 255]);
+            }
+        }
+        let alpha = derive_beauty_alpha(&frame_a, 0.06);
+        assert_eq!(alpha[3], 0, "obsidian backdrop should key to transparent");
+        let fg_idx = ((18 * w + 20) * 4 + 3) as usize;
+        assert!(
+            alpha[fg_idx] > 230,
+            "bright foreground should remain opaque"
+        );
+
+        let edges = derive_edges_rgba(&frame_a, w, h);
+        assert!(edges.iter().step_by(4).any(|&v| v > 200));
+
+        let depth = derive_depth_rgba(&frame_a, w, h);
+        assert!(depth[(18 * w + 20) as usize * 4] > depth[0] + 100);
+
+        let flow = derive_flow_rgba(Some(&frame_a), &frame_b, w, h);
+        assert!(flow
+            .chunks_exact(4)
+            .any(|px| px[0] > 40 || px[1] > 40 || px[2] > 40));
+
+        // 2. Live headless GPU evolutionary look discovery (4 gens x 6 pop)
+        let mut proj = VisualProject::new("V4 Evolve Proof", (640, 360), 24, 7);
+        visual_core::apply_visual_command(
+            &mut proj,
+            visual_core::Actor::Agent,
+            &VisualCommand::UpsertLayer {
+                layer: visual_core::VisualLayer {
+                    id: "bg".into(),
+                    name: "Obsidian Meridian".into(),
+                    enabled: true,
+                    opacity: 1.0,
+                    blend_mode: visual_core::BlendMode::Normal,
+                    camera: Default::default(),
+                    source: LayerSource::BuiltinPreset {
+                        preset_id: "obsidian_meridian".into(),
+                        uniforms: Default::default(),
+                    },
+                    manifest: Default::default(),
+                },
+            },
+        );
+        let req = VisualEvolveRequest {
+            generations: 4,
+            population: 6,
+            return_top_k: 2,
+            seed: 42,
+            ..Default::default()
+        };
+        let evo = HeadlessVisualRenderer::with_shared(|renderer| {
+            evolve_visual_look(renderer, &proj, &req)
+        })
+        .expect("GPU look evolution");
+        assert_eq!(evo.total_evaluated, 24);
+        assert!(!evo.candidates.is_empty());
+        assert!(evo.candidates[0].fitness > 0.3);
+        assert!(evo.candidates[0]
+            .preview_png
+            .starts_with(&[137, 80, 78, 71]));
+        eprintln!(
+            "Evolved {} genomes on {} in {:.1}ms | winner fitness={:.3} uniforms={:?}",
+            evo.total_evaluated,
+            evo.adapter_name,
+            evo.elapsed_ms,
+            evo.candidates[0].fitness,
+            evo.candidates[0].uniforms
+        );
     }
 }

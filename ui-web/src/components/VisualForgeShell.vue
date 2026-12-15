@@ -45,12 +45,20 @@
           📸 Capture
         </button>
         <button
+          class="btn btn-sm"
+          :disabled="!state.project || state.busy"
+          @click="visual.evolveLook()"
+          title="Breed mutant @param shader genomes on the GPU and hot-mount the #1 winner!"
+        >
+          🧬 Evolve Look
+        </button>
+        <button
           class="btn btn-sm btn-primary"
           :disabled="!state.project || state.busy"
           @click="doRender1080p"
-          title="Render deterministic 1080p 60fps audio-reactive Vulkan MP4 ($0)"
+          title="Render deterministic 1080p 60fps audio-reactive Vulkan pass ($0)"
         >
-          🎬 Render 1080p60
+          🎬 Render {{ renderOpts.pass }}
         </button>
         <button
           class="btn btn-sm"
@@ -314,6 +322,16 @@
                 <option :value="60">60</option>
               </select>
             </label>
+            <label class="mini-field">
+              Pass
+              <select v-model="renderOpts.pass" class="compact-inp">
+                <option value="beauty">beauty (MP4)</option>
+                <option value="beauty_alpha">beauty_alpha (VP9 WebM)</option>
+                <option value="edges">edges (V2V MP4)</option>
+                <option value="depth">depth (Z-Map MP4)</option>
+                <option value="flow">flow (Optical Flow MP4)</option>
+              </select>
+            </label>
           </div>
         </div>
 
@@ -443,6 +461,7 @@ const renderOpts = ref({
   start_s: 0,
   duration_s: 15,
   fps: 60,
+  pass: 'beauty',
 })
 
 const newBind = ref({
@@ -656,6 +675,7 @@ async function doRender1080p() {
     start_s: renderOpts.value.start_s,
     duration_s: renderOpts.value.duration_s,
     fps: renderOpts.value.fps,
+    pass: renderOpts.value.pass,
     width: 1920,
     height: 1080,
   })

@@ -256,6 +256,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  visualEvolve: (id, body = {}) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/evolve`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   visualEvents: (id, unreadOnly = false, markRead = false) =>
     request(
       `/v1/visual-forge/projects/${encodeURIComponent(id)}/events?unread_only=${unreadOnly}&mark_read=${markRead}`
