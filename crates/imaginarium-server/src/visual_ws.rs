@@ -151,6 +151,8 @@ fn build_snapshot_frame(state: &AppState, project_id: &str) -> Result<String, St
     let project =
         imaginarium_core::visual_get_project(&state.cfg, project_id).map_err(|e| e.to_string())?;
     let presets = imaginarium_core::visual_list_presets();
+    let anatomy = imaginarium_core::visual_list_anatomy_presets();
+    let isf = imaginarium_core::visual_list_isf_shaders();
     let checkpoints =
         imaginarium_core::visual_checkpoint_list(&state.cfg, project_id).unwrap_or_default();
     let events = imaginarium_core::visual_read_events(&state.cfg, project_id, false, false)
@@ -162,6 +164,8 @@ fn build_snapshot_frame(state: &AppState, project_id: &str) -> Result<String, St
         "project_id": project_id,
         "project": project,
         "presets": presets,
+        "anatomy": anatomy,
+        "isf": isf,
         "checkpoints": checkpoints,
         "events": tail_events,
         "shader_bundle": shader_bundle,

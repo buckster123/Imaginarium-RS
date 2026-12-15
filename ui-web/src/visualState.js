@@ -12,6 +12,8 @@ const paramDebounceTimers = new Map()
 export const visualState = reactive({
   projects: [],
   presets: [],
+  anatomy: [],
+  isf: [],
   projectId: '',
   project: null,
   shaderBundle: null,
@@ -95,6 +97,8 @@ function connectWs(projectId) {
     if (msg.type === 'snapshot' || msg.type === 'state_delta') {
       if (msg.project) visualState.project = msg.project
       if (Array.isArray(msg.presets)) visualState.presets = msg.presets
+      if (Array.isArray(msg.anatomy)) visualState.anatomy = msg.anatomy
+      if (Array.isArray(msg.isf)) visualState.isf = msg.isf
       if (Array.isArray(msg.checkpoints)) visualState.checkpoints = msg.checkpoints
       if (Array.isArray(msg.events)) visualState.events = msg.events
       if (msg.shader_bundle) visualState.shaderBundle = msg.shader_bundle
@@ -124,6 +128,8 @@ export const visual = {
       const [pRes, prRes] = await Promise.all([api.visualProjects(), api.visualPresets()])
       visualState.projects = pRes.projects || []
       visualState.presets = prRes.presets || []
+      visualState.anatomy = prRes.anatomy || []
+      visualState.isf = prRes.isf || []
       const target =
         selectId ||
         visualState.projectId ||
@@ -209,7 +215,9 @@ export const visual = {
 
   async switchPreset(presetId) {
     const p = visualState.presets.find((x) => x.id === presetId)
-    const activeLayer = visualState.project?.layers?.[0]
+    const activeLayer =
+      visualState.project?.layers?.find((l) => l.source?.kind !== 'vector_overlay') ||
+      visualState.project?.layers?.[0]
     const layerId = activeLayer?.id || 'bg'
     return visual.sendCommands(
       [
@@ -223,6 +231,114 @@ export const visual = {
             blend_mode: 'normal',
             source: { kind: 'builtin_preset', preset_id: presetId, uniforms: {} },
             manifest: p?.manifest || { params: [] },
+          },
+        },
+      ],
+      'human'
+    )
+  },
+
+  async switchAnatomy(mode) {
+    const a = visualState.anatomy.find((x) => x.mode === mode || x.id === mode)
+    const activeLayer =
+      visualState.project?.layers?.find((l) => l.source?.kind !== 'vector_overlay') ||
+      visualState.project?.layers?.[0]
+    const layerId = activeLayer?.id || 'bg'
+    return visual.sendCommands(
+      [
+        {
+          op: 'upsert_layer',
+          layer: {
+            id: layerId,
+            name: a?.name || mode,
+            enabled: true,
+            opacity: 1.0,
+            blend_mode: 'normal',
+            source: {
+              kind: 'synth_anatomy',
+              mode,
+              source_track: '',
+              palette: ['#070A11', '#EEBA58', '#F27A3E', '#48DAF4'],
+            },
+            manifest: a?.manifest || { params: [] },
+          },
+        },
+      ],
+      'human'
+    )
+  },
+
+  async loadIsf(source) {
+    if (!visualState.projectId) return null
+    const activeLayer =
+      visualState.project?.layers?.find((l) => l.source?.kind !== 'vector_overlay') ||
+      visualState.project?.layers?.[0]
+    const layerId = activeLayer?.id || 'bg'
+    try {
+      const res = await api.visualLoadIsf(visualState.projectId, {
+        source,
+        layer_id: layerId,
+        actor: 'human',
+      })
+      toastOk(`Loaded ISF shader (${res.isf?.manifest?.params?.length || 0} inputs)`)
+      return res
+    } catch (e) {
+      toastErr(`ISF load failed: ${e.message}`)
+      return null
+    }
+  },
+
+  async toggleVectorHud(enabled, bannerText = 'IMAGINARIUM LIVE') {
+    if (!enabled) {
+      return visual.sendCommands([{ op: 'remove_layer', layer_id: 'vello_hud' }], 'human')
+    }
+    return visual.sendCommands(
+      [
+        {
+          op: 'upsert_layer',
+          layer: {
+            id: 'vello_hud',
+            name: 'Vello 2D Telemetry HUD',
+            enabled: true,
+            opacity: 0.94,
+            blend_mode: 'normal',
+            source: {
+              kind: 'vector_overlay',
+              elements: [
+                {
+                  shape: 'oscilloscope',
+                  source_signal: 'audio.band.sub',
+                  color_hex: '#48DAF4',
+                  y_norm: 0.85,
+                  height_norm: 0.14,
+                  stroke_px: 2.5,
+                },
+                {
+                  shape: 'spectrum_bars',
+                  color_low: '#E0B251',
+                  color_high: '#48DAF4',
+                  y_norm: 0.95,
+                  height_norm: 0.13,
+                },
+                {
+                  shape: 'ring_pulse',
+                  source_signal: 'audio.band.bass',
+                  cx_norm: 0.5,
+                  cy_norm: 0.5,
+                  radius_norm: 0.24,
+                  color_hex: '#E0B251',
+                },
+                {
+                  shape: 'text_banner',
+                  text: bannerText,
+                  x_norm: 0.04,
+                  y_norm: 0.055,
+                  size_px: 22,
+                  color_hex: '#E0B251',
+                },
+              ],
+            },
+            manifest: { params: [] },
           },
         },
       ],

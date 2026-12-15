@@ -94,12 +94,14 @@ pub use video_qa::{
 pub use visual_forge::{
     open_visual_store, visual_apply_commands, visual_capture_frame_to_library,
     visual_checkpoint_create, visual_checkpoint_list, visual_checkpoint_rollback,
-    visual_create_project, visual_eval_wgsl_on_layer, visual_get_project, visual_list_presets,
-    visual_list_projects, visual_project_audio_path, visual_project_shader_bundle,
-    visual_project_shader_bundle_for, visual_read_events, visual_render_clip_to_library,
-    ProjectShaderBundle, VisualCaptureLibraryResult, VisualCaptureRequest, VisualCommandsResult,
-    VisualCreateProjectRequest, VisualEvalWgslResult, VisualRenderLibraryResult,
-    VisualRenderRequest,
+    visual_create_project, visual_eval_wgsl_on_layer, visual_get_project,
+    visual_list_anatomy_presets, visual_list_isf_shaders, visual_list_presets,
+    visual_list_projects, visual_load_isf_on_layer, visual_project_audio_path,
+    visual_project_shader_bundle, visual_project_shader_bundle_for, visual_read_events,
+    visual_render_clip_to_library, visual_transpile_isf, ProjectShaderBundle,
+    VisualCaptureLibraryResult, VisualCaptureRequest, VisualCommandsResult,
+    VisualCreateProjectRequest, VisualEvalWgslResult, VisualLoadIsfResult,
+    VisualRenderLibraryResult, VisualRenderRequest,
 };
 
 /// Crate / product version (workspace package version).

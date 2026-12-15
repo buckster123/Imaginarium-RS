@@ -164,6 +164,13 @@ pub fn api_router(state: AppState) -> Router {
         )
         .route("/ws/audio/{id}", get(crate::forge_ws::ws_audio_forge))
         .route("/v1/visual-forge/presets", get(visual_presets_list))
+        .route("/v1/visual-forge/anatomy", get(visual_anatomy_list))
+        .route("/v1/visual-forge/isf", get(visual_isf_list))
+        .route("/v1/visual-forge/isf/transpile", post(visual_isf_transpile))
+        .route(
+            "/v1/visual-forge/projects/{id}/isf",
+            post(visual_project_load_isf),
+        )
         .route(
             "/v1/visual-forge/projects",
             get(visual_projects_list).post(visual_projects_create),
@@ -3052,7 +3059,81 @@ async fn forge_calibration_history(
 
 async fn visual_presets_list() -> Response {
     let presets = imaginarium_core::visual_list_presets();
-    Json(json!({ "ok": true, "presets": presets })).into_response()
+    let anatomy = imaginarium_core::visual_list_anatomy_presets();
+    let isf = imaginarium_core::visual_list_isf_shaders();
+    Json(json!({ "ok": true, "presets": presets, "anatomy": anatomy, "isf": isf })).into_response()
+}
+
+async fn visual_anatomy_list() -> Response {
+    let anatomy = imaginarium_core::visual_list_anatomy_presets();
+    Json(json!({ "ok": true, "anatomy": anatomy })).into_response()
+}
+
+async fn visual_isf_list() -> Response {
+    let isf = imaginarium_core::visual_list_isf_shaders();
+    Json(json!({ "ok": true, "isf": isf })).into_response()
+}
+
+#[derive(Deserialize)]
+struct VisualIsfTranspileBody {
+    source: String,
+}
+
+async fn visual_isf_transpile(Json(body): Json<VisualIsfTranspileBody>) -> Response {
+    let res =
+        tokio::task::spawn_blocking(move || imaginarium_core::visual_transpile_isf(&body.source))
+            .await;
+    match res {
+        Ok(Ok(tr)) => Json(json!({ "ok": true, "transpile": tr })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisualLoadIsfBody {
+    source: String,
+    #[serde(default = "default_visual_layer_id")]
+    layer_id: String,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+async fn visual_project_load_isf(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<VisualLoadIsfBody>,
+) -> Response {
+    let actor = match body.actor.as_deref() {
+        Some("human") => imaginarium_core::audio_core::Actor::Human,
+        _ => imaginarium_core::audio_core::Actor::Agent,
+    };
+    let cfg = state.cfg.clone();
+    let pid = id.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_load_isf_on_layer(&cfg, &pid, &body.layer_id, &body.source, actor)
+    })
+    .await;
+    match res {
+        Ok(Ok(loaded)) => {
+            if let Ok(proj) = imaginarium_core::visual_get_project(&state.cfg, &id) {
+                let actor_str = match actor {
+                    imaginarium_core::audio_core::Actor::Human => "human",
+                    imaginarium_core::audio_core::Actor::Agent => "agent",
+                };
+                crate::visual_ws::broadcast_visual_project_delta(
+                    &state,
+                    &id,
+                    actor_str,
+                    &proj,
+                    json!([{ "applied": true, "summary": format!("loaded ISF {}", loaded.source_ref) }]),
+                );
+            }
+            Json(json!({ "ok": true, "isf": loaded })).into_response()
+        }
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 async fn visual_projects_list(State(state): State<AppState>) -> Response {

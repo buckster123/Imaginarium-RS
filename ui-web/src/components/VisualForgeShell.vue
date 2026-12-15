@@ -224,6 +224,44 @@
             </button>
           </div>
 
+          <div v-if="state.anatomy.length" class="section-lbl">Post-Human SynthAnatomy (4 GPU Modes)</div>
+          <div v-if="state.anatomy.length" class="preset-grid">
+            <button
+              v-for="a in state.anatomy"
+              :key="a.id"
+              class="preset-card"
+              :class="{ active: activeAnatomyMode === a.mode }"
+              @click="visual.switchAnatomy(a.mode)"
+            >
+              <span class="preset-name">{{ a.name }}</span>
+              <span class="preset-sub">synth_probes · {{ a.manifest?.params?.length || 0 }} knobs</span>
+            </button>
+          </div>
+
+          <div v-if="state.isf.length" class="section-lbl">MIT ISF v2.0 (naga GLSL → WGSL) &amp; Vello HUD</div>
+          <div v-if="state.isf.length" class="preset-grid">
+            <button
+              v-for="s in state.isf"
+              :key="s.id"
+              class="preset-card"
+              :class="{ active: activeIsfId === s.id }"
+              @click="visual.loadIsf(s.id)"
+            >
+              <span class="preset-name">{{ s.name }}</span>
+              <span class="preset-sub">ISF v2.0 · {{ s.manifest?.params?.length || 0 }} inputs</span>
+            </button>
+          </div>
+
+          <div class="hud-toggle-row">
+            <button
+              class="btn btn-sm"
+              :class="{ 'btn-primary': hasVelloHud }"
+              @click="visual.toggleVectorHud(!hasVelloHud, (state.project?.name || 'DJ MC LIVE').slice(0, 24))"
+            >
+              {{ hasVelloHud ? '✓ Vello 2D Scope & HUD Active (Render)' : '+ Add Vello 2D Scope & HUD Overlay' }}
+            </button>
+          </div>
+
           <div class="section-lbl">
             Live Shader Knobs · Layer <code class="mono">{{ activeLayerId }}</code>
           </div>
@@ -416,13 +454,29 @@ const newBind = ref({
 })
 
 const activeLayer = computed(
-  () => state.project?.layers?.find((l) => l.enabled) || state.project?.layers?.[0] || null
+  () =>
+    state.project?.layers?.find((l) => l.enabled && l.source?.kind !== 'vector_overlay') ||
+    state.project?.layers?.[0] ||
+    null
 )
 const activeLayerId = computed(() => activeLayer.value?.id || 'bg')
 const activePresetId = computed(() =>
   activeLayer.value?.source?.kind === 'builtin_preset'
     ? activeLayer.value.source.preset_id
     : ''
+)
+const activeAnatomyMode = computed(() =>
+  activeLayer.value?.source?.kind === 'synth_anatomy'
+    ? activeLayer.value.source.mode
+    : ''
+)
+const activeIsfId = computed(() =>
+  activeLayer.value?.source?.kind === 'isf_shader'
+    ? activeLayer.value.source.isf_path
+    : ''
+)
+const hasVelloHud = computed(() =>
+  (state.project?.layers || []).some((l) => l.enabled && l.source?.kind === 'vector_overlay')
 )
 const activeParams = computed(
   () => state.shaderBundle?.bundle?.manifest?.params || activeLayer.value?.manifest?.params || []

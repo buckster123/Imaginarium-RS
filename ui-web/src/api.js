@@ -229,6 +229,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+  visualLoadIsf: (id, body) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/isf`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   visualCheckpoints: (id) =>
     request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/checkpoints`),
   visualCreateCheckpoint: (id, label) =>
