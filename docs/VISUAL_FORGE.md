@@ -130,3 +130,17 @@ Evaluates **80+ shader/color/motion genomes in ~104 ms** on local Vulkan GPU (AM
 | `imaginarium_visual_isf` | List built-in MIT ISF presets, transpile ISF v2.0 `.fs` shaders to WGSL via `naga 30`, or apply directly to a layer |
 | `imaginarium_visual_evolve` | GPU Evolutionary Look Discovery — evaluate 80+ visual genomes in ~104 ms, score with `VisionTelemetry`, optionally apply winner |
 | `imaginarium_visual_io` | Pro VJ & Room Lighting I/O: `status`, `midi_devices`, `send_osc`, `send_dmx` (`artnet`/`sacn`/`wled_ddp`), and `sync_project_lights` |
+
+---
+
+## 8. Field-Tested Production Playbook (Lessons from 7 Full-Length 60 fps Releases)
+
+Verified across 40 bespoke 60 fps acts (`95,000+` local Radeon 840M GPU frames, `$0.00` API spend):
+
+- **Split Full Songs Into 4 Downbeat-Locked Acts:** `visual_render_clip` caps single calls at `120s`, and switching visual architecture (custom WGSL → `SynthAnatomy` → ISF v2.0 → GPU-evolved finale) on DSP-detected downbeats near `25% / 50% / 75%` with `+1.0s` overlap and `0.85s` `xfade` transitions eliminates 4-minute visual fatigue while holding `±0.01s` audio sync.
+- **Capture a 2-Second Contact Sheet First:** Previewing custom WGSL/ISF shaders before launching full renders instantly catches wgpu top-down `uv.y = 0` horizon inversions, overexposed centers (aim for `mean_relative_luminance ~ 0.20–0.34` with soft Reinhard tone-mapping), and tight camera framing.
+- **Motion, Framing & Retro Taste Rules:**
+  - High-BPM colour-bass/riddim tracks need continuous forward depth flow (`1.25 / r + t * 2.6`) and `min_motion_energy: 0.12–0.15` in `imaginarium_visual_evolve`.
+  - Retro/synthwave horizons read best with wide-angle framing (`scale ~ 1.35–1.45`), silhouetted horizon depth, and sweeping twilight beams — avoid close-up wave ceilings.
+  - For arcade/chiptune aesthetics, keep the base tunnel razor-smooth and fire intermittent 8-bit glitch/sprite bursts strictly on sharp snare/presence peaks rather than quantizing the full screen.
+- **60 fps Encoding & Throughput Sweetspot:** `1280×720 @ 60fps` renders at **`1.7×–3.05×` realtime** on integrated Vulkan (`~1.06×` at `1080p60`). Encode mastered full-length shaders with VBV rate control (`-crf 21 -maxrate 6500k -bufsize 13000k -movflags +faststart`) so high-entropy glowing frames stay crisp at `110–185 MB` instead of ballooning past `360 MB`, and register large `>40 MB` masters directly by local path in `POST /v1/reviews` for instant LAN Screening Room playback.

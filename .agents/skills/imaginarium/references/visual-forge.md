@@ -71,3 +71,25 @@ Render a single clip with `extra_passes: ["beauty_alpha", "edges", "depth", "flo
 - **Control Deck:** `http://<host>:8792/#/vj/<project_id>` (live sliders, Pass Picker, `🧬 Evolve Look`, `💡 I/O` tab)
 - **Zero-Chrome TV / Pi-5 Stage:** `http://<host>:8792/#/vj/stage/<project_id>` (auto-switches between WebGPU and WebGL2 GLSL ES 3.00 — smooth even on Raspberry Pi 5 over plain HTTP!)
 - **Sync Room LEDs:** `imaginarium_visual_io(action: "sync_project_lights", project_id, time_sec, protocol: "wled_ddp", target: "192.168.0.x:4048", led_count: 60)` (or `"artnet"` on `:6454`, `"sacn"` on `:5568`).
+
+---
+
+## 5. Field-Tested Production Lessons (7-Video Full-Length 60fps Dogfooding)
+
+Battle-tested across 40 rendered 60 fps acts (`95,000+` Radeon 840M GPU frames, `$0.00` API):
+
+1. **4-Act Downbeat-Synced Arcs Beat Single-Shader Fatigue (and Respect the 120s Cap):**
+   - Single-call `visual_render_clip` caps at `120s`, and a single shader across a 4-minute song loses viewer retention after ~60s.
+   - **Pattern:** Run `$0` Stage-1 DSP (`imaginarium audio analyze`) → split full tracks on real musical downbeats near `25% / 50% / 75%` into **4 distinct ~50–65s Acts** (mixing custom WGSL, `SynthAnatomy`, ISF v2.0, and GPU-evolved presets) → render Acts 1–3 with **`+1.0s` tail overlap** → stitch with `0.85s` varied `xfade` transitions (`dissolve`, `zoomin`, `radial`, `smoothleft`, `circleopen`) onto the untouched full-length master audio (`±0.01s` exact sync!).
+2. **Shader Art Direction & Human-Eye Heuristics:**
+   - **Smooth Background + Transient 8-Bit Glitches > Full-Screen Pixelation:** For arcade/chiptune tracks, NEVER quantize the whole viewport `uv` (causes harsh PS1 stair-step lines). Render a silky anti-aliased neon canvas and pop crisp 8-bit sprite blocks **only** on sharp snare/presence peaks (`smoothstep(0.46, 0.88, pres*0.72 + umid*0.45 + peak*0.42)`).
+   - **Wide-Angle Camera Framing (`scale 1.35–1.45`) Beats Close-Up Wave Ceilings:** Pull horizons back (`horizon ~ -0.16`, compact sun/moon `rad ~ 0.24–0.30`, silhouetted horizon mountains + sweeping twilight spotlights) so retro/funk/disco scenes feel vast and breathable.
+   - **Forward Fly-Through Motion for 140+ BPM Tracks:** Static rotating shapes feel sluggish on high-BPM colour-bass/riddim — use forward radial depth flow (`1.25 / r + t * 2.6`), cycling outward-expanding rings (`fract(t * 0.48 + k/6.0)`), bass-driven camera tilt, and target `min_motion_energy: 0.12–0.15` in `imaginarium_visual_evolve`.
+   - **Luxury Contrast Sweetspot (`mean_relative_luminance ~ 0.20–0.34`):** Deep dark backdrops (`0.008..0.04` RGB) + Reinhard tone-mapping (`col / (1.0 + col * 0.55)`) prevent white-out centers while making glowing ribbons and prisms pop.
+   - **Always Inspect a Quick Contact Sheet Before Long Renders:** One 2-second multi-shader capture grid catches upside-down `uv.y` horizons, hot luminance cores, and tight framing before spending minutes rendering 60 fps acts!
+3. **Throughput, Encoding & Screening Room Guardrails:**
+   - **Resolution Sweetspot:** `1280×720 @ 60fps` renders at **`1.7×–3.05×` realtime** on integrated Vulkan (Radeon 840M) vs `~1.06×` at `1080p60` — crisp on X/YouTube/Pi-5 and ~2.2× faster!
+   - **Use VBV Rate-Control for High-Entropy 60fps Shaders:** Uncapped `-crf 18` on glowing particle/magma shaders balloons to `365+ MB` per 4-min video (`~13 Mbps`). Use **`-c:v libx264 -preset fast -crf 21 -maxrate 6500k -bufsize 13000k -pix_fmt yuv420p -profile:v high -movflags +faststart`** → razor-sharp `110–185 MB` files that upload fast to X and scrub smoothly on LAN.
+   - **Large Masters in LAN Screening Room:** `library import` caps at `40 MB`; for `100+ MB` mastered videos, pass the local MP4 path directly in `POST /v1/reviews` `item.source` (zero file duplication, full HTTP Range scrubbing!).
+   - **HTTP Wire Gotchas:** Live WGSL route is `POST /v1/visual-forge/projects/{id}/eval-wgsl`; ISF load route is `POST /v1/visual-forge/projects/{id}/isf` with `{ layer_id, source }` (and ISF GLSL audio macros are `AUDIO_SUB`, `AUDIO_BASS`, `AUDIO_MID`, `AUDIO_PRESENCE`, `AUDIO_AIR`, `DROP_URGENCY`, `EXPOSURE_GAIN` — not `u_sub()`!).
+   - **Close Idle Browser VJ Tabs During Offline Batches:** A live 60 fps `/#/vj/` tab in Firefox continuously uses ~1–2 CPU threads while open.
