@@ -96,6 +96,8 @@ pub enum ModelId {
     StableAudio3SmallMusic,
     #[serde(rename = "stable-audio-3-small-sfx")]
     StableAudio3SmallSfx,
+    #[serde(rename = "lyria-4")]
+    GoogleLyria4,
 }
 
 impl ModelId {
@@ -127,6 +129,7 @@ impl ModelId {
             Self::StableAudio3Medium => "stable-audio-3-medium",
             Self::StableAudio3SmallMusic => "stable-audio-3-small-music",
             Self::StableAudio3SmallSfx => "stable-audio-3-small-sfx",
+            Self::GoogleLyria4 => "lyria-4",
         }
     }
 
@@ -145,7 +148,8 @@ impl ModelId {
             | Self::Gemini3ProImage
             | Self::GeminiOmni12Flash
             | Self::Gemini38FlashTts
-            | Self::Gemini38FlashLiteTts => ProviderId::Google,
+            | Self::Gemini38FlashLiteTts
+            | Self::GoogleLyria4 => ProviderId::Google,
             Self::LocalTts => ProviderId::Local,
             Self::MinimaxH3Max | Self::MinimaxH3Lipsync | Self::MinimaxH3Turbo => ProviderId::Fal,
             Self::MinimaxH3Omni => ProviderId::MinimaxOmni,
@@ -232,6 +236,9 @@ impl ModelId {
             | "sa3-sfx"
             | "sfx"
             | "stable-audio-sfx" => Ok(Self::StableAudio3SmallSfx),
+            "lyria-4" | "lyria4" | "lyria" | "google-lyria-4" | "google-music" | "gemini-music" => {
+                Ok(Self::GoogleLyria4)
+            }
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
     }
@@ -262,6 +269,7 @@ impl ModelId {
                 | Self::AceStep15
                 | Self::StableAudio3Medium
                 | Self::StableAudio3SmallMusic
+                | Self::GoogleLyria4
         )
     }
 
@@ -362,7 +370,7 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 26] = [
+static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
@@ -1100,6 +1108,45 @@ static CATALOG: [ModelInfo; 26] = [
             hard_mask: false,
             upscale: false,
             multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "lyria-4",
+        provider: ProviderId::Google,
+        display: "Google Lyria 4 (48 kHz Music Co-Production · Interactions API)",
+        kind: "music",
+        notes: "Google DeepMind studio music generation & iterative co-production model on /v1beta/interactions (uses GEMINI_API_KEY). Generates 48 kHz stereo tracks up to 5 min (45s–300s) with upfront timestamped Song Planning (lyrics + structure returned alongside audio), audio-to-music conditioning (seed from Audio Forge / WAV / MP3 via reference_audio), and stateful multi-turn stem/section editing via continue_job (previous_interaction_id). Flat ~$0.10/request on paid tier; outputs include SynthID watermarking.",
+        approx_usd_unit: 0.10,
+        unit: "track",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: None,
+            max_duration_s: Some(300),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: Some(1),
+            reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: false,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: true,
             thinking_level: false,
             google_search: false,
         },
@@ -2496,11 +2543,20 @@ mod tests {
             ModelId::StableAudio3Medium,
             ModelId::StableAudio3SmallMusic,
             ModelId::StableAudio3SmallSfx,
+            ModelId::GoogleLyria4,
         ] {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 26);
+        assert_eq!(catalog().len(), 27);
+        assert!(ModelId::GoogleLyria4.is_music());
+        assert_eq!(ModelId::GoogleLyria4.provider(), ProviderId::Google);
+        assert_eq!(ModelId::parse("lyria").unwrap(), ModelId::GoogleLyria4);
+        assert_eq!(ModelId::parse("lyria-4").unwrap(), ModelId::GoogleLyria4);
+        assert_eq!(
+            ModelId::parse("google-music").unwrap(),
+            ModelId::GoogleLyria4
+        );
         assert!(ModelId::MinimaxMusic3.is_music());
         assert!(ModelId::AceMusicV1Flash.is_music());
         assert!(ModelId::AceStep15Xl.is_music());

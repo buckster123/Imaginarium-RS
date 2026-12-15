@@ -1,6 +1,6 @@
 # Imaginarium-RS Reference: Models, MCP Tools & Timeline v1.1
 
-## 1. Full Model Catalog (26 Models)
+## 1. Full Model Catalog (27 Models)
 
 ### Image Models (7)
 
@@ -38,10 +38,11 @@
 | `grok-tts` | `xai-tts`, `grok-voice` | xAI | $0.015 / 1k chars | Voices `eve`, `ara`, `rex`, `sal`, `leo` + custom voice IDs + `[pause]`/`[whisper]`/`[sigh]` tags (`language` required) |
 | `local-tts` | `local`, `kokoro`, `pocket-tts` | Local | **$0.00** | `IMAGINARIUM_LOCAL_TTS_URL` (ApexOS Kokoro `:8770/synth` or OpenAI `/v1/audio/speech` Pocket-TTS) |
 
-### Open-Weight Music & SFX Models (7 — Self-Hosted `$0` API)
+### Music & SFX Models (8 — Google Lyria 4 + Self-Hosted `$0` Open Weights)
 
 | Canonical ID | Aliases | Provider / Port | Duration | Notes |
 |---|---|---|---|---|
+| `lyria-4` | `lyria`, `lyria4`, `google-music`, `gemini-music` | Google (`GEMINI_API_KEY`, `/v1beta/interactions`) | 45–300s | **48 kHz stereo studio co-production (`$0.10`/request)**: emits audio + structured `song_plan.txt` (BPM/structure/lyrics), supports `reference_audio` conditioning (Audio Forge seeds!) &amp; stateful `continue_job` (`previous_interaction_id`) stem/section edits; SynthID watermarked |
 | `minimax-music-3` | `music3`, `music-3`, `h3-music` | Self-hosted `sgl-omni` (`:8814`) | 10–300s | Flagship open vocal + instrumental songs; 3-tier Structured Captions; commercial <$20M/yr |
 | `ace-music-v1-flash` | `ace-flash`, `acemusic`, `ace-music` | Self-hosted (`:23765`) | 10–600s | 48 kHz full songs & instrumentals up to 10 min on 8–24 GB VRAM (`[Section - Arrangement]` tags); requires `ACE Music` (`https://acemusic.ai`) attribution |
 | `acestep-1.5-xl` | `acestep-xl`, `ace-xl` | Self-hosted (`:8815`) | 10–300s | MIT-licensed 4B DiT vocal/instrumental music (FastAPI or `acestep.cpp`) |

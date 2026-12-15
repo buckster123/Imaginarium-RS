@@ -598,7 +598,7 @@ enum AudioCmd {
         /// Optional path to a lyrics.txt file
         #[arg(long)]
         lyrics_file: Option<PathBuf>,
-        /// Model: minimax-music-3 (default), ace-music-v1-flash (ACE Music, https://acemusic.ai), acestep-1.5-xl, acestep-1.5, sa3-medium, sa3-small-music
+        /// Model: lyria-4 (Google Gemini API ~$0.10/track), minimax-music-3 (default, self-hosted), ace-music-v1-flash (ACE Music, https://acemusic.ai), acestep-1.5-xl, acestep-1.5, sa3-medium, sa3-small-music
         #[arg(long, default_value = "minimax-music-3")]
         model: String,
         /// Pure instrumental (no vocals)
@@ -628,9 +628,12 @@ enum AudioCmd {
         /// Optional DiT steps override
         #[arg(long)]
         steps: Option<u32>,
-        /// Optional reference audio (library:{job_id} or local path) for covers/repainting/continuation
+        /// Optional reference audio (library:{job_id} or local path) for covers/audio-to-music/repainting/continuation
         #[arg(long = "ref")]
         reference_audio: Option<String>,
+        /// Optional prior job ID (library:{job_id} or interaction ID) for stateful multi-turn editing on lyria-4
+        #[arg(long = "continue-job")]
+        continue_job: Option<String>,
         /// Output format preference: wav (default), mp3, or flac
         #[arg(long)]
         format: Option<String>,
@@ -2507,6 +2510,7 @@ async fn main() -> Result<()> {
                     seed,
                     steps,
                     reference_audio,
+                    continue_job,
                     format,
                     json,
                 } => {
@@ -2548,6 +2552,7 @@ async fn main() -> Result<()> {
                                 steps: *steps,
                                 thinking: None,
                                 reference_audio: ref_media,
+                                continue_job: continue_job.clone(),
                                 init_noise_level: None,
                                 repaint_start_s: None,
                                 repaint_end_s: None,

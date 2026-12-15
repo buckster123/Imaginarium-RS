@@ -128,7 +128,11 @@ impl GoogleClient {
                 let ext = p
                     .extension()
                     .and_then(|e| e.to_str())
-                    .unwrap_or(if part_type == "video" { "mp4" } else { "png" })
+                    .unwrap_or(match part_type {
+                        "video" => "mp4",
+                        "audio" => "wav",
+                        _ => "png",
+                    })
                     .to_ascii_lowercase();
                 let mime = library::mime_for_ext(&ext);
                 let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
@@ -143,10 +147,10 @@ impl GoogleClient {
                     let (meta, b64) = rest
                         .split_once(',')
                         .ok_or_else(|| Error::other("malformed data URL"))?;
-                    let mime = meta.split(';').next().unwrap_or(if part_type == "video" {
-                        "video/mp4"
-                    } else {
-                        "image/png"
+                    let mime = meta.split(';').next().unwrap_or(match part_type {
+                        "video" => "video/mp4",
+                        "audio" => "audio/wav",
+                        _ => "image/png",
                     });
                     Ok(json!({
                         "type": part_type,
@@ -684,6 +688,284 @@ impl GoogleClient {
         Ok(job)
     }
 
+    pub(crate) fn build_music_generate_payload(
+        &self,
+        req: &crate::audio_gen::MusicGenerateRequest,
+        resolved_prev_id: Option<&str>,
+    ) -> Result<Value> {
+        let mut prompt = req.style.trim().to_string();
+        let mut hints = Vec::new();
+        if req.instrumental {
+            hints.push("Instrumental only (no vocals)".to_string());
+        }
+        if let Some(dur) = req.duration_s {
+            let clamped = dur.clamp(45.0, 300.0).round() as u32;
+            hints.push(format!("Target duration: ~{clamped} seconds"));
+        }
+        if let Some(bpm) = req.bpm {
+            hints.push(format!("Tempo: {bpm} BPM"));
+        }
+        if let Some(key) = req
+            .key_scale
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            hints.push(format!("Key: {key}"));
+        }
+        if let Some(ts) = req
+            .time_signature
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            hints.push(format!("Time signature: {ts}"));
+        }
+        if let Some(lang) = req
+            .vocal_language
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            hints.push(format!("Vocal language: {lang}"));
+        }
+        if !hints.is_empty() {
+            prompt.push_str("\n\nMusical constraints: ");
+            prompt.push_str(&hints.join(" · "));
+            prompt.push('.');
+        }
+        if let Some(lyrics) = req
+            .lyrics
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            prompt.push_str("\n\nLyrics / Structure:\n");
+            prompt.push_str(lyrics);
+        }
+
+        let input = if let Some(ref_audio) = &req.reference_audio {
+            let audio_part = self.media_ref_to_part(ref_audio, "audio")?;
+            json!([
+                { "type": "text", "text": prompt },
+                audio_part
+            ])
+        } else {
+            json!(prompt)
+        };
+
+        let mut payload = json!({
+            "model": req.model.as_str(),
+            "input": input,
+        });
+        if let Some(prev) = resolved_prev_id.map(str::trim).filter(|s| !s.is_empty()) {
+            payload["previous_interaction_id"] = json!(prev);
+        }
+        Ok(payload)
+    }
+
+    /// Generate or iteratively edit a 48 kHz stereo song via Google Lyria 4 (`/v1beta/interactions`).
+    pub async fn music_generate(
+        &self,
+        req: &crate::audio_gen::MusicGenerateRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+    ) -> Result<JobResult> {
+        let style = req.style.trim();
+        if style.is_empty() {
+            return Err(Error::invalid_mode("music style / prompt cannot be empty"));
+        }
+        let n = req.n.clamp(1, crate::audio_gen::MAX_AUDIO_TAKES);
+        let resolved_prev = Self::resolve_previous_interaction(req.continue_job.as_deref(), store)?;
+        let cost = estimate::estimate_open_audio(req.model, req.duration_s.unwrap_or(150.0), n);
+        self.check_rate()?;
+        self.check_spend(store, cost.estimated_usd)?;
+
+        let mut job = jobs::pending_job(
+            JobMode::MusicGenerate,
+            req.model.as_str(),
+            Some(style.to_string()),
+        );
+        job.status = JobStatus::Running;
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+
+        let payload = match self.build_music_generate_payload(req, resolved_prev.as_deref()) {
+            Ok(p) => p,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
+
+        let mut extracted = Vec::new();
+        let mut song_plans = Vec::new();
+        for _ in 0..n {
+            let mut body = match self.post_interaction(&payload).await {
+                Ok(v) => v,
+                Err(e) => return self.fail_job_err(job, store, e),
+            };
+            let iid = body.get("id").and_then(Value::as_str).map(str::to_string);
+            if job.upstream_request_id.is_none() {
+                job.upstream_request_id = iid.clone();
+            }
+            let status = body
+                .get("status")
+                .and_then(Value::as_str)
+                .unwrap_or("completed")
+                .to_ascii_lowercase();
+            if matches!(
+                status.as_str(),
+                "in_progress" | "running" | "pending" | "queued"
+            ) {
+                if let Some(ref poll_id) = iid {
+                    let deadline = tokio::time::Instant::now() + self.poll_timeout;
+                    loop {
+                        tokio::time::sleep(self.poll_interval).await;
+                        body = match self.get_interaction(poll_id).await {
+                            Ok(v) => v,
+                            Err(e) => return self.fail_job_err(job, store, e),
+                        };
+                        let st = body
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .unwrap_or("in_progress")
+                            .to_ascii_lowercase();
+                        match st.as_str() {
+                            "completed" | "done" => break,
+                            "failed" | "error" | "cancelled" | "expired" => {
+                                return self.fail_job_err(
+                                    job,
+                                    store,
+                                    Error::other(format!(
+                                        "Google Lyria 4 interaction {poll_id} ended with status '{st}': {}",
+                                        body.to_string().chars().take(1200).collect::<String>()
+                                    )),
+                                );
+                            }
+                            _ => {
+                                if tokio::time::Instant::now() >= deadline {
+                                    return self.fail_job_err(
+                                        job,
+                                        store,
+                                        Error::other(format!(
+                                            "Google Lyria 4 interaction {poll_id} timed out after {}s",
+                                            self.poll_timeout.as_secs()
+                                        )),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let txt = extract_interaction_text(&body);
+            if !txt.is_empty() {
+                song_plans.push(txt);
+            }
+            extracted.extend(extract_interaction_media(&body, "audio"));
+        }
+
+        if extracted.is_empty() {
+            return self.fail_job_err(
+                job,
+                store,
+                Error::other("Google Lyria 4 completed but returned no audio data"),
+            );
+        }
+
+        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let _ = library.write_prompt(&job_dir, style);
+        if !song_plans.is_empty() {
+            let _ = std::fs::write(
+                job_dir.join("song_plan.txt"),
+                song_plans.join("\n\n---\n\n"),
+            );
+        }
+
+        let mut assets = Vec::with_capacity(extracted.len());
+        for (i, item) in extracted.into_iter().enumerate() {
+            let bytes = if let Some(b64) = &item.data_b64 {
+                base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .map_err(|e| Error::other(format!("google audio base64 decode: {e}")))?
+            } else if let Some(uri) = &item.uri {
+                self.download_uri_bytes(uri).await?
+            } else {
+                continue;
+            };
+            let ext = if bytes.starts_with(b"RIFF") {
+                "wav"
+            } else if bytes.starts_with(b"fLaC") {
+                "flac"
+            } else if bytes.starts_with(b"ID3")
+                || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+            {
+                "mp3"
+            } else {
+                match item.mime_type.as_deref() {
+                    Some(m) if m.contains("wav") => "wav",
+                    Some(m) if m.contains("flac") => "flac",
+                    Some(m) if m.contains("ogg") => "ogg",
+                    _ => "mp3",
+                }
+            };
+            let dest = job_dir.join(format!("{i:02}.{ext}"));
+            std::fs::write(&dest, &bytes)?;
+            let mime = item
+                .mime_type
+                .unwrap_or_else(|| library::mime_for_ext(ext).to_string());
+            assets.push(Asset {
+                id: AssetId::new(),
+                kind: AssetKind::Audio,
+                local_path: Some(dest.display().to_string()),
+                content_url: Some(Library::content_url(&job.job_id, i)),
+                upstream_url: item.uri,
+                file_id: None,
+                public_url: None,
+                mime_type: Some(mime),
+            });
+        }
+
+        if assets.is_empty() {
+            return self.fail_job_err(
+                job,
+                store,
+                Error::other("Google Lyria 4 returned audio descriptors with no readable bytes"),
+            );
+        }
+
+        job.ok = true;
+        job.status = JobStatus::Done;
+        job.assets = assets;
+        job.usage = Some(UsageInfo {
+            estimated_usd: Some(cost.estimated_usd),
+            upstream_ticks: None,
+        });
+        job.completed_at = Some(Utc::now());
+        let meta = json!({
+            "job_id": job.job_id.as_str(),
+            "mode": job.mode.as_str(),
+            "model": job.model,
+            "upstream_request_id": job.upstream_request_id,
+            "continue_job": req.continue_job,
+            "style": style,
+            "instrumental": req.instrumental,
+            "song_plan": if song_plans.is_empty() { Value::Null } else { json!(song_plans.join("\n\n---\n\n")) },
+            "created_at": job.created_at.to_rfc3339(),
+        });
+        let _ = library.write_meta(&job_dir, &meta);
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
+        info!(
+            job_id = %job.job_id,
+            model = %job.model,
+            takes = job.assets.len(),
+            interaction_id = ?job.upstream_request_id,
+            "Google Lyria 4 music generation done"
+        );
+        Ok(job)
+    }
+
     pub(crate) fn build_video_generate_payload(
         &self,
         req: &VideoGenerateRequest,
@@ -1036,26 +1318,29 @@ pub(crate) fn extract_interaction_media(body: &Value, expected_type: &str) -> Ve
         }
     }
     if out.is_empty() {
-        if let Some(imgs) = body.get("output_images").and_then(Value::as_array) {
-            for part in imgs {
-                if expected_type == "image" {
-                    out.push(ExtractedMedia {
-                        data_b64: part.get("data").and_then(Value::as_str).map(str::to_string),
-                        uri: part.get("uri").and_then(Value::as_str).map(str::to_string),
-                        mime_type: part
-                            .get("mime_type")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                    });
-                }
+        let arr_key = match expected_type {
+            "audio" => "output_audios",
+            "video" => "output_videos",
+            _ => "output_images",
+        };
+        if let Some(items) = body.get(arr_key).and_then(Value::as_array) {
+            for part in items {
+                out.push(ExtractedMedia {
+                    data_b64: part.get("data").and_then(Value::as_str).map(str::to_string),
+                    uri: part.get("uri").and_then(Value::as_str).map(str::to_string),
+                    mime_type: part
+                        .get("mime_type")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
             }
         }
     }
     if out.is_empty() {
-        let key = if expected_type == "video" {
-            "output_video"
-        } else {
-            "output_image"
+        let key = match expected_type {
+            "video" => "output_video",
+            "audio" => "output_audio",
+            _ => "output_image",
         };
         if let Some(obj) = body.get(key).and_then(Value::as_object) {
             out.push(ExtractedMedia {
@@ -1069,6 +1354,52 @@ pub(crate) fn extract_interaction_media(body: &Value, expected_type: &str) -> Ve
         }
     }
     out
+}
+
+/// Extract concatenated model text blocks (e.g. Lyria 4 Song Plan & lyrics) from an Interactions API response.
+pub(crate) fn extract_interaction_text(body: &Value) -> String {
+    let mut parts = Vec::new();
+    let push_txt = |parts: &mut Vec<String>, part: &Value| {
+        if part.get("type").and_then(Value::as_str) == Some("text") {
+            if let Some(t) = part
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(t.to_string());
+            }
+        }
+    };
+    if let Some(steps) = body.get("steps").and_then(Value::as_array) {
+        for step in steps {
+            if step.get("type").and_then(Value::as_str) == Some("model_output") {
+                if let Some(content) = step.get("content").and_then(Value::as_array) {
+                    for part in content {
+                        push_txt(&mut parts, part);
+                    }
+                }
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(outputs) = body.get("outputs").and_then(Value::as_array) {
+            for part in outputs {
+                push_txt(&mut parts, part);
+            }
+        }
+    }
+    if parts.is_empty() {
+        if let Some(t) = body
+            .get("output_text")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(t.to_string());
+        }
+    }
+    parts.join("\n")
 }
 
 #[async_trait]
@@ -1838,5 +2169,57 @@ mod tests {
         assert_eq!(media.len(), 1);
         assert_eq!(media[0].data_b64.as_deref(), Some("AAAA"));
         assert_eq!(media[0].mime_type.as_deref(), Some("video/mp4"));
+    }
+
+    #[test]
+    fn builds_lyria4_payload_with_audio_ref_and_multi_turn_and_extracts_song_plan() {
+        let g = dummy_google();
+        let req = crate::audio_gen::MusicGenerateRequest {
+            model: ModelId::GoogleLyria4,
+            style: "Dark Nordic acid techno with 303 bassline".into(),
+            lyrics: Some("[Intro]\n[Drop]".into()),
+            instrumental: true,
+            duration_s: Some(150.0),
+            bpm: Some(138),
+            key_scale: Some("F# Phrygian".into()),
+            time_signature: Some("4/4".into()),
+            vocal_language: None,
+            n: 1,
+            seed: None,
+            steps: None,
+            thinking: None,
+            reference_audio: Some(MediaRef::Url {
+                url: "data:audio/wav;base64,UklGRg==".into(),
+            }),
+            continue_job: Some("v1_prev_lyria".into()),
+            init_noise_level: None,
+            repaint_start_s: None,
+            repaint_end_s: None,
+            output_format: None,
+        };
+        let payload = g
+            .build_music_generate_payload(&req, Some("v1_prev_lyria"))
+            .unwrap();
+        assert_eq!(payload["model"], "lyria-4");
+        assert_eq!(payload["previous_interaction_id"], "v1_prev_lyria");
+        let arr = payload["input"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["type"], "text");
+        assert!(arr[0]["text"].as_str().unwrap().contains("138 BPM"));
+        assert_eq!(arr[1]["type"], "audio");
+        assert_eq!(arr[1]["mime_type"], "audio/wav");
+
+        let resp = json!({
+            "id": "v1_lyria_99",
+            "status": "completed",
+            "outputs": [
+                { "type": "text", "text": "Song Plan: 138 BPM F# Phrygian\n[Intro] 0:00-0:25" },
+                { "type": "audio", "mime_type": "audio/mpeg", "data": "SUQzBAAA" }
+            ]
+        });
+        let audio = extract_interaction_media(&resp, "audio");
+        assert_eq!(audio.len(), 1);
+        assert_eq!(audio[0].mime_type.as_deref(), Some("audio/mpeg"));
+        assert!(extract_interaction_text(&resp).contains("Song Plan: 138 BPM"));
     }
 }
