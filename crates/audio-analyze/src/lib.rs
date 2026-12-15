@@ -13,6 +13,7 @@ pub mod diagnostics;
 pub mod loudness;
 pub mod spectral;
 pub mod spectrogram;
+pub mod telemetry_track;
 pub mod types;
 
 use std::collections::BTreeMap;
@@ -35,6 +36,9 @@ pub use spectral::{
     analyze_spectrum, bin_onsets_per_bar, compute_tuning_error_cents, SpectralAnalysis,
 };
 pub use spectrogram::{render_spectrogram_png, DEFAULT_SPEC_HEIGHT, DEFAULT_SPEC_WIDTH};
+pub use telemetry_track::{
+    extract_telemetry_from_buffers, extract_telemetry_from_wav, render_project_telemetry_track,
+};
 pub use types::*;
 
 /// Analyze raw stereo `f32` PCM buffers into `MasterAnalysis` + reusable `SpectralAnalysis`.
