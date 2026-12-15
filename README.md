@@ -5,14 +5,14 @@
 <h1>Imaginarium-RS</h1>
 
 <p><strong>A local-first Rust creative studio for humans &amp; AI agents.</strong><br>
-Generate images &amp; cinema video, compose &amp; master music in a pure-Rust AI DAW, run open-weight audio/video models on your own GPUs, render local 3D &amp; motion graphics, and review takes from the couch on your LAN.</p>
+Generate images &amp; cinema video, compose &amp; master music in a pure-Rust AI DAW, perform &amp; render 60 fps audio-reactive GPU visuals + room lighting, run open-weight audio/video models on your own GPUs, and review takes from the couch on your LAN.</p>
 
 <p>
 <img alt="license" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 <img alt="app license" src="https://img.shields.io/badge/native%20app-GPL--3.0-8A2BE2">
-<img alt="rust" src="https://img.shields.io/badge/rust-10%20crates-orange?logo=rust&logoColor=white">
-<img alt="capabilities" src="https://img.shields.io/badge/26%20models%20%C2%B7%2038%20MCP%20tools%20%C2%B7%2020%20synths-22c55e">
-<img alt="spdx" src="https://img.shields.io/badge/audio%20crates-233%2F233%20SPDX%20clean-14b8a6">
+<img alt="rust" src="https://img.shields.io/badge/rust-13%20crates-orange?logo=rust&logoColor=white">
+<img alt="capabilities" src="https://img.shields.io/badge/26%20models%20%C2%B7%2048%20MCP%20tools%20%C2%B7%2020%20synths%20%C2%B7%20Visual%20Forge%20Mk2-22c55e">
+<img alt="spdx" src="https://img.shields.io/badge/headless%20stack-100%25%20permissive%20SPDX-14b8a6">
 </p>
 
 <p>
@@ -20,6 +20,7 @@ Generate images &amp; cinema video, compose &amp; master music in a pure-Rust AI
 <a href="#what-you-can-build">What You Can Build</a> ·
 <a href="#how-it-fits-together">Architecture</a> ·
 <a href="docs/AUDIO_FORGE.md">Audio Forge DAW</a> ·
+<a href="docs/VISUAL_FORGE.md">Visual Forge Mk2</a> ·
 <a href="docs/AGENTS.md">Agent &amp; MCP Guide</a> ·
 <a href="#deep-dives-for-builders--nerds">Nerd Deep-Dives</a>
 </p>
@@ -37,6 +38,7 @@ Whether you're a solo creator opening a browser tab or an autonomous AI agent di
 
 - 🎨 **Studio Images & Cinema Video (Cloud OR Self-Hosted)** — Generate, edit, mask, decompose into RGBA layers, upscale to 8K, lip-sync singing/talking characters (`MiniMax H3`), and animate storyboards across **xAI Grok**, **Google Gemini (Nano Banana 3 & Omni 1.2)**, and **MiniMax H3** (`fal.ai` or self-hosted `vLLM-Omni` via [`ApexRouter-RS`](https://github.com/buckster123/ApexRouter-RS)).
 - 🎛️ **Audio Forge Mk1.2 — A Pure-Rust AI-Native DAW** — The first multiplayer DAW built from the ground up for humans and AI agents to compose together live in the browser (`/ws/audio/{id}`). Ships **20 pure-Rust synthesizers** (from classic analog & 6-op FM to a 256-partial Boids harmonic flock, a 32×32 2D acoustic wave tank, and a 4-gene sub-acoustic DNA cross-breeder), pure-Rust **CLAP** plugin hosting, **Studio Mastering FX**, acoustic **MIR ears**, and a closed-loop **Reference Calibration** engine.
+- 🌌 **Visual Forge Mk2 — Pure-Rust GPU VJ, 60fps Visualizer & AI Video Bridge (`$0` API)** — Built on unified `wgpu 30` + `naga 30` + `vello 0.12` (100% MIT/Apache-2.0). Renders faster-than-realtime **1080p60** audio-reactive visualizers, dual-backend **WebGPU + WebGL2** browser VJ Deck & zero-chrome LAN TV Stage (smooth even on a **Raspberry Pi 5**!), pure-Rust **ISF v2.0** shader transpiler, 4 Post-Human **`SynthAnatomy`** GPU modes, simultaneous **5-pass AI Video Bridge** (`beauty`, `beauty_alpha` WebM, `edges`, `depth`, `flow`), **GPU Evolutionary Look Discovery** (80 genomes in ~104 ms), and native **OSC · Art-Net 4 · sACN · WLED DDP · MIDI** room lighting sync.
 - 🎵 **Open-Weight Commercial Music & SFX (`$0` API)** — Run **MiniMax-Music3**, **[ACE Music](https://acemusic.ai) v1 Flash** (48 kHz lossless up to 10 min on a single 24 GB GPU), **ACE-Step 1.5 / XL** (MIT), and **Stable Audio 3.0** (CPU-capable foley & film scores) straight into your local library.
 - 🎬 **Local 3D, Motion Graphics, Video QA & Mastering (`$0` API)** — Headless **Blender 5.2** 3D worlds & camera/dance guides, offline animated **SVG** overlays, a **3-Stage Hybrid Musical Engine** (beat/breath-locked lip-sync storyboarding), a **3-Tier Video Quality & Motion Gate** (pure-Rust optical flow + optional **V-JEPA 2** physics sidecar + VLM), and zero-drift `ffmpeg` cinema mastering with EBU R128 loudness.
 - 🛋️ **Local LAN Screening Room** — Push audio takes, videos, images, or storyboards straight to a zero-login local web page (`--allow-lan-review-no-auth`) so you can audition candidates on your big living-room speakers or tablet and click approve/comment right back to your agent.
@@ -62,7 +64,7 @@ imaginarium serve --bind 127.0.0.1:8791
 # Open http://127.0.0.1:8791 in your browser (or use --bind 0.0.0.0:8791 --allow-lan-review-no-auth for your home LAN!)
 ```
 
-**Using an AI coding/creative agent?** Point Antigravity CLI, Claude Code, Cursor, Hermes, or ApexOS at the built-in **38-tool MCP server** — no HTTP daemon required:
+**Using an AI coding/creative agent?** Point Antigravity CLI, Claude Code, Cursor, Hermes, or ApexOS at the built-in **48-tool MCP server** — no HTTP daemon required:
 
 ```bash
 imaginarium mcp                                      # local stdio MCP server
@@ -71,16 +73,16 @@ imaginarium mcp --proxy http://192.168.0.10:8791     # or thin edge proxy to you
 
 ---
 
-## Five Ways to Drive It
+## Six Ways to Drive It
 
 | Surface | Best For | How to Open / Use |
 |---|---|---|
 | **Browser Studio+** | Everyday creating, zero install | Open `http://<host>:8791/` — Image, Video, Voice, Open Audio Studio, Craft/Mask, Library, Jobs |
 | **Audio Forge Viewport** | Live human + AI music jamming | Open `http://<host>:8791/#/forge/<project_id>` — real-time WebSocket DAW + 5 interactive synth canvases |
-| **LAN Screening Room** | Big-speaker & tablet A/B review | Open `http://<host>:8791/#/screening/<review_id>` — synced A/B audio/video audition + feedback inbox |
-| **38-Tool MCP Server** | Autonomous AI agents | `imaginarium mcp` (stdio) + plug-and-play multi-file Agent Skills in [`.agents/skills/`](.agents/skills/) |
-| **CLI & HTTP API** | Scripts, pipelines, home labs | `imaginarium <image\|video\|audio\|forge\|blender\|svg\|qa\|review>` · `/v1/*` + `/ws/audio/{id}` |
-| **Native Desktop App** | Kiosk / native Linux UI | Optional Slint binary (`imaginarium-slint`, separate GPL-3.0 package) |
+| **Visual Forge VJ Deck &amp; LAN TV Stage** | Live 60 fps shaders, Pi-5 TVs &amp; room lights | Open `/#/vj/<project_id>` (VJ Deck + Pass Picker + `🧬 Evolve` + `💡 I/O`) or `/#/vj/stage/<project_id>` (zero-chrome TV Stage) |
+| **LAN Screening Room** | Big-speaker &amp; tablet A/B review | Open `http://<host>:8791/#/screening/<review_id>` — synced A/B audio/video audition + feedback inbox |
+| **48-Tool MCP Server** | Autonomous AI agents | `imaginarium mcp` (stdio) + plug-and-play multi-file Agent Skills in [`.agents/skills/`](.agents/skills/) |
+| **CLI, HTTP API &amp; Native App** | Scripts, pipelines, kiosks | `imaginarium <image\|video\|audio\|forge\|visual\|blender\|svg\|qa\|review>` · `/v1/*` + `/ws/{audio,visual}/{id}` · optional Slint app |
 
 ---
 
@@ -91,16 +93,17 @@ One **fat node** holds your keys, local library (`~/.local/share/imaginarium/lib
 ```mermaid
 flowchart LR
     subgraph Clients["Clients (Zero Keys Needed)"]
-        Browser["Browser Studio+ & Audio Forge<br/>Vue 3 · WebSocket"]
-        Screen["LAN Screening Room<br/>Big Speakers / Tablet"]
-        Agent["AI Agents<br/>38-Tool MCP · Skills"]
+        Browser["Browser Studio+, Audio Forge &amp; VJ Deck<br/>Vue 3 · WebGPU/WebGL2 · WebSocket"]
+        Screen["LAN Screening Room &amp; Pi-5 TV Stage<br/>Big Speakers / TV / WLED &amp; DMX"]
+        Agent["AI Agents<br/>48-Tool MCP · Skills"]
         Edge["Edge Node / Slint App"]
     end
 
     subgraph Node["Imaginarium-RS Fat Node (Rust)"]
         API["Axum HTTP + WS :8791<br/>Bearer Auth · Rate Limits"]
         Forge["Audio Forge Mk1.2<br/>20 Synths · MIR · CLAP · Calibration"]
-        Craft["Local Craft & QA ($0)<br/>ffmpeg · Blender 5.2 · SVG · Optical Flow"]
+        Visual["Visual Forge Mk2 (wgpu 30)<br/>WGSL · ISF · Vello · 5-Pass · OSC/DMX"]
+        Craft["Local Craft &amp; QA ($0)<br/>ffmpeg · Blender 5.2 · SVG · Optical Flow"]
         Lib[("Local Library + SQLite<br/>library:{job_id}")]
         Router["Lazy ProviderRouter<br/>26 Registered Models"]
     end
@@ -111,8 +114,8 @@ flowchart LR
     end
 
     Browser & Screen & Agent & Edge --> API
-    API --> Forge & Craft & Router
-    Forge & Craft & Router --> Lib
+    API --> Forge & Visual & Craft & Router
+    Forge & Visual & Craft & Router --> Lib
     Router --> Cloud & Vast
 ```
 
@@ -129,6 +132,14 @@ Built across 5 zero-copyleft Rust crates (`audio-core`, `audio-analyze`, `audio-
 - **Acoustic MIR Ears & Closed-Loop Calibration:** Built-in ITU-R BS.1770-4 LUFS/True Peak, parabolic pitch & harmonicity tuning ear, stem clash detector, Studio Smile mastering (`eq3` + `air_exciter` + `tape_glue` + `master_bus`), and `imaginarium_forge_compare` — letting Audio Forge quantitatively calibrate pure-Rust masters against Suno / Music3 / ACE-Music renders and log every datapoint to `calibration_log.jsonl`.
 - **Deep Guide:** See [`docs/AUDIO_FORGE.md`](docs/AUDIO_FORGE.md) and [`docs/audio-forge/`](docs/audio-forge/).
 
+### 🌌 Visual Forge Mk2 — Pure-Rust GPU VJ, 60fps Visualizer & AI Video Bridge
+Built across 3 zero-copyleft Rust crates (`visual-core`, `visual-engine`, `visual-io` — **100% MIT / Apache-2.0** via `deny.toml` Visual License Firewall):
+- **Unified `wgpu 30` + `naga 30` + `vello 0.12` Engine:** Faster-than-realtime 1080p60 headless MP4 rendering on Vulkan/Metal/DX12 (with automatic `llvmpipe` fallback), 4 original MIT WGSL presets (`obsidian_meridian`, `kinetic_monolith`, `neural_lattice`, `liquid_aurora`), pure-Rust **ISF v2.0** shader transpiler, 4 Post-Human **`SynthAnatomy`** GPU modes (`EigenHeightfield`, `PartialFlock3d`, `AirwaySculpture`, `HyperMatrixNet`), and GPU 2D `vello` vector overlays (`Oscilloscope`, `SpectrumBars`, `RingPulse`, `TextBanner`).
+- **Dual-Backend Browser Stage &amp; Adaptive Audio Punch:** Transpiles live shaders to both **WebGPU WGSL** and **WebGL2 GLSL ES 3.00** (smooth 60 fps even on a Raspberry Pi 5 over plain-HTTP LAN!) over `/ws/visual/{id}`, with per-band `p15..p98` adaptive dynamic contrast for mastered `-5 LUFS` tracks and an automatic **ITU-R BT.1702** Photosensitivity Governor.
+- **5-Pass AI Video Bridge &amp; GPU Look Evolution:** Single-sweep export of `beauty` MP4, `beauty_alpha` VP9 `yuva420p` transparent WebM (ready for `craft_video` overlays!), `edges` (Sobel), `depth` (Z-map), and `flow` (Lucas-Kanade HSV) — plus **GPU Evolutionary Look Discovery** evaluating 80 visual genomes in ~104 ms (`imaginarium_visual_evolve`).
+- **Native Pro VJ &amp; Room Lighting I/O (`visual-io`):** Bidirectional **OSC** (`rosc`), **Art-Net 4** DMX512 (`UDP:6454`), **sACN E1.31** (`UDP:5568`), pure-Rust **WLED DDP** (`UDP:4048`) with one-click GPU dominant-color room lighting sync, CI-safe **MIDI** discovery (`+ --features visual-io/midi`), and zero-chrome LAN TV Stage (+ optional `OMT`/`Syphon`/`Spout2`).
+- **Deep Guide:** See [`docs/VISUAL_FORGE.md`](docs/VISUAL_FORGE.md) and [`docs/VISUAL_FORGE_WIRING_PLAN.md`](docs/VISUAL_FORGE_WIRING_PLAN.md).
+
 ### 🎬 Autonomous Music Videos, Short Films & 3-Tier Video QA
 1. **Track Intake or Creation:** Compose in **Audio Forge**, generate `$0`-API open-weight songs (`minimax-music-3`, `ace-music-v1-flash`, `acestep-1.5-xl`, `stable-audio-3`), or import any MP3/WAV (including from [`Sonus-RS`](https://github.com/buckster123/Sonus-RS)).
 2. **3-Stage Hybrid Musical Engine (`imaginarium_analyze_audio --semantic`):** Combines offline pure-Rust DSP (BPM, downbeats, 50 ms Center/Side vocal-pause VAD) with Gemini Native-Audio direction (`gemini-4-neon`) to emit unbroken stanza-locked `lipsync_blocks` and facial acting cues — never cutting mid-sentence.
@@ -138,7 +149,7 @@ Built across 5 zero-copyleft Rust crates (`audio-core`, `audio-analyze`, `audio-
 
 ### 🧠 Plug-and-Play Multi-File Agent Skills
 Ship ready-to-use progressive-disclosure field manuals in [`.agents/skills/`](.agents/skills/) (compact enough for local 27B models on offline ApexOS nodes):
-- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — core studio routing hub + 7 on-demand manuals (`models-and-params`, `audio-forge`, `open-audio-music-and-sfx`, `character-lock-and-refs`, `minimax-h3-and-self-hosted`, `minimax-h3-prompt-mastery`, `blender-3d-and-v2v`)
+- **[`imaginarium`](.agents/skills/imaginarium/SKILL.md)** — core studio routing hub + 8 on-demand manuals (`models-and-params`, `audio-forge`, `visual-forge`, `open-audio-music-and-sfx`, `character-lock-and-refs`, `minimax-h3-and-self-hosted`, `minimax-h3-prompt-mastery`, `blender-3d-and-v2v`)
 - **[`imaginarium-music-video`](.agents/skills/imaginarium-music-video/SKILL.md)** — end-to-end music video production (Audio Forge / Open Music / Sonus → HME → H3 + Blender + Grok → V-JEPA 2 & contact-sheet QC → `craft_video`)
 - **[`imaginarium-short-film`](.agents/skills/imaginarium-short-film/SKILL.md)** — 5-mode cinema storytelling (talking/lip-synced character shorts, narrated transmissions, 2.5D/3D Blender parallax, surreal latent-space shorts, ambient foley mini-docs)
 
@@ -153,7 +164,7 @@ ln -s "$(pwd)/.agents/skills/imaginarium-short-film" ~/.agents/skills/imaginariu
 
 ## Deep-Dives for Builders & Nerds
 
-Expand any section below for exact models, pricing, CLI recipes, all 38 MCP tools, Audio Forge synth specs, HTTP/WS routes, and security architecture.
+Expand any section below for exact models, pricing, CLI recipes, all 48 MCP tools, Audio Forge &amp; Visual Forge specs, HTTP/WS routes, and security architecture.
 
 <details>
 <summary><strong>📊 Full 26-Model Capability &amp; Cost Matrix</strong> (xAI · Google Gemini · MiniMax H3 · Open Audio · Local TTS)</summary>
@@ -227,6 +238,20 @@ All 5 `audio-*` crates enforce a strict **Commercial License Firewall** via `den
 </details>
 
 <details>
+<summary><strong>🌌 Visual Forge Mk2 Spec</strong> (wgpu 30 · ISF v2.0 · SynthAnatomy · Vello 2D · 5-Pass Bridge · GPU Evolution · OSC/DMX/WLED)</summary>
+
+All 3 `visual-*` crates enforce the **Visual License Firewall** via `deny.toml` (100% MIT / Apache-2.0 / BSD / Zlib / CC0; blocks GPL/AGPL/LGPL, `ableton-link`, `ndi`, `hydra-synth`, `ghost-arcade`, unmaintained `isf`).
+
+- **Built-In MIT Shaders &amp; Transpilers:** 4 WGSL presets (`obsidian_meridian`, `kinetic_monolith`, `neural_lattice`, `liquid_aurora`) + 2 MIT ISF v2.0 presets (`isf_plasma_grid`, `isf_prism_tunnel`) + pure-Rust ISF v2.0 → `naga 30` WGSL transpiler + dual-backend browser bundler (WebGPU WGSL + WebGL2 GLSL ES 3.00).
+- **4 Post-Human `SynthAnatomy` GPU Modes + 8 Probes (`u_probe(0..7)`):** `EigenHeightfield`, `PartialFlock3d`, `AirwaySculpture`, `HyperMatrixNet`.
+- **`vello 0.12` GPU 2D Vector Overlays:** `Oscilloscope`, `SpectrumBars`, `RingPulse`, `TextBanner` (zero-font geometric vector type).
+- **5-Pass Simultaneous AI Video Bridge:** `beauty` (H.264 MP4), `beauty_alpha` (VP9 `yuva420p` `alpha_mode=1` WebM), `edges` (Sobel), `depth` (Z-map), `flow` (Lucas-Kanade HSV) in one GPU sweep.
+- **GPU Evolutionary Look Discovery (`imaginarium_visual_evolve`):** Evaluates 80 visual genomes in ~104 ms on local Vulkan GPU against `VisionTelemetry` targets across all layer kinds.
+- **Pro VJ &amp; Room Lighting I/O (`crates/visual-io`):** Bidirectional OSC (`rosc 0.11`), Art-Net 4 DMX512 (`UDP:6454`), sACN E1.31 (`UDP:5568`), WLED DDP (`UDP:4048`), live GPU dominant-color → Room Lights sync, CI-safe MIDI discovery (`+ --features visual-io/midi`), LAN TV Stage (`/#/vj/stage/:id`), and feature-gated `OMT` / `Syphon` / `Spout2`.
+
+</details>
+
+<details>
 <summary><strong>⌨️ CLI Cookbook</strong> (Images · Video · H3 · Audio Forge · Open Music/SFX · Blender · SVG · Video QA)</summary>
 
 ```bash
@@ -252,6 +277,13 @@ imaginarium forge synths
 imaginarium forge render <project_id> --start-beat 0 --end-beat 256 --analyze --spectrogram
 imaginarium forge compare --seed library:<seed_id> --reference ./suno_cover.wav --target-model suno-v5.5 --audio-weight 0.50
 
+# Visual Forge Mk2 Pure-Rust GPU VJ, 5-Pass AI Video Bridge & Room Lighting ($0)
+imaginarium visual project create "Filth Meridian" --audio library:<track_id> --fps 60 --preset kinetic_monolith
+imaginarium visual evolve <project_id> --target-mood "liquid obsidian neon prism" --apply-best
+imaginarium visual render <project_id> --start 0 --duration 15 --width 1920 --height 1080 --fps 60 --extra-passes beauty_alpha,edges,depth,flow
+imaginarium visual io status
+imaginarium visual io sync-lights <project_id> --time 12.5 --protocol wled_ddp --target 192.168.0.50:4048 --led-count 60
+
 # Open-Weight Music & SFX ($0 API; includes ACE Music — https://acemusic.ai)
 imaginarium audio music --model minimax-music-3 --style "Global Metadata..." --lyrics-file ./lyrics.txt --duration 180 -n 2
 imaginarium audio music --model ace-music-v1-flash --style "Nocturnal UK garage, 134 BPM" --instrumental --bpm 134 --duration 150
@@ -269,9 +301,9 @@ imaginarium audio speak   -t "Signal locked. <short pause> Ready to transmit." -
 </details>
 
 <details>
-<summary><strong>🔌 All 38 MCP Tools &amp; HTTP / WebSocket Surface</strong> (see <code>docs/AGENTS.md</code> &amp; <code>openapi/imaginarium-v1.yaml</code>)</summary>
+<summary><strong>🔌 All 48 MCP Tools &amp; HTTP / WebSocket Surface</strong> (see <code>docs/AGENTS.md</code> &amp; <code>openapi/imaginarium-v1.yaml</code>)</summary>
 
-**MCP Tools (38 total via `imaginarium mcp`):**
+**MCP Tools (48 total via `imaginarium mcp`):**
 - **Discovery &amp; Jobs (5):** `imaginarium_models`, `imaginarium_estimate`, `imaginarium_job_status`, `imaginarium_job_wait`, `imaginarium_jobs_list`
 - **Images (4):** `imaginarium_image_generate`, `imaginarium_image_edit`, `imaginarium_image_decompose`, `imaginarium_image_upscale`
 - **Video &amp; QA (5):** `imaginarium_video_generate`, `imaginarium_video_edit`, `imaginarium_video_extend`, `imaginarium_extract_frame`, `imaginarium_video_qa`
@@ -279,33 +311,37 @@ imaginarium audio speak   -t "Signal locked. <short pause> Ready to transmit." -
 - **Audio, Music, SFX &amp; HME (5):** `imaginarium_speech_generate`, `imaginarium_music_generate`, `imaginarium_sfx_generate`, `imaginarium_analyze_audio`, `imaginarium_slice_audio`
 - **LAN Screening Room (2):** `imaginarium_review_create`, `imaginarium_review_wait`
 - **Audio Forge Mk1.2 Pure-Rust DAW (13):** `imaginarium_forge_project`, `imaginarium_forge_command`, `imaginarium_forge_checkpoint`, `imaginarium_forge_render`, `imaginarium_forge_analyze`, `imaginarium_forge_audition`, `imaginarium_forge_sample`, `imaginarium_forge_synth`, `imaginarium_forge_clap`, `imaginarium_forge_evolve`, `imaginarium_forge_chimera`, `imaginarium_forge_compare`, `imaginarium_forge_events`
+- **Visual Forge Mk2 Pure-Rust GPU VJ &amp; I/O (10):** `imaginarium_visual_project`, `imaginarium_visual_command`, `imaginarium_visual_checkpoint`, `imaginarium_visual_eval_wgsl`, `imaginarium_visual_capture`, `imaginarium_visual_render`, `imaginarium_visual_events`, `imaginarium_visual_isf`, `imaginarium_visual_evolve`, `imaginarium_visual_io`
 
 **HTTP &amp; WebSocket Routes:**
-`GET /health` · `GET /v1/models` · `POST /v1/estimate` · `POST /v1/images/{generations,edits,decompose,upscale}` · `POST /v1/videos/{generations,edits,extensions,extract-frame,qa}` · `POST /v1/audio/{analyze,slice,speech,music,sfx}` · `GET|POST /v1/craft/{video/render,blender/presets,blender/render,svg/presets,svg/render}` · `GET|POST /v1/jobs[/{id}[/wait]]` · `GET|POST /v1/library[/{id}/{content,thumb}|/import]` · `GET|POST|DELETE /v1/reviews[/{id}[/decide|/items/{i}/content]|/events]` · `/v1/audio-forge/*` (28 DAW/Sample/Synth/CLAP/Evolve/Chimera/Compare/Calibration endpoints) · `WS /ws/audio/{id}` · `GET|POST|DELETE /v1/tokens[/{id}]`.
+`GET /health` · `GET /v1/models` · `POST /v1/estimate` · `POST /v1/images/{generations,edits,decompose,upscale}` · `POST /v1/videos/{generations,edits,extensions,extract-frame,qa}` · `POST /v1/audio/{analyze,slice,speech,music,sfx}` · `GET|POST /v1/craft/{video/render,blender/presets,blender/render,svg/presets,svg/render}` · `GET|POST /v1/jobs[/{id}[/wait]]` · `GET|POST /v1/library[/{id}/{content,thumb}|/import]` · `GET|POST|DELETE /v1/reviews[/{id}[/decide|/items/{i}/content]|/events]` · `/v1/audio-forge/*` (28 DAW/Sample/Synth/CLAP/Evolve/Chimera/Compare/Calibration endpoints) · `/v1/visual-forge/*` (projects, commands, checkpoints, presets, shader-bundle, wgsl/eval, isf, capture, render, evolve, events, io/{status,midi,osc,dmx}, sync-lights) · `WS /ws/audio/{id}` · `WS /ws/visual/{id}` · `GET|POST|DELETE /v1/tokens[/{id}]`.
 
 Auth on `/v1/*`: `Authorization: Bearer <token>`, `X-Imaginarium-Token: <token>`, or `?token=<token>` (scopes: `read` · `write` · `admin`). Optional `--allow-lan-review-no-auth` relaxes auth **only** for local RFC1918 Screening Room review routes.
 
 </details>
 
 <details>
-<summary><strong>🧱 Repository Layout (10 Crates), Configuration &amp; Security Posture</strong></summary>
+<summary><strong>🧱 Repository Layout (13 Crates), Configuration &amp; Security Posture</strong></summary>
 
 ```text
 crates/
   audio-core/          # Deterministic 48 kHz Audio Forge engine, duplex command bus, MIDI/WAV, checkpoints
-  audio-analyze/       # Pure-Rust MIR: BS.1770 LUFS/TP, 7-band FFT, pitch/harmonicity, clash & calibration
+  audio-analyze/       # Pure-Rust MIR: BS.1770 LUFS/TP, 7-band FFT, pitch/harmonicity, clash & adaptive telemetry
   audio-sample-forge/  # Non-destructive SampleOp recipes, STFT slicer, signalsmith-stretch, hum-to-MIDI
   audio-synths/        # 20 native pure-Rust synths (Classic, Physical/WDF, Post-Human Tier 1 & 2) + Studio FX
   audio-clap/          # Pure-Rust CLAP plugin scanner & host (clack-host)
-  imaginarium-core/    # MediaProvider, ProviderRouter, 26-model catalog, HME, Blender, SVG, Video QA, Craft
+  visual-core/         # Visual Forge DAG, SignalBinding, ITU-R BT.1702 Photosensitivity Governor, checkpoints
+  visual-engine/       # wgpu 30 + naga 30 + vello 0.12, WGSL/WebGL2 bundler, ISF v2.0, SynthAnatomy, 5-pass, evolve
+  visual-io/           # Native Pro VJ & lighting I/O: OSC, Art-Net 4, sACN E1.31, WLED DDP, MIDI, stage sharing
+  imaginarium-core/    # MediaProvider, ProviderRouter, 26-model catalog, HME, Blender, SVG, Video QA, Craft, Forges
   imaginarium-cli/     # Unified `imaginarium` binary                                         (MIT/Apache-2.0)
-  imaginarium-mcp/     # 38-tool MCP stdio server (+ thin fat-node proxy)                     (MIT/Apache-2.0)
-  imaginarium-server/  # Axum LAN API, WebSocket Forge sync, SSE Screening Room, embedded Vue (MIT/Apache-2.0)
+  imaginarium-mcp/     # 48-tool MCP stdio server (+ thin fat-node proxy)                     (MIT/Apache-2.0)
+  imaginarium-server/  # Axum LAN API, Audio/Visual WS sync, SSE Screening Room, embedded Vue (MIT/Apache-2.0)
   imaginarium-slint/   # Optional native desktop/kiosk app                                    (GPL-3.0-only)
-ui-web/                # Vue 3 Studio+, Audio Forge Multiplayer Viewport & Screening Room (embedded dist/)
+ui-web/                # Vue 3 Studio+, Audio Forge, Visual Forge VJ Deck & Screening Room (embedded dist/)
 openapi/               # imaginarium-v1.yaml HTTP contract
 scripts/               # Headless Vast.ai bootstrappers (Audio Studio, ACE Music Flash, V-JEPA 2 QA, SA3)
-docs/                  # Architecture, Audio Forge, Agent/MCP guide, Multi-Node, Licensing, ApexOS embed
+docs/                  # Architecture, Audio Forge, Visual Forge, Agent/MCP guide, Multi-Node, Licensing, ApexOS
 .agents/skills/        # Portable multi-file Agent Skills (progressive disclosure, 27B-friendly)
 ```
 
@@ -333,7 +369,7 @@ docs/                  # Architecture, Audio Forge, Agent/MCP guide, Multi-Node,
 
 Feature branch off `master` → PR → merge (`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`).
 
-- **Headless stack (`audio-*`, `core`, `cli`, `mcp`, `server`, embedded web UI):** **MIT OR Apache-2.0** (`233/233` audio dependencies verified permissive via `deny.toml`).
+- **Headless stack (`audio-*`, `visual-*`, `core`, `cli`, `mcp`, `server`, embedded web UI):** **MIT OR Apache-2.0** (all Audio Forge &amp; Visual Forge dependencies verified permissive via `deny.toml` — zero GPL/LGPL/AGPL).
 - **Native desktop app (`imaginarium-slint`):** **GPL-3.0-only** (isolated crate, excluded from default workspace members).
 
 See [`docs/LICENSING.md`](docs/LICENSING.md) for details.

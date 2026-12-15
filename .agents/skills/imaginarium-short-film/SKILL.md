@@ -16,7 +16,7 @@ description: >-
 This runbook powers **both talking/lip-synced character cinema AND narrated / surreal / 2.5D–3D short films** — from 30–90s social transmissions for X/YouTube Shorts to 2–5 minute character shorts, motion comics, and mind-melting latent-space ("good slop") cinema.
 
 > **Companion references:**
-> - Base tools, 26-model / 38-tool matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
+> - Base tools, 26-model / 48-tool matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
 > - **Audio Forge Mk1.2** pure-Rust film scoring, sound design &amp; Studio Smile mastering (`$0`): [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & `character_manifest.json`: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync / `Ref2VA` / Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)

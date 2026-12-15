@@ -1,0 +1,132 @@
+# Visual Forge Mk2 — Pure-Rust GPU VJ, Generative Visualizer & AI Video Bridge
+
+> **`wgpu 30` + `naga 30` + `vello 0.12` · Dual-Backend WebGPU/WebGL2 Browser Stage · Pure-Rust ISF v2.0 Transpiler · 4 Post-Human `SynthAnatomy` Modes · 5-Pass AI Video Bridge · GPU Evolutionary Look Discovery · OSC / Art-Net 4 / sACN / WLED DDP / MIDI**
+
+**Visual Forge Mk2** is Imaginarium-RS's built-in, zero-copyleft, 100% pure-Rust real-time GPU synthesizer, multiplayer browser VJ deck, faster-than-realtime 1080p60 visualizer renderer, and multi-pass AI video control bridge — built to pair directly with **Audio Forge Mk1.2** or **any standalone audio track** (Suno, MiniMax-Music3, ACE Music v1 Flash, ACE-Step, or local WAV/MP3).
+
+Like Audio Forge, every primitive — shader layers, audio-reactive signal bindings, custom WGSL & ISF v2.0 code, GPU vector overlays, ITU-R BT.1702 photosensitivity governance, evolutionary look discovery, multi-pass rendering, and room-lighting I/O — flows through one **full-duplex command bus** shared by both the live browser VJ Deck (`/ws/visual/{id}`) and **10 native MCP tools** (`imaginarium_visual_*`).
+
+---
+
+## 1. Architecture & Commercial License Firewall
+
+All three Visual Forge crates (`visual-core`, `visual-engine`, `visual-io`) plus the 5 `audio-*` crates and 4 headless `imaginarium-*` crates are strictly **MIT OR Apache-2.0** and audited via [`deny.toml`](../deny.toml) (blocking GPL/AGPL/LGPL, `ableton-link`, `ndi`, `hydra-synth`, `ghost-arcade`, and unmaintained `isf`):
+
+```text
+crates/
+├── visual-core/     # VisualProject DAG, SignalBinding, PhotosensitivityGovernor (ITU-R BT.1702),
+│                    # DuplexCommandBus (HardLock / SoftGuard), WGSL @param parser, checkpoints
+├── visual-engine/   # Shared wgpu 30 headless GPU renderer, naga 30 WGSL self-healing validator +
+│                    # browser WGSL/WebGL2 GLSL ES 3.00 transpiler, pure-Rust ISF v2.0 transpiler,
+│                    # 4 MIT WGSL presets, 4 Post-Human SynthAnatomy modes, vello 0.12 2D vector
+│                    # overlays, 5-pass AI Video Bridge, GPU Evolutionary Look Discovery
+└── visual-io/       # Native Pro VJ & Room Lighting I/O: bidirectional OSC (rosc), Art-Net 4 DMX512,
+                     # sACN E1.31, WLED DDP (pure Rust), CI-safe MIDI discovery (+ optional midir),
+                     # stage sharing capability surface (LAN TV Stage + feature-gated OMT/Syphon/Spout2)
+```
+
+---
+
+## 2. Quick Start (Browser VJ Deck, LAN TV Stage, CLI & MCP)
+
+```bash
+# 1. Start the LAN Studio (add --allow-lan-review-no-auth for Pi-5 / TV / couch access)
+imaginarium serve --bind 0.0.0.0:8792 --allow-localhost-no-auth --allow-lan-review-no-auth
+
+# 2. Create a Visual Forge project bound to any library audio track (or Audio Forge project!)
+imaginarium visual project create "Filth Meridian" --audio library:<audio_job_id> --fps 60 --preset obsidian_meridian
+
+# 3. Open the live 60fps multiplayer VJ Deck or zero-chrome LAN TV Stage:
+#    VJ Deck:      http://<host>:8792/#/vj/<project_id>
+#    LAN TV Stage: http://<host>:8792/#/vj/stage/<project_id>   (works even on Raspberry Pi 5 over HTTP!)
+
+# 4. Evolve 80 GPU visual looks in ~104 ms and apply the winner:
+imaginarium visual evolve <project_id> --target-mood "liquid obsidian neon prism" --apply-best
+
+# 5. Render 1080p60 MP4 (or simultaneous 5-pass AI Video Bridge!) straight into library:{job_id}:
+imaginarium visual render <project_id> --start 0 --duration 15 --width 1920 --height 1080 --fps 60
+imaginarium visual render <project_id> --start 0 --duration 8 --width 1280 --height 720 --fps 24 \
+  --extra-passes beauty_alpha,edges,depth,flow
+```
+
+---
+
+## 3. Built-In Shaders, ISF v2.0 Transpiler, SynthAnatomy & Vello 2D
+
+### 4 Original MIT WGSL Presets (`crates/visual-engine/src/presets.rs`)
+- **`obsidian_meridian`** — Dark basalt monolith prism with audio-reactive refraction rings & liquid specular ridges.
+- **`kinetic_monolith`** — High-contrast geometric tunnel with sub-bass thrust, transient strobe clamping, and chromatic fracture.
+- **`neural_lattice`** — Glowing 3D interference web that blooms on mids/highs and lookahead energy surges.
+- **`liquid_aurora`** — Flowing organic aurora ribbons with ping-pong feedback trails and spectral hue drift.
+
+### Pure-Rust ISF v2.0 Shader Transpiler (`imaginarium_visual_isf`)
+Import any standard Interactive Shader Format (`.fs`) shader with a `/*{ ... }*/` JSON metadata block — Visual Forge parses `INPUTS`, injects compatibility uniforms, and transpiles GLSL → validated WGSL via `naga 30` (`glsl-in` → `wgsl-out`) in pure Rust with zero Python or C++ dependencies. Ships 2 built-in MIT ISF presets (`isf_plasma_grid`, `isf_prism_tunnel`).
+
+### 4 Post-Human `SynthAnatomy` GPU Modes + 8 Telemetry Probes
+Directly visualizes Audio Forge's Post-Human synths (or any standalone audio track's spectral/probe envelope via `u_probe(0..7)`):
+- **`EigenHeightfield`** — 3D displaced acoustic wave-equation topography driven by `eigen_mesh` ripple grids & bass energy.
+- **`PartialFlock3d`** — Living 256-particle harmonic Boids swarm pulsing with spectral centroids & transient hits.
+- **`AirwaySculpture`** — Sculpted vocal-tract formant rings reacting to `airway_vox` vowel envelopes & midrange vocals.
+- **`HyperMatrixNet`** — Glowing 128-parameter evolutionary matrix lattice driven by `hyper_matrix` probes.
+
+### `vello 0.12` GPU 2D Vector Overlays
+Hardware-accelerated 2D vector layers composited directly over any 3D/WGSL shader pass:
+- **`Oscilloscope`** · **`SpectrumBars`** · **`RingPulse`** · **`TextBanner`** (zero-font geometric vector typography for instant artist/track cards).
+
+---
+
+## 4. Dual-Backend Browser Stage & Universal Audio Reactivity
+
+- **Dual-Backend `naga 30` Browser Shader Bundler:** Every project compiles its active shader layer into **both** raw WGSL (WebGPU) and `#version 300 es` WebGL2 GLSL ES 3.00 (with vertically aligned ping-pong FBO UVs) — delivering smooth 60 fps live playback over plain-HTTP LAN even on a **Raspberry Pi 5** or smart TV browser.
+- **Per-Band Adaptive Dynamic Contrast (`crates/audio-analyze/src/telemetry_track.rs`):** Brick-walled mastered tracks (`-5 LUFS` Suno / dubstep / EDM) normally saturate raw FFT meters. Visual Forge normalizes every frequency band across a sliding `p15..p98` percentile window plus transient onset punch so drops, hats, and wobbles visibly pump across `0.05..1.0`.
+- **ITU-R BT.1702 / WCAG 2.3.1 Photosensitivity Governor:** Monitors frame-to-frame luminance delta and flash cadence on the GPU/host seam, clamping unsafe strobe spikes automatically.
+
+---
+
+## 5. Multi-Pass AI Video Bridge & GPU Evolutionary Look Discovery
+
+### Simultaneous 5-Pass Render (`imaginarium_visual_render(..., extra_passes: [...])`)
+In **one single GPU pass sweep** on the shared `wgpu 30` device (`HeadlessVisualRenderer::with_shared`), Visual Forge exports up to **5 synchronized library assets**:
+
+| Pass | Format | Downstream Use |
+|---|---|---|
+| `beauty` | H.264 `yuv420p` MP4 | Direct release visualizer / B-roll segment |
+| `beauty_alpha` | VP9 `yuva420p` (`alpha_mode=1`) WebM | Transparent reactive HUD/aura overlay inside `imaginarium_craft_video` `image_overlays` |
+| `edges` | Sobel luminance edge map MP4 | Structure / line-art conditioning for V2V / ControlNet / `Ref2VA` |
+| `depth` | Radial/luminance Z-depth map MP4 | Depth-guided AI video restyling & parallax compositing |
+| `flow` | Lucas-Kanade HSV optical flow MP4 | Motion-vector transfer & camera/warp guidance |
+
+### GPU Evolutionary Look Discovery (`imaginarium_visual_evolve`)
+Evaluates **80+ shader/color/motion genomes in ~104 ms** on local Vulkan GPU (AMD Radeon 840M) against target aesthetic metrics (`luminance`, `saturation`, `contrast`, `edge_density`, `dominant_hue`, mood presets) — returning top ranked candidates with preview PNGs and one-click `--apply-best` mutation (works across all layer types, including `SynthAnatomy` via uniform overrides!).
+
+---
+
+## 6. Native Pro VJ Protocols & Room Lighting (`crates/visual-io`)
+
+| Protocol | Transport / Crate | License | Usage |
+|---|---|---|---|
+| **OSC** | UDP (`rosc 0.11`) | MIT/Apache-2.0 | Bidirectional `/visual/param`, `/visual/cue` & custom outbound OSC messages |
+| **Art-Net 4** | UDP:6454 (`artnet_protocol 0.4`) | MIT | 512-channel DMX512 universes (unicast & broadcast) |
+| **sACN E1.31** | UDP:5568 (`sacn 0.12`) | MIT/Apache-2.0 | Multi-universe ANSI E1.31 stage lighting |
+| **WLED DDP** | UDP:4048 (pure Rust) | MIT/Apache-2.0 | Zero-latency smart RGB LED strip sync (`0x41` DDP PUSH) |
+| **MIDI** | Linux rawmidi default + `--features visual-io/midi` (`midir 0.11`) | MIT | Controller discovery & CC → `VisualCommand` parameter mapping |
+| **Stage Sharing** | Live LAN TV Stage (`/#/vj/stage/:id`) + optional `OMT`, `Syphon` (macOS), `Spout2` (Windows) | MIT/Apache-2.0 | Broadcast 60 fps canvas to TVs, Pi-5s, Resolume, OBS, or TouchDesigner |
+
+**GPU → Room Lights Sync (`imaginarium visual io sync-lights` / `POST /v1/visual-forge/projects/{id}/sync-lights`):** Renders a live frame at `time_sec`, extracts the frame's dominant RGB color via `VisionTelemetry`, and pushes synchronized lighting packets directly to your WLED strip, Art-Net 4 fixtures, or sACN rig.
+
+---
+
+## 7. All 10 Visual Forge MCP Tools (`imaginarium mcp`)
+
+| Tool | Purpose |
+|---|---|
+| `imaginarium_visual_project` | Create, get, or list Visual Forge GPU projects (bind Audio Forge project or any `library:{job_id}` audio track) |
+| `imaginarium_visual_command` | Dispatch ordered `VisualCommand` mutations (layers, presets, WGSL source, params, signal bindings, vector overlays, blend modes, lock modes) |
+| `imaginarium_visual_checkpoint` | Create, list, or rollback atomic visual project checkpoints |
+| `imaginarium_visual_eval_wgsl` | Compile & validate custom WGSL via `naga 30` with exact user line numbers for self-healing shader authoring |
+| `imaginarium_visual_capture` | Render a single GPU frame PNG + `VisionTelemetry` (luminance, dominant RGB/hex, edge density, flash safety) |
+| `imaginarium_visual_render` | Faster-than-realtime headless GPU MP4 render + optional simultaneous 5-pass AI Video Bridge (`beauty_alpha`, `edges`, `depth`, `flow`) → `library:{job_id}` |
+| `imaginarium_visual_events` | Read/drain full-duplex `VisualDuplexEvent` stream (human VJ Deck slider/toggle gestures, lock changes, checkpoints) |
+| `imaginarium_visual_isf` | List built-in MIT ISF presets, transpile ISF v2.0 `.fs` shaders to WGSL via `naga 30`, or apply directly to a layer |
+| `imaginarium_visual_evolve` | GPU Evolutionary Look Discovery — evaluate 80+ visual genomes in ~104 ms, score with `VisionTelemetry`, optionally apply winner |
+| `imaginarium_visual_io` | Pro VJ & Room Lighting I/O: `status`, `midi_devices`, `send_osc`, `send_dmx` (`artnet`/`sacn`/`wled_ddp`), and `sync_project_lights` |

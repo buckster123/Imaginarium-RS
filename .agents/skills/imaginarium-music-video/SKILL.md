@@ -15,8 +15,9 @@ description: >-
 This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a **phrase- & beat-locked, lip-synced, visually coherent, EBU R128-mastered cinema music video** using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
 
 > **Companion references (load on demand):**
-> - Base studio rules & 26-model / 38-tool matrix: **`imaginarium`** skill
+> - Base studio rules & 26-model / 48-tool matrix: **`imaginarium`** skill
 > - **Audio Forge Mk1.2** pure-Rust DAW seed composition, Studio Smile mastering, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` hybrid covers: [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
+> - **Visual Forge Mk2** `$0` GPU 1080p60 visualizers, GPU Look Evolution, `SynthAnatomy` / ISF v2.0, transparent `beauty_alpha` WebM overlays &amp; 5-pass AI Video Bridge (`edges`/`depth`/`flow`): [`imaginarium/references/visual-forge.md`](../imaginarium/references/visual-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & Minimal Slot-Packing: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting (`fully_copy` 1:1 verbatim audio reuse, Template D dance/orbit, `<d>[English] ...</d>`, lip-lock & camera grammar): [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
@@ -29,10 +30,11 @@ This runbook captures the proven end-to-end pipeline for turning a song idea (or
 ## Pipeline Overview
 
 ```
-Stage 0: Track (Sonus MCP compose OR import existing MP3/WAV)
-   └─ Stage 1: 3-Stage Hybrid Musical Engine (imaginarium_analyze_audio --semantic --lyrics)
+Stage 0: Track (Sonus MCP / Audio Forge / Open Music OR import existing MP3/WAV)
+   ├─ Fast-Track ($0 GPU Visualizer / X Drop): Visual Forge Mk2 (`imaginarium_visual_project` → `evolve` → `render` 1080p60 + `craft_video`)
+   └─ Full Cinema Pipeline: Stage 1 HME (`imaginarium_analyze_audio --semantic --lyrics`)
         └─ Stage 2: Visual Bible + Emotional Expression Reference Kit (NB3 plates, matching AR)
-             └─ Stage 3: Hybrid Video Render (H3 Lip-Sync/Ref2VA + sequential Blender V2V + Grok B-roll)
+             └─ Stage 3: Hybrid Video Render (H3 Lip-Sync/Ref2VA + Visual Forge 5-Pass/Overlays + sequential Blender V2V + Grok B-roll)
                   └─ Stage 4: Visual Contact-Sheet QC & Edge-to-Edge Pre-Crop (catch drift/bars)
                        └─ Stage 5: Zero-Drift Craft Assembly (craft_video + style.default_transition)
                             └─ Stage 6: Stream QC (ffprobe) & Final Delivery

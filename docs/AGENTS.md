@@ -1,8 +1,8 @@
-# Agent Integration &amp; 38-Tool MCP Reference
+# Agent Integration &amp; 48-Tool MCP Reference
 
 ## Antigravity CLI / Claude Code / Cursor MCP JSON
 
-Local fat node (configure only the provider keys / self-hosted URLs you use — Audio Forge, local Blender/SVG, Tier-0 Video QA, and LAN Screening Room need **zero** API keys):
+Local fat node (configure only the provider keys / self-hosted URLs you use — Audio Forge, Visual Forge Mk2, local Blender/SVG, Tier-0 Video QA, and LAN Screening Room need **zero** API keys):
 
 ```json
 {
@@ -60,7 +60,7 @@ restart = "always"
 
 ---
 
-## All 38 MCP Tools
+## All 48 MCP Tools
 
 ### Discovery, Spend &amp; Jobs (5)
 
@@ -135,12 +135,28 @@ restart = "always"
 | `imaginarium_forge_compare` | Mk1.2 seed-vs-reference acoustic X-ray (7-band + LUFS + LRA + width deltas, auto `eq3`/`air_exciter` recs) + persistent `calibration_log.jsonl` |
 | `imaginarium_forge_events` | Read/drain full-duplex `DuplexEvents` (human knob nudges in the Vue viewport, lock changes, checkpoints) |
 
+### Visual Forge Mk2 Pure-Rust GPU VJ, 5-Pass Bridge &amp; Pro I/O (10 — `$0`)
+
+| Tool | Purpose |
+|---|---|
+| `imaginarium_visual_project` | Create, inspect, or list Visual Forge GPU projects bound to any `library:{job_id}` audio track or Audio Forge project |
+| `imaginarium_visual_command` | Dispatch ordered `VisualCommand` mutations (layers, presets, WGSL source, params, signal bindings, `SynthAnatomy`, `vello` overlays, locks) on the full-duplex bus |
+| `imaginarium_visual_checkpoint` | Create, list, or rollback atomic visual project checkpoints |
+| `imaginarium_visual_eval_wgsl` | Compile &amp; validate custom WGSL against `naga 30` with exact user line numbers for self-healing shader authoring |
+| `imaginarium_visual_capture` | Render a single GPU frame PNG + `VisionTelemetry` (luminance, dominant RGB/hex, saturation, edge density, flash safety) |
+| `imaginarium_visual_render` | Faster-than-realtime headless GPU MP4 render + simultaneous 5-pass AI Video Bridge (`beauty_alpha` WebM, `edges`, `depth`, `flow`) → `library:{job_id}` |
+| `imaginarium_visual_events` | Read/drain full-duplex `VisualDuplexEvent` stream (human VJ Deck slider/toggle gestures, lock changes, checkpoints) |
+| `imaginarium_visual_isf` | List built-in MIT ISF v2.0 presets, transpile custom ISF `.fs` shaders to WGSL via pure-Rust `naga 30`, or apply to a layer |
+| `imaginarium_visual_evolve` | GPU Evolutionary Look Discovery — evaluate 80+ visual genomes in ~104 ms against `VisionTelemetry` targets &amp; optionally apply the winner |
+| `imaginarium_visual_io` | Pro VJ &amp; Room Lighting I/O: `status`, `midi_devices`, `send_osc`, `send_dmx` (`artnet`/`sacn`/`wled_ddp`), and live GPU → Room Lights `sync_project_lights` |
+
 ---
 
 ## Battle-Tested Agent Tips
 
 - **Audio Forge Studio Smile Mastering:** Prefer a split master chain (`eq3` → `air_exciter` → gentle `tape_glue` @ `drive=0.18`) over heavy `master_bus` drive so dynamic crest stays wide and bass/air sit in modern mastering pockets.
 - **Audio Forge → AI Vocal Covers ("Guide-Vocal Baton" &amp; `audioWeight`):** Place a clean single-line melodic guide synth in `350–2000 Hz` wherever you want the AI singer to sing, scoop backing pads out of `500–2k Hz`, and drop the guide line during instrumental breaks. On Suno V5.5 `upload_cover`, **never exceed `audioWeight = 0.85`** (`0.90` hits Suno's catalog fingerprint wall); use `0.30–0.50` for musical/vocal balance or `0.70–0.85` for maximum beat/groove lock.
+- **Visual Forge Mk2 Shaders &amp; 5-Pass Bridge:** Validate custom WGSL with `imaginarium_visual_eval_wgsl` first (using `u.time_beat_bpm_gain`, `u.res_lookahead`, `u.bands_0_3`, `u.bands_4_6_peak`, `param(i)`, `u_probe(i)` — never multiply `atan2` by non-integers!). Run `imaginarium_visual_evolve` (~104 ms) to lock a punchy look before full-length rendering, and pass `extra_passes: ["beauty_alpha", "edges", "depth", "flow"]` to get transparent WebM overlays &amp; V2V control guides in one GPU sweep.
 - **Parallel vs. Sequential Discipline:** Launch cloud video waves with `no_wait: true` (4–6 concurrent); run local `imaginarium_craft_blender` strictly **one at a time (`wait: true`)**.
 - **Video QA Before Mastering:** Run `imaginarium_video_qa` (at `$0` Tier-0 optical flow, plus Tier-1 V-JEPA 2 when GPU is warm) before tearing down Vast.ai or calling `craft_video`, so freezes/jumps/drifted orbits are caught while re-rolling is cheap.
 - **Token Hygiene:** Always pass `library:{job_id}` (or `library:{job_id}#n`) instead of base64 blobs, and always pass real JSON numbers/booleans for numeric/bool tool arguments.
@@ -149,6 +165,6 @@ restart = "always"
 
 Three progressive-disclosure multi-file skills (compact enough for local 27B models on offline ApexOS nodes) live in [`.agents/skills/`](../.agents/skills/):
 
-- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ 7 targeted manuals in `references/`: `models-and-params.md`, `audio-forge.md`, `open-audio-music-and-sfx.md`, `character-lock-and-refs.md`, `minimax-h3-and-self-hosted.md`, `minimax-h3-prompt-mastery.md`, `blender-3d-and-v2v.md`)
+- **[`imaginarium`](../.agents/skills/imaginarium/SKILL.md)** (+ 8 targeted manuals in `references/`: `models-and-params.md`, `audio-forge.md`, `visual-forge.md`, `open-audio-music-and-sfx.md`, `character-lock-and-refs.md`, `minimax-h3-and-self-hosted.md`, `minimax-h3-prompt-mastery.md`, `blender-3d-and-v2v.md`)
 - **[`imaginarium-music-video`](../.agents/skills/imaginarium-music-video/SKILL.md)** (+ `references/timeline-cookbook.md`)
 - **[`imaginarium-short-film`](../.agents/skills/imaginarium-short-film/SKILL.md)** (+ `references/short-film-cookbook.md`)
