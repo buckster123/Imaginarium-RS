@@ -15,7 +15,7 @@ Use **Visual Forge Mk2** whenever you need `$0`-API audio-reactive 1080p60 visua
 | `imaginarium_visual_capture` | `project_id`, `time_sec`, `width`, `height` — renders PNG + `VisionTelemetry` (`mean_luma`, `dominant_hex`, `edge_density`, `saturation`, photosensitivity check) |
 | `imaginarium_visual_render` | `project_id`, `start_sec`, `duration_sec`, `width`, `height`, `fps`, `extra_passes: ["beauty_alpha", "edges", "depth", "flow"]` → pipes raw frames into `ffmpeg` → `library:{job_id}` (+ per-pass library jobs!) |
 | `imaginarium_visual_events` | `project_id`, `since_seq` — reads human VJ Deck gestures from `/ws/visual/{id}` |
-| `imaginarium_visual_isf` | `action: "list_presets" \| "transpile" \| "apply"`, `isf_source` or `preset_id` (`isf_plasma_grid`, `isf_prism_tunnel`) |
+| `imaginarium_visual_isf` | `action: "list_presets" \| "transpile" \| "apply"`, `isf_source` or `preset_id` (`isf_chromatic_vortex`, `isf_plasma_lattice`) |
 | `imaginarium_visual_evolve` | `project_id`, `time_sec`, `population` (default `80`), `seed`, `target_mood` / metric targets, `apply_best: true\|false` (~104 ms on Radeon 840M!) |
 | `imaginarium_visual_io` | `action: "status" \| "midi_devices" \| "send_osc" \| "send_dmx" \| "sync_project_lights"`, `protocol: "artnet" \| "sacn" \| "wled_ddp"`, `target: "ip:port"`, `universe`, `channels`, `led_count` |
 
@@ -24,11 +24,11 @@ Use **Visual Forge Mk2** whenever you need `$0`-API audio-reactive 1080p60 visua
 ## 2. Built-In Presets, SynthAnatomy Modes & Vector Overlays
 
 - **4 Built-In MIT WGSL Presets:**
-  - `obsidian_meridian` — dark basalt monolith prism + specular acoustic rings
-  - `kinetic_monolith` — high-energy geometric tunnel + sub-bass thrust & chromatic fracture
-  - `neural_lattice` — 3D glowing interference lattice reacting to mids/highs & lookahead
-  - `liquid_aurora` — organic flowing liquid-neon ribbons with ping-pong feedback trails
-- **2 Built-In MIT ISF v2.0 Presets:** `isf_plasma_grid`, `isf_prism_tunnel` (plus any custom ISF v2.0 `.fs` shader transpiled on the fly via `imaginarium_visual_isf`).
+  - `obsidian_meridian` — obsidian, brushed-gold & cyan 5-limit harmonic rings orbiting a pulsing crystalline SDF core
+  - `liquid_chrome_wave` — 3D raymarched liquid-obsidian & molten-copper wave horizon displaced by sub/bass/mid
+  - `aurora_ribbon` — luminous Nordic aurora silk curtains with silky ping-pong persistence trails
+  - `cyber_sub_reactor` — high-voltage industrial hexagonal tunnel & seismic sub-bass shockwave core
+- **2 Built-In MIT ISF v2.0 Presets:** `isf_chromatic_vortex`, `isf_plasma_lattice` (plus any custom ISF v2.0 `.fs` shader using `TIME`, `RENDERSIZE`, `AUDIO_SUB`, `AUDIO_BASS`, `AUDIO_MID`, `AUDIO_PRESENCE`, `AUDIO_AIR`, `DROP_URGENCY`, `EXPOSURE_GAIN` transpiled on the fly via `imaginarium_visual_isf`).
 - **4 Post-Human `SynthAnatomy` GPU Modes:**
   - `EigenHeightfield` (3D acoustic wave topography)
   - `PartialFlock3d` (living 256-particle harmonic Boids swarm)
@@ -47,6 +47,7 @@ Every custom WGSL fragment body receives the built-in `FrameUniforms` (`u`) and 
 - **`u.bands_4_6_peak`**: `[upper_mid, presence, brilliance, master_peak]`
 - **`u.probes_0_3` / `u.probes_4_7`** or helper **`u_probe(i)`** (`i: 0..7`): SynthAnatomy / Audio Forge telemetry probes
 - **`param(i)`** (`i: 0..15`): layer parameter slot mapped via `@param name min max default` annotations!
+- **Built-in WGSL convenience helpers:** `u_time()`, `u_beat()`, `u_bpm()`, `u_gain()`, `u_res()`, `u_drop_urgency()`, `u_energy_delta()`, `u_sub()`, `u_bass()`, `u_low_mid()`, `u_mid()`, `u_upper_mid()`, `u_presence()`, `u_air()`, `u_peak()`, `u_probe(idx)`, `param(idx)` (and note wgpu `in.uv.y = 0.0` is TOP — flip `-(uv.y * 2.0 - 1.0)` for sky-up horizons!).
 - **Seam-Free Polar Math Invariant:** Never multiply `atan2(p.y, p.x)` by a non-integer (like `0.5`) inside `sin`/`cos` or UV lookup — that introduces a hard horizontal branch-cut seam at `±π`. Use integer multiples (`atan2(p.y, p.x) * 2.0`) or `vec2` direction cosines!
 - **Always validate first** with `imaginarium_visual_eval_wgsl` before mutating a project, and inspect one frame with `imaginarium_visual_capture` before launching a full-track render.
 
@@ -56,7 +57,7 @@ Every custom WGSL fragment body receives the built-in `FrameUniforms` (`u`) and 
 
 ### Recipe A: Instant `$0` High-Impact Visualizer for Any Song (Dubstep / Electronica / X Drops)
 1. Ensure track is in library (`library:<audio_job_id>` — from Suno, Audio Forge, Music3, or `imaginarium_import_media`).
-2. `imaginarium_visual_project(action: "create", name: "...", audio_source: "library:<audio_job_id>", width: 1280, height: 720, fps: 60, preset: "kinetic_monolith")` (or `obsidian_meridian` / `liquid_aurora` / `SynthAnatomy`).
+2. `imaginarium_visual_project(action: "create", name: "...", audio_source: "library:<audio_job_id>", width: 1280, height: 720, fps: 60, preset: "cyber_sub_reactor")` (or `obsidian_meridian` / `aurora_ribbon` / `liquid_chrome_wave` / `SynthAnatomy`).
 3. **Evolve the look in ~104 ms:** `imaginarium_visual_evolve(project_id, time_sec: <drop_s>, population: 80, apply_best: true)` to dial in high-contrast, saturated, punchy visual DNA without manual slider guessing.
 4. **Inspect one peak frame:** `imaginarium_visual_capture(project_id, time_sec: <drop_s>)` and verify `VisionTelemetry` (`mean_luma`, `saturation`, `edge_density`, photosensitivity safety).
 5. **Render full clip or teaser** (`imaginarium_visual_render` at `1080p60` or `720p60`), then optionally mux with `imaginarium_craft_video` (for intro title card, `TextBanner` / SVG lower-third, fade-out, and EBU R128 loudness) and publish to the LAN Screening Room (`imaginarium_review_create`).

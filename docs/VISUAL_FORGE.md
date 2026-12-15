@@ -54,13 +54,13 @@ imaginarium visual render <project_id> --start 0 --duration 8 --width 1280 --hei
 ## 3. Built-In Shaders, ISF v2.0 Transpiler, SynthAnatomy & Vello 2D
 
 ### 4 Original MIT WGSL Presets (`crates/visual-engine/src/presets.rs`)
-- **`obsidian_meridian`** — Dark basalt monolith prism with audio-reactive refraction rings & liquid specular ridges.
-- **`kinetic_monolith`** — High-contrast geometric tunnel with sub-bass thrust, transient strobe clamping, and chromatic fracture.
-- **`neural_lattice`** — Glowing 3D interference web that blooms on mids/highs and lookahead energy surges.
-- **`liquid_aurora`** — Flowing organic aurora ribbons with ping-pong feedback trails and spectral hue drift.
+- **`obsidian_meridian`** — Rotating obsidian, brushed-gold & cyan 5-limit harmonic rings orbiting a crystalline SDF core with retrocausal drop FOV pull.
+- **`liquid_chrome_wave`** — 3D raymarched liquid-obsidian & molten-copper wave horizon displaced by live sub/bass/mid harmonic interference.
+- **`aurora_ribbon`** — Luminous Nordic aurora silk curtains flowing with mid/presence/air bands and silky ping-pong persistence trails.
+- **`cyber_sub_reactor`** — High-voltage industrial hexagonal tunnel & seismic sub-bass shockwave core pulsing molten copper & electric cyan.
 
 ### Pure-Rust ISF v2.0 Shader Transpiler (`imaginarium_visual_isf`)
-Import any standard Interactive Shader Format (`.fs`) shader with a `/*{ ... }*/` JSON metadata block — Visual Forge parses `INPUTS`, injects compatibility uniforms, and transpiles GLSL → validated WGSL via `naga 30` (`glsl-in` → `wgsl-out`) in pure Rust with zero Python or C++ dependencies. Ships 2 built-in MIT ISF presets (`isf_plasma_grid`, `isf_prism_tunnel`).
+Import any standard Interactive Shader Format (`.fs`) shader with a `/*{ ... }*/` JSON metadata block — Visual Forge parses `INPUTS`, injects compatibility uniforms (`AUDIO_SUB`, `AUDIO_BASS`, `AUDIO_MID`, `AUDIO_PRESENCE`, `AUDIO_AIR`, `DROP_URGENCY`, `EXPOSURE_GAIN`), and transpiles GLSL → validated WGSL via `naga 30` (`glsl-in` → `wgsl-out`) in pure Rust with zero Python or C++ dependencies. Ships 2 built-in MIT ISF presets (`isf_chromatic_vortex`, `isf_plasma_lattice`).
 
 ### 4 Post-Human `SynthAnatomy` GPU Modes + 8 Telemetry Probes
 Directly visualizes Audio Forge's Post-Human synths (or any standalone audio track's spectral/probe envelope via `u_probe(0..7)`):
