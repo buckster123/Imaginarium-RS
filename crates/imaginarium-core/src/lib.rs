@@ -5,6 +5,8 @@ pub use audio_clap;
 pub use audio_core;
 pub use audio_sample_forge;
 pub use audio_synths;
+pub use visual_core;
+pub use visual_engine;
 
 pub mod audio_analysis;
 pub mod audio_forge;
@@ -32,6 +34,7 @@ pub mod svg_render;
 pub mod tokens;
 pub mod types;
 pub mod video_qa;
+pub mod visual_forge;
 
 pub use audio_forge::{
     analyze_audio_source_to_library, analyze_project_to_library, audition_track_to_library,
@@ -87,6 +90,15 @@ pub use types::*;
 pub use video_qa::{
     detect_video_qa_capability, resolve_local_or_library_video, run_video_qa, QaAction,
     VideoQaCapability, VideoQaReport, VideoQaRequest,
+};
+pub use visual_forge::{
+    open_visual_store, visual_apply_commands, visual_capture_frame_to_library,
+    visual_checkpoint_create, visual_checkpoint_list, visual_checkpoint_rollback,
+    visual_create_project, visual_eval_wgsl_on_layer, visual_get_project, visual_list_presets,
+    visual_list_projects, visual_read_events, visual_render_clip_to_library,
+    VisualCaptureLibraryResult, VisualCaptureRequest, VisualCommandsResult,
+    VisualCreateProjectRequest, VisualEvalWgslResult, VisualRenderLibraryResult,
+    VisualRenderRequest,
 };
 
 /// Crate / product version (workspace package version).

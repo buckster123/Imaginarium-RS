@@ -82,6 +82,9 @@ enum Commands {
     /// Audio Forge (deterministic 48 kHz Rust Audio OS, sampler, MIDI & stems, $0)
     #[command(subcommand)]
     Forge(ForgeCmd),
+    /// Visual Forge Mk2 (pure-Rust wgpu 30 + naga 30 audio-reactive GPU shaders & MP4 renders, $0)
+    #[command(subcommand)]
+    Visual(VisualCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -672,6 +675,104 @@ enum AudioCmd {
         /// Inpainting window end (seconds)
         #[arg(long)]
         inpaint_end: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum VisualCmd {
+    /// List built-in MIT/Apache-2.0 WGSL showcase presets
+    Presets {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new Visual Forge project
+    New {
+        name: String,
+        #[arg(long, default_value_t = 1920)]
+        width: u32,
+        #[arg(long, default_value_t = 1080)]
+        height: u32,
+        #[arg(long, default_value_t = 60)]
+        fps: u32,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Initial built-in WGSL preset on layer 'bg' (obsidian_meridian, liquid_chrome_wave, aurora_ribbon, cyber_sub_reactor, or none)
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        audio_project: Option<String>,
+        #[arg(long)]
+        audio_source: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Visual Forge projects
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Print full JSON state of a Visual Forge project
+    State { project_id: String },
+    /// Validate WGSL via naga 30 and hot-swap onto a visual layer
+    EvalWgsl {
+        project_id: String,
+        /// Path to a .wgsl shader file
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long, default_value = "bg")]
+        layer: String,
+        #[arg(long, default_value = "fs_main")]
+        entry: String,
+        #[arg(long, default_value_t = 1)]
+        feedback_taps: u8,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Capture a single headless GPU frame + VisionTelemetry PNG into library:{job_id}
+    Capture {
+        project_id: String,
+        #[arg(long, default_value_t = 2.0)]
+        time: f32,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long)]
+        audio_project: Option<String>,
+        #[arg(long)]
+        audio_source: Option<String>,
+        #[arg(long)]
+        bpm: Option<f64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render a deterministic audio-reactive H.264 MP4 clip on GPU into library:{job_id}
+    Render {
+        project_id: String,
+        #[arg(long)]
+        audio_project: Option<String>,
+        #[arg(long)]
+        audio_source: Option<String>,
+        #[arg(long, default_value_t = 0.0)]
+        start_s: f64,
+        #[arg(long = "dur-s")]
+        duration_s: Option<f64>,
+        #[arg(long)]
+        start_beat: Option<f64>,
+        #[arg(long)]
+        end_beat: Option<f64>,
+        #[arg(long)]
+        width: Option<u32>,
+        #[arg(long)]
+        height: Option<u32>,
+        #[arg(long)]
+        fps: Option<u32>,
+        #[arg(long)]
+        bpm: Option<f64>,
+        #[arg(long)]
+        note: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2408,6 +2509,217 @@ async fn main() -> Result<()> {
                         .await
                         .context("SFX generation failed")?;
                     print_job_result(&result, *json)?;
+                }
+            }
+        }
+        Commands::Visual(ref cmd) => {
+            let cfg = load_cfg(&cli)?;
+            match cmd {
+                VisualCmd::Presets { json } => {
+                    let presets = imaginarium_core::visual_list_presets();
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&presets)?);
+                    } else {
+                        for p in presets {
+                            println!(
+                                "{:<22} {:<24} ({} params) — {}",
+                                p.id,
+                                p.name,
+                                p.manifest.params.len(),
+                                p.description
+                            );
+                        }
+                    }
+                }
+                VisualCmd::New {
+                    name,
+                    width,
+                    height,
+                    fps,
+                    seed,
+                    preset,
+                    audio_project,
+                    audio_source,
+                    json,
+                } => {
+                    let req = imaginarium_core::VisualCreateProjectRequest {
+                        name: name.clone(),
+                        width: *width,
+                        height: *height,
+                        fps: *fps,
+                        seed: *seed,
+                        preset_id: preset.clone(),
+                        audio_project_id: audio_project.clone(),
+                        audio_source: audio_source.clone(),
+                    };
+                    let proj = imaginarium_core::visual_create_project(&cfg, &req)?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&proj)?);
+                    } else {
+                        println!(
+                            "project_id={}  name={:?}  {}x{}@{}fps  layers={}",
+                            proj.id,
+                            proj.name,
+                            proj.resolution.0,
+                            proj.resolution.1,
+                            proj.target_fps,
+                            proj.layers.len()
+                        );
+                    }
+                }
+                VisualCmd::Ls { json } => {
+                    let list = imaginarium_core::visual_list_projects(&cfg)?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else if list.is_empty() {
+                        println!("(no visual-forge projects yet)");
+                    } else {
+                        for p in list {
+                            println!(
+                                "{}  {}x{}@{}fps  layers={}  bindings={}  {}",
+                                p.id,
+                                p.resolution.0,
+                                p.resolution.1,
+                                p.target_fps,
+                                p.layers.len(),
+                                p.bindings.len(),
+                                p.name
+                            );
+                        }
+                    }
+                }
+                VisualCmd::State { project_id } => {
+                    let proj = imaginarium_core::visual_get_project(&cfg, project_id)?;
+                    println!("{}", serde_json::to_string_pretty(&proj)?);
+                }
+                VisualCmd::EvalWgsl {
+                    project_id,
+                    file,
+                    layer,
+                    entry,
+                    feedback_taps,
+                    json,
+                } => {
+                    let code = std::fs::read_to_string(file)
+                        .with_context(|| format!("read WGSL file {}", file.display()))?;
+                    let res = imaginarium_core::visual_eval_wgsl_on_layer(
+                        &cfg,
+                        project_id,
+                        layer,
+                        &code,
+                        entry,
+                        *feedback_taps,
+                        imaginarium_core::audio_core::Actor::Human,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else if res.compiled {
+                        println!(
+                            "COMPILED layer={} params={} — {}",
+                            res.layer_id,
+                            res.manifest.params.len(),
+                            res.summary
+                        );
+                    } else {
+                        eprintln!("WGSL ERROR on layer={}: {}", res.layer_id, res.summary);
+                        for d in &res.diagnostics {
+                            eprintln!("  line {}:{} — {}", d.line, d.col, d.message);
+                        }
+                        std::process::exit(1);
+                    }
+                }
+                VisualCmd::Capture {
+                    project_id,
+                    time,
+                    width,
+                    height,
+                    audio_project,
+                    audio_source,
+                    bpm,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let req = imaginarium_core::VisualCaptureRequest {
+                        time_sec: *time,
+                        width: *width,
+                        height: *height,
+                        audio_project_id: audio_project.clone(),
+                        audio_source: audio_source.clone(),
+                        bpm: *bpm,
+                    };
+                    let res = imaginarium_core::visual_capture_frame_to_library(
+                        &cfg, project_id, &req, &library, &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "{}  ({}x{} on {} {})  luma={:.3}  contrast={:.2}  gpu={:.2}ms  path={}",
+                            res.library_ref,
+                            res.telemetry.width,
+                            res.telemetry.height,
+                            res.adapter_name,
+                            res.backend,
+                            res.telemetry.mean_relative_luminance,
+                            res.telemetry.contrast_ratio,
+                            res.telemetry.gpu_frame_ms,
+                            res.local_path.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+                VisualCmd::Render {
+                    project_id,
+                    audio_project,
+                    audio_source,
+                    start_s,
+                    duration_s,
+                    start_beat,
+                    end_beat,
+                    width,
+                    height,
+                    fps,
+                    bpm,
+                    note,
+                    json,
+                } => {
+                    let library = Library::new(cfg.library_dir());
+                    let jobs = JobStore::open(&cfg.db_path())?;
+                    let req = imaginarium_core::VisualRenderRequest {
+                        audio_project_id: audio_project.clone(),
+                        audio_source: audio_source.clone(),
+                        start_s: *start_s,
+                        duration_s: *duration_s,
+                        start_beat: *start_beat,
+                        end_beat: *end_beat,
+                        width: *width,
+                        height: *height,
+                        fps: *fps,
+                        bpm: *bpm,
+                        note: note.clone(),
+                    };
+                    let res = imaginarium_core::visual_render_clip_to_library(
+                        &cfg, project_id, &req, &library, &jobs,
+                    )?;
+                    if *json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else {
+                        println!(
+                            "{}  ({}x{} @ {}fps, {} frames, {:.2}s in {:.2}s wall, avg GPU {:.2}ms on {} {})  clamps={}  path={}",
+                            res.library_ref,
+                            res.stats.width,
+                            res.stats.height,
+                            res.stats.fps,
+                            res.stats.frames_rendered,
+                            res.stats.duration_s,
+                            res.stats.wall_time_s,
+                            res.stats.avg_gpu_frame_ms,
+                            res.stats.adapter_name,
+                            res.stats.backend,
+                            res.stats.safety_clamps_triggered,
+                            res.local_path.as_deref().unwrap_or("-")
+                        );
+                    }
                 }
             }
         }

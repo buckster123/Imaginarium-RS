@@ -163,6 +163,40 @@ pub fn api_router(state: AppState) -> Router {
             get(forge_project_events),
         )
         .route("/ws/audio/{id}", get(crate::forge_ws::ws_audio_forge))
+        .route("/v1/visual-forge/presets", get(visual_presets_list))
+        .route(
+            "/v1/visual-forge/projects",
+            get(visual_projects_list).post(visual_projects_create),
+        )
+        .route("/v1/visual-forge/projects/{id}", get(visual_project_get))
+        .route(
+            "/v1/visual-forge/projects/{id}/commands",
+            post(visual_project_commands),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/eval-wgsl",
+            post(visual_project_eval_wgsl),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/checkpoints",
+            get(visual_checkpoints_list).post(visual_checkpoints_create),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/checkpoints/{chk_id}/rollback",
+            post(visual_checkpoints_rollback),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/capture",
+            post(visual_project_capture),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/render",
+            post(visual_project_render),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/events",
+            get(visual_project_events),
+        )
         .route("/v1/reviews/events", get(reviews_events))
         .route("/v1/reviews/{id}", get(reviews_get).delete(reviews_delete))
         .route("/v1/reviews/{id}/decide", post(reviews_decide))
@@ -3002,6 +3036,230 @@ async fn forge_calibration_history(
     match imaginarium_core::read_calibration_history(&state.cfg, q.limit) {
         Ok(h) => Json(json!({ "ok": true, "calibration": h })).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+// ── Visual Forge Mk2 (/v1/visual-forge/*) ───────────────────────────────────
+
+async fn visual_presets_list() -> Response {
+    let presets = imaginarium_core::visual_list_presets();
+    Json(json!({ "ok": true, "presets": presets })).into_response()
+}
+
+async fn visual_projects_list(State(state): State<AppState>) -> Response {
+    match imaginarium_core::visual_list_projects(&state.cfg) {
+        Ok(projects) => Json(json!({ "ok": true, "projects": projects })).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn visual_projects_create(
+    State(state): State<AppState>,
+    Json(req): Json<imaginarium_core::VisualCreateProjectRequest>,
+) -> Response {
+    match imaginarium_core::visual_create_project(&state.cfg, &req) {
+        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+async fn visual_project_get(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match imaginarium_core::visual_get_project(&state.cfg, &id) {
+        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Err(e) => err_response(StatusCode::NOT_FOUND, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisualCommandsBody {
+    #[serde(default)]
+    actor: Option<String>,
+    #[serde(default)]
+    command: Option<imaginarium_core::visual_core::VisualCommand>,
+    #[serde(default)]
+    commands: Vec<imaginarium_core::visual_core::VisualCommand>,
+}
+
+async fn visual_project_commands(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(mut body): Json<VisualCommandsBody>,
+) -> Response {
+    let actor = match body.actor.as_deref() {
+        Some("human") => imaginarium_core::audio_core::Actor::Human,
+        _ => imaginarium_core::audio_core::Actor::Agent,
+    };
+    if let Some(one) = body.command.take() {
+        body.commands.insert(0, one);
+    }
+    if body.commands.is_empty() {
+        return err_response(StatusCode::BAD_REQUEST, "command or commands required");
+    }
+    match imaginarium_core::visual_apply_commands(&state.cfg, &id, actor, &body.commands) {
+        Ok(res) => Json(json!({ "ok": true, "result": res })).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisualEvalWgslBody {
+    #[serde(default = "default_visual_layer_id")]
+    layer_id: String,
+    code: String,
+    #[serde(default = "default_visual_entry_point")]
+    entry_point: String,
+    #[serde(default = "default_visual_feedback_taps")]
+    feedback_taps: u8,
+    #[serde(default)]
+    actor: Option<String>,
+}
+
+fn default_visual_layer_id() -> String {
+    "bg".to_string()
+}
+
+fn default_visual_entry_point() -> String {
+    "fs_main".to_string()
+}
+
+fn default_visual_feedback_taps() -> u8 {
+    1
+}
+
+async fn visual_project_eval_wgsl(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<VisualEvalWgslBody>,
+) -> Response {
+    let actor = match body.actor.as_deref() {
+        Some("human") => imaginarium_core::audio_core::Actor::Human,
+        _ => imaginarium_core::audio_core::Actor::Agent,
+    };
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_eval_wgsl_on_layer(
+            &cfg,
+            &id,
+            &body.layer_id,
+            &body.code,
+            &body.entry_point,
+            body.feedback_taps,
+            actor,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(eval)) => Json(json!({ "ok": eval.compiled, "eval": eval })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisualCheckpointCreateBody {
+    #[serde(default = "default_vchk_label")]
+    label: String,
+}
+
+fn default_vchk_label() -> String {
+    "checkpoint".to_string()
+}
+
+async fn visual_checkpoints_list(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match imaginarium_core::visual_checkpoint_list(&state.cfg, &id) {
+        Ok(checkpoints) => Json(json!({ "ok": true, "checkpoints": checkpoints })).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+async fn visual_checkpoints_create(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<VisualCheckpointCreateBody>,
+) -> Response {
+    match imaginarium_core::visual_checkpoint_create(&state.cfg, &id, &body.label) {
+        Ok(checkpoint) => Json(json!({ "ok": true, "checkpoint": checkpoint })).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+async fn visual_checkpoints_rollback(
+    State(state): State<AppState>,
+    Path((id, chk_id)): Path<(String, String)>,
+) -> Response {
+    match imaginarium_core::visual_checkpoint_rollback(&state.cfg, &id, &chk_id) {
+        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Err(e) => client_err(e),
+    }
+}
+
+async fn visual_project_capture(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<imaginarium_core::VisualCaptureRequest>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_capture_frame_to_library(&cfg, &id, &req, &library, &jobs)
+    })
+    .await;
+    match res {
+        Ok(Ok(cap)) => Json(json!({ "ok": true, "capture": cap })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn visual_project_render(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(req): Json<imaginarium_core::VisualRenderRequest>,
+) -> Response {
+    let jobs = match JobStore::open(&state.cfg.db_path()) {
+        Ok(j) => j,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_render_clip_to_library(&cfg, &id, &req, &library, &jobs)
+    })
+    .await;
+    match res {
+        Ok(Ok(render)) => Json(json!({ "ok": true, "render": render })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct VisualEventsQuery {
+    #[serde(default = "default_true_q")]
+    unread_only: bool,
+    #[serde(default = "default_true_q")]
+    mark_read: bool,
+}
+
+fn default_true_q() -> bool {
+    true
+}
+
+async fn visual_project_events(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<VisualEventsQuery>,
+) -> Response {
+    match imaginarium_core::visual_read_events(&state.cfg, &id, q.unread_only, q.mark_read) {
+        Ok(events) => Json(json!({ "ok": true, "events": events })).into_response(),
+        Err(e) => client_err(e),
     }
 }
 

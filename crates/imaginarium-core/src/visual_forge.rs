@@ -1,0 +1,826 @@
+//! Thin bridge connecting `visual-core` + `visual-engine` + `audio-analyze`
+//! (Imaginarium Visual Forge Mk2) to Imaginarium's `Config`, `Library`
+//! (`library:{job_id}` zero-copy export), and `JobStore`.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+
+use audio_analyze::{extract_telemetry_from_wav, render_project_telemetry_track};
+use audio_core::{Actor, LiveTelemetryFrame, LookaheadCue};
+use visual_core::{
+    apply_visual_command, BlendMode, LayerSource, SafetyDecision, VisualCheckpointMeta,
+    VisualCommand, VisualCommandOutcome, VisualDuplexEvent, VisualForgeStore, VisualLayer,
+    VisualManifest, VisualProject,
+};
+use visual_engine::{
+    list_builtin_presets, preset_wgsl, validate_wgsl, BuiltinVisualPreset, ClipRenderStats,
+    HeadlessVisualRenderer, VisionTelemetry, WgslDiagnostic,
+};
+
+use crate::audio_forge::open_forge_store;
+use crate::config::Config;
+use crate::error::{Error, Result};
+use crate::jobs::JobStore;
+use crate::library::{parse_library_ref, resolve_job_asset, Library};
+
+/// Open the Visual Forge project store under `{data_home}/visual-forge`.
+pub fn open_visual_store(cfg: &Config) -> Result<VisualForgeStore> {
+    VisualForgeStore::open(cfg.data_home.join("visual-forge"))
+        .map_err(|e| Error::other(format!("open visual-forge store: {e}")))
+}
+
+/// List all built-in original MIT/Apache-2.0 WGSL showcase presets.
+pub fn visual_list_presets() -> Vec<BuiltinVisualPreset> {
+    list_builtin_presets()
+}
+
+/// Request to create a new Visual Forge project.
+#[derive(Debug, Clone, Deserialize)]
+pub struct VisualCreateProjectRequest {
+    pub name: String,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+    /// Optional built-in WGSL preset mounted automatically on layer `"bg"`
+    /// (defaults to `"obsidian_meridian"`; pass `"none"` for an empty layer stack).
+    #[serde(default)]
+    pub preset_id: Option<String>,
+    #[serde(default)]
+    pub audio_project_id: Option<String>,
+    #[serde(default)]
+    pub audio_source: Option<String>,
+}
+
+fn default_width() -> u32 {
+    1920
+}
+
+fn default_height() -> u32 {
+    1080
+}
+
+fn default_fps() -> u32 {
+    60
+}
+
+fn default_seed() -> u64 {
+    42
+}
+
+/// Result of applying a batch of `VisualCommand`s to a project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualCommandsResult {
+    pub project_id: String,
+    pub applied_count: usize,
+    pub rejected_count: usize,
+    pub outcomes: Vec<VisualCommandOutcome>,
+    pub project: VisualProject,
+}
+
+/// Result of `visual_eval_wgsl_on_layer` (off-thread `naga` validation + hot-swap).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualEvalWgslResult {
+    pub project_id: String,
+    pub layer_id: String,
+    pub compiled: bool,
+    pub applied: bool,
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub diagnostics: Vec<WgslDiagnostic>,
+    pub manifest: VisualManifest,
+}
+
+/// Request to capture a single headless GPU frame + `VisionTelemetry` to the Library.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VisualCaptureRequest {
+    #[serde(default)]
+    pub time_sec: f32,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub audio_project_id: Option<String>,
+    #[serde(default)]
+    pub audio_source: Option<String>,
+    #[serde(default)]
+    pub bpm: Option<f64>,
+}
+
+/// Result of `visual_capture_frame_to_library`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualCaptureLibraryResult {
+    pub project_id: String,
+    pub job_id: String,
+    pub library_ref: String,
+    pub content_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
+    pub adapter_name: String,
+    pub backend: String,
+    pub telemetry: VisionTelemetry,
+    pub safety: SafetyDecision,
+}
+
+/// Request to render a deterministic audio-reactive GPU video clip to the Library.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct VisualRenderRequest {
+    #[serde(default)]
+    pub audio_project_id: Option<String>,
+    #[serde(default)]
+    pub audio_source: Option<String>,
+    /// Start offset in seconds for `audio_source` (default `0.0`).
+    #[serde(default)]
+    pub start_s: f64,
+    /// Duration in seconds (default `10.0` for synthetic or capped audio slice; max `120.0`).
+    #[serde(default)]
+    pub duration_s: Option<f64>,
+    /// Start beat when rendering from an Audio Forge `audio_project_id` (default `0.0`).
+    #[serde(default)]
+    pub start_beat: Option<f64>,
+    /// End beat when rendering from an Audio Forge `audio_project_id` (default project length).
+    #[serde(default)]
+    pub end_beat: Option<f64>,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub fps: Option<u32>,
+    #[serde(default)]
+    pub bpm: Option<f64>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Result of `visual_render_clip_to_library`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VisualRenderLibraryResult {
+    pub project_id: String,
+    pub job_id: String,
+    pub library_ref: String,
+    pub content_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_source_used: Option<String>,
+    pub stats: ClipRenderStats,
+}
+
+/// Create and persist a new Visual Forge project, optionally seeded with a built-in preset.
+pub fn visual_create_project(
+    cfg: &Config,
+    req: &VisualCreateProjectRequest,
+) -> Result<VisualProject> {
+    let store = open_visual_store(cfg)?;
+    let w = (req.width.clamp(64, 3840)) & !1;
+    let h = (req.height.clamp(64, 2160)) & !1;
+    let fps = req.fps.clamp(12, 120);
+    let mut proj = VisualProject::new(&req.name, (w, h), fps, req.seed);
+    proj.linked_audio_project = req.audio_project_id.clone();
+    proj.linked_audio_source = req.audio_source.clone();
+
+    let preset_choice = req.preset_id.as_deref().unwrap_or("obsidian_meridian");
+    if !preset_choice.eq_ignore_ascii_case("none") {
+        let code = preset_wgsl(preset_choice).ok_or_else(|| {
+            let names: Vec<String> = list_builtin_presets().into_iter().map(|p| p.id).collect();
+            Error::invalid_mode(format!(
+                "unknown visual preset '{preset_choice}' (available: {}, or 'none')",
+                names.join(", ")
+            ))
+        })?;
+        let manifest = visual_core::extract_wgsl_manifest(code);
+        let title = list_builtin_presets()
+            .into_iter()
+            .find(|p| p.id == preset_choice)
+            .map(|p| p.name)
+            .unwrap_or_else(|| preset_choice.to_string());
+        proj.layers.push(VisualLayer {
+            id: "bg".into(),
+            name: title,
+            enabled: true,
+            opacity: 1.0,
+            blend_mode: BlendMode::Normal,
+            camera: Default::default(),
+            source: LayerSource::BuiltinPreset {
+                preset_id: preset_choice.to_string(),
+                uniforms: BTreeMap::new(),
+            },
+            manifest,
+        });
+    }
+
+    store
+        .save_project(&proj)
+        .map_err(|e| Error::other(format!("save visual project: {e}")))?;
+    Ok(proj)
+}
+
+pub fn visual_get_project(cfg: &Config, project_id: &str) -> Result<VisualProject> {
+    let store = open_visual_store(cfg)?;
+    store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+pub fn visual_list_projects(cfg: &Config) -> Result<Vec<VisualProject>> {
+    let store = open_visual_store(cfg)?;
+    store
+        .list_projects()
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+/// Apply one or more `VisualCommand`s atomically, validating any inline WGSL via `naga`
+/// before persisting, and recording all resulting `VisualDuplexEvent`s.
+pub fn visual_apply_commands(
+    cfg: &Config,
+    project_id: &str,
+    actor: Actor,
+    commands: &[VisualCommand],
+) -> Result<VisualCommandsResult> {
+    let store = open_visual_store(cfg)?;
+    let mut proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let mut outcomes = Vec::with_capacity(commands.len());
+    let mut all_events = Vec::new();
+    let mut applied_count = 0usize;
+    let mut rejected_count = 0usize;
+
+    for cmd in commands {
+        // Guard EvalWgslShader through naga before mutating the layer!
+        if let VisualCommand::EvalWgslShader {
+            layer_id,
+            code,
+            entry_point,
+            ..
+        } = cmd
+        {
+            let check = validate_wgsl(code, entry_point);
+            if !check.compiled {
+                let err_msg = check
+                    .diagnostics
+                    .iter()
+                    .map(|d| format!("line {}:{} — {}", d.line, d.col, d.message))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let ev = VisualDuplexEvent::ShaderError {
+                    at: Utc::now().to_rfc3339(),
+                    layer_id: layer_id.clone(),
+                    error: err_msg.clone(),
+                };
+                all_events.push(ev.clone());
+                outcomes.push(VisualCommandOutcome {
+                    applied: false,
+                    summary: format!("WGSL validation failed on '{layer_id}': {err_msg}"),
+                    events: vec![ev],
+                });
+                rejected_count += 1;
+                continue;
+            }
+        }
+
+        let outcome = apply_visual_command(&mut proj, actor, cmd);
+        if outcome.applied {
+            applied_count += 1;
+        } else {
+            rejected_count += 1;
+        }
+        all_events.extend(outcome.events.iter().cloned());
+        outcomes.push(outcome);
+    }
+
+    store
+        .save_project(&proj)
+        .map_err(|e| Error::other(format!("save visual project: {e}")))?;
+    store
+        .append_events(project_id, &all_events)
+        .map_err(|e| Error::other(format!("append visual events: {e}")))?;
+
+    Ok(VisualCommandsResult {
+        project_id: project_id.to_string(),
+        applied_count,
+        rejected_count,
+        outcomes,
+        project: proj,
+    })
+}
+
+/// Self-healing WGSL evaluation entrypoint: validates with `naga` first, returns exact
+/// user-line diagnostics on failure without touching the live layer, or hot-swaps and
+/// extracts `@param(...)` sliders on success.
+pub fn visual_eval_wgsl_on_layer(
+    cfg: &Config,
+    project_id: &str,
+    layer_id: &str,
+    code: &str,
+    entry_point: &str,
+    feedback_taps: u8,
+    actor: Actor,
+) -> Result<VisualEvalWgslResult> {
+    let store = open_visual_store(cfg)?;
+    let mut proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let entry = if entry_point.trim().is_empty() {
+        "fs_main"
+    } else {
+        entry_point.trim()
+    };
+    let check = validate_wgsl(code, entry);
+    if !check.compiled {
+        let err_msg = check
+            .diagnostics
+            .iter()
+            .map(|d| format!("line {}:{} — {}", d.line, d.col, d.message))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let _ = store.append_events(
+            project_id,
+            &[VisualDuplexEvent::ShaderError {
+                at: Utc::now().to_rfc3339(),
+                layer_id: layer_id.to_string(),
+                error: err_msg.clone(),
+            }],
+        );
+        return Ok(VisualEvalWgslResult {
+            project_id: project_id.to_string(),
+            layer_id: layer_id.to_string(),
+            compiled: false,
+            applied: false,
+            summary: format!("naga rejected WGSL: {err_msg}"),
+            diagnostics: check.diagnostics,
+            manifest: check.manifest,
+        });
+    }
+
+    let cmd = VisualCommand::EvalWgslShader {
+        layer_id: layer_id.to_string(),
+        code: code.to_string(),
+        entry_point: entry.to_string(),
+        feedback_taps: feedback_taps.min(2),
+    };
+    let outcome = apply_visual_command(&mut proj, actor, &cmd);
+    store
+        .save_project(&proj)
+        .map_err(|e| Error::other(format!("save visual project: {e}")))?;
+    store
+        .append_events(project_id, &outcome.events)
+        .map_err(|e| Error::other(format!("append visual events: {e}")))?;
+
+    Ok(VisualEvalWgslResult {
+        project_id: project_id.to_string(),
+        layer_id: layer_id.to_string(),
+        compiled: true,
+        applied: outcome.applied,
+        summary: outcome.summary,
+        diagnostics: Vec::new(),
+        manifest: check.manifest,
+    })
+}
+
+pub fn visual_checkpoint_create(
+    cfg: &Config,
+    project_id: &str,
+    label: &str,
+) -> Result<VisualCheckpointMeta> {
+    let store = open_visual_store(cfg)?;
+    let proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+    store
+        .create_checkpoint(&proj, label)
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+pub fn visual_checkpoint_list(cfg: &Config, project_id: &str) -> Result<Vec<VisualCheckpointMeta>> {
+    let store = open_visual_store(cfg)?;
+    store
+        .list_checkpoints(project_id)
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+pub fn visual_checkpoint_rollback(
+    cfg: &Config,
+    project_id: &str,
+    checkpoint_id: &str,
+) -> Result<VisualProject> {
+    let store = open_visual_store(cfg)?;
+    store
+        .rollback_checkpoint(project_id, checkpoint_id)
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+pub fn visual_read_events(
+    cfg: &Config,
+    project_id: &str,
+    unread_only: bool,
+    mark_read: bool,
+) -> Result<Vec<VisualDuplexEvent>> {
+    let store = open_visual_store(cfg)?;
+    store
+        .read_events(project_id, unread_only, mark_read)
+        .map_err(|e| Error::other(e.to_string()))
+}
+
+/// Resolve an audio source string (`library:{job_id}` or local filesystem path).
+fn resolve_audio_path(source: &str, library: &Library) -> Result<PathBuf> {
+    if let Some((jid, idx)) = parse_library_ref(source) {
+        return resolve_job_asset(&library.root, &jid, idx).ok_or_else(|| {
+            Error::other(format!(
+                "visual audio_source '{source}' could not be resolved in library"
+            ))
+        });
+    }
+    let p = PathBuf::from(source);
+    if !p.is_file() {
+        return Err(Error::other(format!(
+            "visual audio_source file not found: {}",
+            p.display()
+        )));
+    }
+    Ok(p)
+}
+
+/// Decode any audio file (MP3/WAV/FLAC/OGG/M4A) slice `[start_s .. start_s + dur_s]`
+/// to a clean on-disk PCM16 stereo WAV so `hound` + `extract_telemetry_from_wav`
+/// never hit streaming RIFF `0xFFFFFFFF` header issues.
+fn decode_audio_to_temp_wav(src: &Path, start_s: f64, dur_s: Option<f64>) -> Result<PathBuf> {
+    let tmp_path = std::env::temp_dir().join(format!("imaginarium_vf_{}.wav", ulid::Ulid::new()));
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]);
+    if start_s > 0.001 {
+        cmd.args(["-ss", &format!("{start_s:.3}")]);
+    }
+    cmd.arg("-i").arg(src);
+    if let Some(d) = dur_s {
+        cmd.args(["-t", &format!("{:.3}", d.clamp(0.25, 180.0))]);
+    }
+    cmd.args(["-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le"])
+        .arg(&tmp_path);
+    let out = cmd
+        .output()
+        .map_err(|e| Error::other(format!("spawn ffmpeg for audio decode: {e}")))?;
+    if !out.status.success() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(Error::other(format!(
+            "ffmpeg audio decode failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    Ok(tmp_path)
+}
+
+/// Generate lively synthetic rhythmic telemetry when no audio track is linked yet.
+fn build_synthetic_telemetry(
+    project_id: &str,
+    fps: u32,
+    duration_s: f64,
+    bpm: f64,
+) -> Vec<LiveTelemetryFrame> {
+    let bpm = if bpm.is_finite() && bpm >= 40.0 {
+        bpm
+    } else {
+        128.0
+    };
+    let n_frames = ((duration_s.clamp(0.25, 120.0) * fps as f64).round() as usize).max(1);
+    let mut out = Vec::with_capacity(n_frames);
+    for i in 0..n_frames {
+        let t = i as f64 / fps as f64;
+        let beat = t * (bpm / 60.0);
+        let beat_frac = beat.fract() as f32;
+        let kick = (-beat_frac * 5.0).exp();
+        let bass =
+            (0.35 + 0.55 * kick + 0.1 * ((t * 2.0).sin() as f32 * 0.5 + 0.5)).clamp(0.0, 1.0);
+        let mid = (0.30 + 0.35 * ((t * 3.1).sin() as f32 * 0.5 + 0.5)).clamp(0.0, 1.0);
+        let hi = (0.25 + 0.55 * (-((beat * 2.0).fract() as f32) * 6.0).exp()).clamp(0.0, 1.0);
+        let bar_rem = 16.0 - (beat % 16.0);
+        let peak_db = -18.0 + 14.0 * kick;
+        out.push(LiveTelemetryFrame {
+            project_id: project_id.to_string(),
+            beat_pos: beat,
+            bpm,
+            master_peak_db: [peak_db, peak_db - 0.3],
+            master_bands_7: [
+                (0.2 + 0.78 * kick).clamp(0.0, 1.0),
+                bass,
+                (bass * 0.65 + mid * 0.35).clamp(0.0, 1.0),
+                mid,
+                (mid * 0.6 + hi * 0.4).clamp(0.0, 1.0),
+                hi,
+                (hi * 0.85).clamp(0.0, 1.0),
+            ],
+            track_envelopes: BTreeMap::new(),
+            synth_probes: BTreeMap::new(),
+            lookahead: Some(LookaheadCue {
+                beats_to_next_section: bar_rem,
+                next_section_energy_delta: if bar_rem < 4.0 { 0.45 } else { 0.0 },
+                upcoming_onsets_ms: vec![((1.0 - beat_frac) * (60_000.0 / bpm as f32)).min(250.0)],
+            }),
+        });
+    }
+    out
+}
+
+/// Compute total length in beats from an Audio Forge project's arrangement clips.
+fn audio_project_end_beat(aproj: &audio_core::AudioProject) -> f64 {
+    let max_b = aproj
+        .tracks
+        .values()
+        .flat_map(|t| t.clips.iter())
+        .map(|c| {
+            let pat_len = aproj
+                .patterns
+                .get(&c.pattern_id)
+                .map(|p| p.length_beats)
+                .unwrap_or(4.0);
+            c.start_beat + pat_len * f64::from(c.repeats.max(1))
+        })
+        .fold(0.0f64, f64::max);
+    if max_b > 0.0 {
+        max_b
+    } else {
+        16.0
+    }
+}
+
+/// Capture a single headless GPU frame at `req.time_sec`, compute `VisionTelemetry`,
+/// and save the PNG into the Imaginarium `Library` (`library:{job_id}`).
+pub fn visual_capture_frame_to_library(
+    cfg: &Config,
+    project_id: &str,
+    req: &VisualCaptureRequest,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<VisualCaptureLibraryResult> {
+    let store = open_visual_store(cfg)?;
+    let proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let audio_pid = req
+        .audio_project_id
+        .as_deref()
+        .or(proj.linked_audio_project.as_deref());
+    let audio_src = req
+        .audio_source
+        .as_deref()
+        .or(proj.linked_audio_source.as_deref());
+    let bpm_hint = req.bpm.unwrap_or(128.0);
+
+    // Resolve telemetry sample at `req.time_sec`
+    let telemetry_frame = if let Some(apid) = audio_pid {
+        let astore = open_forge_store(cfg)?;
+        let aproj = astore
+            .load_project(apid)
+            .map_err(|e| Error::other(e.to_string()))?;
+        let adir = astore
+            .project_dir(apid)
+            .map_err(|e| Error::other(e.to_string()))?;
+        let bpm = aproj.bpm_at(0.0).max(40.0);
+        let target_beat = (f64::from(req.time_sec.max(0.0)) * bpm / 60.0).max(0.0);
+        let start_b = (target_beat - 2.0).max(0.0);
+        let end_b = (start_b + 4.0).min(audio_project_end_beat(&aproj).max(4.0));
+        let (_out, frames) =
+            render_project_telemetry_track(&aproj, start_b, end_b, &adir.join("samples"), 24)
+                .map_err(|e| Error::other(format!("extract audio project telemetry: {e}")))?;
+        frames
+            .get(frames.len() / 2)
+            .cloned()
+            .unwrap_or_else(|| build_synthetic_telemetry(project_id, 24, 1.0, bpm)[0].clone())
+    } else if let Some(src_str) = audio_src {
+        let resolved = resolve_audio_path(src_str, library)?;
+        let tmp_wav =
+            decode_audio_to_temp_wav(&resolved, f64::from(req.time_sec.max(0.0)), Some(1.0))?;
+        let frames_res = extract_telemetry_from_wav(&tmp_wav, 24, bpm_hint);
+        let _ = std::fs::remove_file(&tmp_wav);
+        let frames = frames_res.map_err(|e| Error::other(format!("extract wav telemetry: {e}")))?;
+        frames
+            .first()
+            .cloned()
+            .unwrap_or_else(|| build_synthetic_telemetry(project_id, 24, 1.0, bpm_hint)[0].clone())
+    } else {
+        let syn = build_synthetic_telemetry(
+            project_id,
+            proj.target_fps.max(24),
+            f64::from(req.time_sec.max(0.0)) + 0.5,
+            bpm_hint,
+        );
+        syn.last().cloned().unwrap_or_else(|| syn[0].clone())
+    };
+
+    let renderer = HeadlessVisualRenderer::new()
+        .map_err(|e| Error::other(format!("init headless wgpu renderer: {e}")))?;
+    let cap = renderer
+        .capture_frame(
+            &proj,
+            req.time_sec.max(0.0),
+            &telemetry_frame,
+            req.width,
+            req.height,
+        )
+        .map_err(|e| Error::other(format!("visual capture_frame: {e}")))?;
+
+    let filename = format!("visual_{}_{:.2}s.png", proj.id, req.time_sec.max(0.0));
+    let note = format!(
+        "Visual Forge capture '{}' @ {:.2}s ({}x{}, {})",
+        proj.name,
+        req.time_sec.max(0.0),
+        cap.telemetry.width,
+        cap.telemetry.height,
+        cap.adapter_name
+    );
+    let provenance = serde_json::json!({
+        "engine": "visual-forge-mk2",
+        "project_id": proj.id,
+        "adapter": cap.adapter_name,
+        "backend": cap.backend,
+        "time_sec": req.time_sec,
+        "vision_telemetry": cap.telemetry,
+        "safety": cap.safety,
+    });
+    let job = library.import_bytes(
+        jobs,
+        &cap.png_bytes,
+        &filename,
+        Some(&note),
+        None,
+        Some(&provenance),
+    )?;
+    let jid = job.job_id.to_string();
+    let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+
+    Ok(VisualCaptureLibraryResult {
+        project_id: proj.id,
+        job_id: jid.clone(),
+        library_ref: format!("library:{jid}"),
+        content_url: format!("/v1/library/{jid}/content"),
+        local_path,
+        adapter_name: cap.adapter_name,
+        backend: cap.backend,
+        telemetry: cap.telemetry,
+        safety: cap.safety,
+    })
+}
+
+/// Deterministically render a Visual Forge project to H.264 High MP4 on the GPU
+/// (driven by Audio Forge project stems, any Library/local audio file, or synthetic beat),
+/// import into `Library` as `library:{job_id}`, and emit `RenderCompleted` duplex events.
+pub fn visual_render_clip_to_library(
+    cfg: &Config,
+    project_id: &str,
+    req: &VisualRenderRequest,
+    library: &Library,
+    jobs: &JobStore,
+) -> Result<VisualRenderLibraryResult> {
+    let store = open_visual_store(cfg)?;
+    let proj = store
+        .load_project(project_id)
+        .map_err(|e| Error::other(e.to_string()))?;
+
+    let fps = req.fps.unwrap_or(proj.target_fps).clamp(12, 120);
+    let bpm_hint = req.bpm.unwrap_or(128.0);
+    let audio_pid = req
+        .audio_project_id
+        .as_deref()
+        .or(proj.linked_audio_project.as_deref());
+    let audio_src = req
+        .audio_source
+        .as_deref()
+        .or(proj.linked_audio_source.as_deref());
+
+    let mut temp_files: Vec<PathBuf> = Vec::new();
+    let (frames, mux_audio_path, audio_source_used) = if let Some(apid) = audio_pid {
+        let astore = open_forge_store(cfg)?;
+        let aproj = astore
+            .load_project(apid)
+            .map_err(|e| Error::other(e.to_string()))?;
+        let adir = astore
+            .project_dir(apid)
+            .map_err(|e| Error::other(e.to_string()))?;
+        let start_b = req.start_beat.unwrap_or(0.0).max(0.0);
+        let default_end = audio_project_end_beat(&aproj).max(start_b + 8.0);
+        let end_b = req.end_beat.unwrap_or(default_end).max(start_b + 1.0);
+        let (out, frames) =
+            render_project_telemetry_track(&aproj, start_b, end_b, &adir.join("samples"), fps)
+                .map_err(|e| Error::other(format!("render audio project telemetry: {e}")))?;
+        let tmp_wav =
+            std::env::temp_dir().join(format!("imaginarium_vf_af_{}.wav", ulid::Ulid::new()));
+        std::fs::write(&tmp_wav, &out.master_wav)?;
+        temp_files.push(tmp_wav.clone());
+        (frames, Some(tmp_wav), Some(format!("audio_project:{apid}")))
+    } else if let Some(src_str) = audio_src {
+        let resolved = resolve_audio_path(src_str, library)?;
+        let dur_opt = req.duration_s.map(|d| d.clamp(0.5, 180.0));
+        let tmp_wav = decode_audio_to_temp_wav(&resolved, req.start_s.max(0.0), dur_opt)?;
+        temp_files.push(tmp_wav.clone());
+        let frames = extract_telemetry_from_wav(&tmp_wav, fps, bpm_hint)
+            .map_err(|e| Error::other(format!("extract wav telemetry: {e}")))?;
+        (frames, Some(tmp_wav), Some(src_str.to_string()))
+    } else {
+        let dur = req.duration_s.unwrap_or(8.0).clamp(0.5, 120.0);
+        let frames = build_synthetic_telemetry(project_id, fps, dur, bpm_hint);
+        (frames, None, None)
+    };
+
+    let tmp_mp4 = std::env::temp_dir().join(format!("imaginarium_vf_{}.mp4", ulid::Ulid::new()));
+    temp_files.push(tmp_mp4.clone());
+
+    let renderer = HeadlessVisualRenderer::new()
+        .map_err(|e| Error::other(format!("init headless wgpu renderer: {e}")))?;
+    let render_res = renderer.render_clip_to_mp4(
+        &proj,
+        &frames,
+        &tmp_mp4,
+        mux_audio_path.as_deref(),
+        0.0, // Already sliced cleanly into tmp_wav!
+        req.width,
+        req.height,
+        Some(fps),
+    );
+    let stats = match render_res {
+        Ok(s) => s,
+        Err(e) => {
+            for f in &temp_files {
+                let _ = std::fs::remove_file(f);
+            }
+            return Err(Error::other(format!("visual render_clip_to_mp4: {e}")));
+        }
+    };
+
+    let mp4_bytes = std::fs::read(&tmp_mp4)?;
+    for f in &temp_files {
+        let _ = std::fs::remove_file(f);
+    }
+
+    let filename = format!(
+        "visual_{}_{}x{}_{}fps.mp4",
+        proj.id, stats.width, stats.height, stats.fps
+    );
+    let note = req.note.clone().unwrap_or_else(|| {
+        format!(
+            "Visual Forge Mk2 '{}' ({}x{} @ {}fps, {:.2}s on {} {})",
+            proj.name,
+            stats.width,
+            stats.height,
+            stats.fps,
+            stats.duration_s,
+            stats.adapter_name,
+            stats.backend
+        )
+    });
+    let provenance = serde_json::json!({
+        "engine": "visual-forge-mk2",
+        "project_id": proj.id,
+        "audio_source": audio_source_used,
+        "stats": stats,
+    });
+    let job = library.import_bytes(
+        jobs,
+        &mp4_bytes,
+        &filename,
+        Some(&note),
+        None,
+        Some(&provenance),
+    )?;
+    let jid = job.job_id.to_string();
+    let local_path = resolve_job_asset(&library.root, &jid, 0).map(|p| p.display().to_string());
+
+    let mut events = vec![VisualDuplexEvent::RenderCompleted {
+        at: Utc::now().to_rfc3339(),
+        library_job_id: jid.clone(),
+        frames: stats.frames_rendered,
+        pass: format!("{}x{}@{}fps", stats.width, stats.height, stats.fps),
+    }];
+    if stats.safety_clamps_triggered > 0 {
+        events.push(VisualDuplexEvent::EngineDiagnostic {
+            at: Utc::now().to_rfc3339(),
+            message: format!(
+                "PhotosensitivityGovernor clamped {} frames during render",
+                stats.safety_clamps_triggered
+            ),
+        });
+    }
+    let _ = store.append_events(project_id, &events);
+
+    Ok(VisualRenderLibraryResult {
+        project_id: proj.id,
+        job_id: jid.clone(),
+        library_ref: format!("library:{jid}"),
+        content_url: format!("/v1/library/{jid}/content"),
+        local_path,
+        audio_source_used,
+        stats,
+    })
+}

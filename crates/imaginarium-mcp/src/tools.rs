@@ -745,6 +745,122 @@ pub fn all_tool_schemas() -> Vec<Value> {
                 "required": ["project_id"]
             }),
         ),
+        tool(
+            "imaginarium_visual_project",
+            "Visual Forge Mk2 (Pure-Rust wgpu 30 + naga 30 GPU engine): create, inspect, or list Visual Forge projects, or list built-in MIT/Apache-2.0 WGSL showcase presets (obsidian_meridian, liquid_chrome_wave, aurora_ribbon, cyber_sub_reactor).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "get", "list", "presets"], "default": "list" },
+                    "project_id": { "type": "string", "description": "Visual project ID (action=get)" },
+                    "name": { "type": "string", "description": "Project title (action=create)" },
+                    "width": { "type": "integer", "default": 1920, "description": "Render width px (action=create)" },
+                    "height": { "type": "integer", "default": 1080, "description": "Render height px (action=create)" },
+                    "fps": { "type": "integer", "default": 60, "description": "Target FPS (action=create)" },
+                    "seed": { "type": "integer", "default": 42, "description": "Deterministic PRNG seed (action=create)" },
+                    "preset_id": { "type": "string", "description": "Initial WGSL preset on layer 'bg' (default 'obsidian_meridian', or 'none')" },
+                    "audio_project_id": { "type": "string", "description": "Optional linked Audio Forge project ID" },
+                    "audio_source": { "type": "string", "description": "Optional linked audio file path or library:{job_id}" }
+                },
+                "required": ["action"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_command",
+            "Visual Forge Mk2: dispatch one or more atomic VisualCommands (upsert_layer, remove_layer, set_layer_blend, set_param, eval_wgsl_shader, upsert_binding, remove_binding, set_camera, upsert_macro_cue, trigger_macro_cue, link_audio, set_safety_policy, toggle_lock) enforcing LockMode and emitting VisualDuplexEvents.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "actor": { "type": "string", "enum": ["agent", "human"], "default": "agent" },
+                    "command": { "type": "object", "description": "Single VisualCommand object (alternative to commands)" },
+                    "commands": { "type": "array", "items": { "type": "object" }, "description": "Ordered batch of VisualCommands" }
+                },
+                "required": ["project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_checkpoint",
+            "Visual Forge Mk2: create, list, or rollback atomic scene checkpoints (vchk_*) for non-destructive co-creation.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string", "enum": ["create", "list", "rollback"], "default": "list" },
+                    "project_id": { "type": "string" },
+                    "label": { "type": "string", "description": "Human-readable checkpoint label (action=create)" },
+                    "checkpoint_id": { "type": "string", "description": "vchk_* ID to restore (action=rollback)" }
+                },
+                "required": ["action", "project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_eval_wgsl",
+            "Visual Forge Mk2 Self-Healing WGSL Hot-Swap: validate agent-authored WGSL fragment shaders off-thread via naga 30 (returning exact user-line/column diagnostics without mutating the live layer on error) and hot-swap + auto-extract @param(name, min, max, default) UI sliders on success.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "layer_id": { "type": "string", "default": "bg" },
+                    "code": { "type": "string", "description": "WGSL fragment shader body defining fn fs_main(in: VsOut) -> @location(0) vec4<f32> using standard u.time_beat_bpm_gain, u.res_lookahead, u.bands_0_3, u.bands_4_6_peak, param(i), prev_frame, prev_sampler" },
+                    "entry_point": { "type": "string", "default": "fs_main" },
+                    "feedback_taps": { "type": "integer", "default": 1, "description": "0 = stateless, 1..2 = ping-pong feedback persistence" },
+                    "actor": { "type": "string", "enum": ["agent", "human"], "default": "agent" }
+                },
+                "required": ["project_id", "code"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_capture",
+            "Visual Forge Mk2 Headless GPU Frame Capture & Critic: render a single frame at time_sec on the local wgpu GPU (Vulkan/Metal/DX12 or llvmpipe fallback), compute VisionTelemetry (luminance, contrast, clipped pixels, dominant hex palette, GPU frame time) + PhotosensitivityGovernor decision, and store the PNG in library:{job_id}.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "time_sec": { "type": "number", "default": 2.0 },
+                    "width": { "type": "integer", "description": "Optional capture width override" },
+                    "height": { "type": "integer", "description": "Optional capture height override" },
+                    "audio_project_id": { "type": "string" },
+                    "audio_source": { "type": "string", "description": "Optional audio file path or library:{job_id}" },
+                    "bpm": { "type": "number" }
+                },
+                "required": ["project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_render",
+            "Visual Forge Mk2 Deterministic 60fps Audio-Reactive GPU Render ($0 API): extract frame-exact 7-band FFT + stem + lookahead telemetry from an Audio Forge project or any audio file (MP3/WAV/FLAC/library:{job_id}), render on the local wgpu GPU with PhotosensitivityGovernor protection, pipe straight to ffmpeg H.264 High MP4, and import into library:{job_id}.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "audio_project_id": { "type": "string", "description": "Optional Audio Forge project ID (overrides project link)" },
+                    "audio_source": { "type": "string", "description": "Optional local audio file path or library:{job_id} (MP3/WAV/FLAC/OGG)" },
+                    "start_s": { "type": "number", "default": 0.0, "description": "Start offset in seconds for audio_source" },
+                    "duration_s": { "type": "number", "description": "Clip duration in seconds (default full audio_source or 8.0s synthetic)" },
+                    "start_beat": { "type": "number", "description": "Start beat for audio_project_id" },
+                    "end_beat": { "type": "number", "description": "End beat for audio_project_id" },
+                    "width": { "type": "integer" },
+                    "height": { "type": "integer" },
+                    "fps": { "type": "integer" },
+                    "bpm": { "type": "number" },
+                    "note": { "type": "string" }
+                },
+                "required": ["project_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_visual_events",
+            "Visual Forge Mk2: read or drain unread VisualDuplexEvents (human gestures, lock changes, shader compile/errors, safety clamps, render completions) from a Visual Forge project inbox.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "unread_only": { "type": "boolean", "default": true },
+                    "mark_read": { "type": "boolean", "default": true }
+                },
+                "required": ["project_id"]
+            }),
+        ),
     ]
 }
 

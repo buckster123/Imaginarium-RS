@@ -92,6 +92,20 @@ pub trait Backend: Send + Sync {
     async fn forge_compare(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 1: read/drain DuplexEvent inbox.
     async fn forge_events(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: create/get/list visual projects and list built-in WGSL presets.
+    async fn visual_project(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: apply one or more VisualCommands.
+    async fn visual_command(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: create/list/rollback atomic visual checkpoints.
+    async fn visual_checkpoint(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: off-thread naga WGSL validation + live hot-swap.
+    async fn visual_eval_wgsl(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: single-frame headless GPU PNG capture + VisionTelemetry.
+    async fn visual_capture(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: deterministic audio-reactive GPU MP4 render into library:{job_id}.
+    async fn visual_render(&self, args: &Value) -> Result<Value>;
+    /// Visual Forge Mk2: read/drain VisualDuplexEvent inbox.
+    async fn visual_events(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -1607,6 +1621,187 @@ impl Backend for LocalBackend {
         let events = store.read_events(project_id, unread_only, mark_read)?;
         Ok(json!({ "ok": true, "events": events }))
     }
+
+    async fn visual_project(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("list") {
+            "presets" => {
+                let presets = imaginarium_core::visual_list_presets();
+                Ok(json!({ "ok": true, "presets": presets }))
+            }
+            "list" => {
+                let projects =
+                    imaginarium_core::visual_list_projects(&self.cfg).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "projects": projects }))
+            }
+            "get" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let proj =
+                    imaginarium_core::visual_get_project(&self.cfg, id).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "project": proj }))
+            }
+            "create" => {
+                let req: imaginarium_core::VisualCreateProjectRequest =
+                    serde_json::from_value(args.clone())
+                        .map_err(|e| anyhow!("invalid visual_project create request: {e}"))?;
+                let proj = imaginarium_core::visual_create_project(&self.cfg, &req)
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "project": proj }))
+            }
+            other => Err(anyhow!("unknown visual_project action: {other}")),
+        }
+    }
+
+    async fn visual_command(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let actor = match args["actor"].as_str().unwrap_or("agent") {
+            "human" => imaginarium_core::audio_core::Actor::Human,
+            _ => imaginarium_core::audio_core::Actor::Agent,
+        };
+        let cmds: Vec<imaginarium_core::visual_core::VisualCommand> =
+            if let Some(arr) = args.get("commands") {
+                serde_json::from_value(arr.clone())
+                    .map_err(|e| anyhow!("invalid visual commands array: {e}"))?
+            } else if let Some(one) = args.get("command") {
+                vec![serde_json::from_value(one.clone())
+                    .map_err(|e| anyhow!("invalid visual command: {e}"))?]
+            } else {
+                return Err(anyhow!("command or commands required"));
+            };
+        let res = imaginarium_core::visual_apply_commands(&self.cfg, project_id, actor, &cmds)
+            .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "result": res }))
+    }
+
+    async fn visual_checkpoint(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        match args["action"].as_str().unwrap_or("list") {
+            "list" => {
+                let list = imaginarium_core::visual_checkpoint_list(&self.cfg, project_id)
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "checkpoints": list }))
+            }
+            "create" => {
+                let label = args["label"].as_str().unwrap_or("checkpoint");
+                let meta = imaginarium_core::visual_checkpoint_create(&self.cfg, project_id, label)
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "checkpoint": meta }))
+            }
+            "rollback" => {
+                let chk = args["checkpoint_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("checkpoint_id required"))?;
+                let proj = imaginarium_core::visual_checkpoint_rollback(&self.cfg, project_id, chk)
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "project": proj }))
+            }
+            other => Err(anyhow!("unknown visual_checkpoint action: {other}")),
+        }
+    }
+
+    async fn visual_eval_wgsl(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let layer_id = args["layer_id"].as_str().unwrap_or("bg").to_string();
+        let code = args["code"]
+            .as_str()
+            .ok_or_else(|| anyhow!("code required"))?
+            .to_string();
+        let entry_point = args["entry_point"]
+            .as_str()
+            .unwrap_or("fs_main")
+            .to_string();
+        let feedback_taps = args["feedback_taps"].as_u64().unwrap_or(1) as u8;
+        let actor = match args["actor"].as_str().unwrap_or("agent") {
+            "human" => imaginarium_core::audio_core::Actor::Human,
+            _ => imaginarium_core::audio_core::Actor::Agent,
+        };
+        let cfg = self.cfg.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::visual_eval_wgsl_on_layer(
+                &cfg,
+                &project_id,
+                &layer_id,
+                &code,
+                &entry_point,
+                feedback_taps,
+                actor,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("visual_eval_wgsl task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": res.compiled, "eval": res }))
+    }
+
+    async fn visual_capture(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let req: imaginarium_core::VisualCaptureRequest =
+            serde_json::from_value(args.clone()).unwrap_or_default();
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::visual_capture_frame_to_library(
+                &cfg,
+                &project_id,
+                &req,
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("visual_capture task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "capture": res }))
+    }
+
+    async fn visual_render(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let req: imaginarium_core::VisualRenderRequest =
+            serde_json::from_value(args.clone()).unwrap_or_default();
+        let cfg = self.cfg.clone();
+        let library = self.library.clone();
+        let jobs = self.jobs()?;
+        let res = tokio::task::spawn_blocking(move || {
+            imaginarium_core::visual_render_clip_to_library(
+                &cfg,
+                &project_id,
+                &req,
+                &library,
+                &jobs,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("visual_render task failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "render": res }))
+    }
+
+    async fn visual_events(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let unread_only = args["unread_only"].as_bool().unwrap_or(true);
+        let mark_read = args["mark_read"].as_bool().unwrap_or(true);
+        let events =
+            imaginarium_core::visual_read_events(&self.cfg, project_id, unread_only, mark_read)
+                .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "events": events }))
+    }
 }
 
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
@@ -2087,6 +2282,107 @@ impl Backend for ProxyBackend {
         let m = args["mark_read"].as_bool().unwrap_or(true);
         self.get(&format!(
             "/v1/audio-forge/projects/{id}/events?unread_only={u}&mark_read={m}"
+        ))
+        .await
+    }
+
+    async fn visual_project(&self, args: &Value) -> Result<Value> {
+        match args["action"].as_str().unwrap_or("list") {
+            "presets" => self.get("/v1/visual-forge/presets").await,
+            "list" => self.get("/v1/visual-forge/projects").await,
+            "get" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required"))?;
+                self.get(&format!("/v1/visual-forge/projects/{id}")).await
+            }
+            "create" => self.post("/v1/visual-forge/projects", args.clone()).await,
+            other => Err(anyhow!("unknown visual_project action: {other}")),
+        }
+    }
+
+    async fn visual_command(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/visual-forge/projects/{id}/commands"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn visual_checkpoint(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        match args["action"].as_str().unwrap_or("list") {
+            "list" => {
+                self.get(&format!("/v1/visual-forge/projects/{id}/checkpoints"))
+                    .await
+            }
+            "create" => {
+                self.post(
+                    &format!("/v1/visual-forge/projects/{id}/checkpoints"),
+                    args.clone(),
+                )
+                .await
+            }
+            "rollback" => {
+                let chk = args["checkpoint_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("checkpoint_id required"))?;
+                self.post(
+                    &format!("/v1/visual-forge/projects/{id}/checkpoints/{chk}/rollback"),
+                    json!({}),
+                )
+                .await
+            }
+            other => Err(anyhow!("unknown visual_checkpoint action: {other}")),
+        }
+    }
+
+    async fn visual_eval_wgsl(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/visual-forge/projects/{id}/eval-wgsl"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn visual_capture(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/visual-forge/projects/{id}/capture"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn visual_render(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        self.post(
+            &format!("/v1/visual-forge/projects/{id}/render"),
+            args.clone(),
+        )
+        .await
+    }
+
+    async fn visual_events(&self, args: &Value) -> Result<Value> {
+        let id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?;
+        let u = args["unread_only"].as_bool().unwrap_or(true);
+        let m = args["mark_read"].as_bool().unwrap_or(true);
+        self.get(&format!(
+            "/v1/visual-forge/projects/{id}/events?unread_only={u}&mark_read={m}"
         ))
         .await
     }
