@@ -17,8 +17,9 @@ use visual_core::{
     VisualManifest, VisualProject,
 };
 use visual_engine::{
-    list_builtin_presets, preset_wgsl, validate_wgsl, BuiltinVisualPreset, ClipRenderStats,
-    HeadlessVisualRenderer, VisionTelemetry, WgslDiagnostic,
+    compile_browser_shader_bundle, list_builtin_presets, preset_wgsl, validate_wgsl,
+    BrowserShaderBundle, BuiltinVisualPreset, ClipRenderStats, HeadlessVisualRenderer,
+    VisionTelemetry, WgslDiagnostic,
 };
 
 use crate::audio_forge::open_forge_store;
@@ -174,6 +175,128 @@ pub struct VisualRenderLibraryResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_source_used: Option<String>,
     pub stats: ClipRenderStats,
+}
+
+/// Active layer dual-backend shader bundle (raw WGSL for WebGPU + `naga 30` GLSL ES 3.00
+/// for WebGL2 + editable `user_code` for the Vue Live WGSL Editor).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectShaderBundle {
+    pub project_id: String,
+    pub layer_id: String,
+    pub source_kind: String,
+    pub user_code: String,
+    pub entry_point: String,
+    pub feedback_taps: u8,
+    pub bundle: BrowserShaderBundle,
+}
+
+/// Build the dual-backend `ProjectShaderBundle` for a Visual Forge project's active layer.
+pub fn visual_project_shader_bundle_for(proj: &VisualProject) -> Result<ProjectShaderBundle> {
+    let (layer_id, source_kind, user_code, entry_point, feedback_taps) =
+        if let Some(layer) = proj.layers.iter().find(|l| l.enabled) {
+            match &layer.source {
+                LayerSource::LiveWgsl {
+                    code,
+                    entry_point,
+                    feedback_taps,
+                    ..
+                } => (
+                    layer.id.clone(),
+                    "live_wgsl".to_string(),
+                    code.clone(),
+                    entry_point.clone(),
+                    (*feedback_taps).min(2),
+                ),
+                LayerSource::BuiltinPreset { preset_id, .. } => {
+                    let src = preset_wgsl(preset_id)
+                        .or_else(|| preset_wgsl("obsidian_meridian"))
+                        .unwrap_or("");
+                    (
+                        layer.id.clone(),
+                        format!("preset:{preset_id}"),
+                        src.to_string(),
+                        "fs_main".to_string(),
+                        1,
+                    )
+                }
+                _ => (
+                    layer.id.clone(),
+                    "preset:obsidian_meridian".to_string(),
+                    preset_wgsl("obsidian_meridian").unwrap_or("").to_string(),
+                    "fs_main".to_string(),
+                    1,
+                ),
+            }
+        } else {
+            (
+                "bg".to_string(),
+                "preset:obsidian_meridian".to_string(),
+                preset_wgsl("obsidian_meridian").unwrap_or("").to_string(),
+                "fs_main".to_string(),
+                1,
+            )
+        };
+
+    let bundle = compile_browser_shader_bundle(&user_code, &entry_point)
+        .map_err(|e| Error::other(format!("compile browser shader bundle: {e}")))?;
+
+    Ok(ProjectShaderBundle {
+        project_id: proj.id.clone(),
+        layer_id,
+        source_kind,
+        user_code,
+        entry_point,
+        feedback_taps,
+        bundle,
+    })
+}
+
+pub fn visual_project_shader_bundle(cfg: &Config, project_id: &str) -> Result<ProjectShaderBundle> {
+    let proj = visual_get_project(cfg, project_id)?;
+    visual_project_shader_bundle_for(&proj)
+}
+
+/// Resolve an audio file path on disk for streaming a project's linked audio track to
+/// the browser VJ Stage (`GET /v1/visual-forge/projects/{id}/audio`).
+pub fn visual_project_audio_path(
+    cfg: &Config,
+    project_id: &str,
+    library: &Library,
+) -> Result<Option<PathBuf>> {
+    let proj = visual_get_project(cfg, project_id)?;
+    if let Some(src) = proj.linked_audio_source.as_deref() {
+        if !src.trim().is_empty() {
+            return Ok(Some(resolve_audio_path(src, library)?));
+        }
+    }
+    if let Some(apid) = proj.linked_audio_project.as_deref() {
+        if !apid.trim().is_empty() {
+            let astore = open_forge_store(cfg)?;
+            let aproj = astore
+                .load_project(apid)
+                .map_err(|e| Error::other(e.to_string()))?;
+            let adir = astore
+                .project_dir(apid)
+                .map_err(|e| Error::other(e.to_string()))?;
+            let cache_wav = adir.join("visual_stage_preview.wav");
+            let end_b = audio_project_end_beat(&aproj).min(128.0);
+            let opts = audio_core::RenderOptions {
+                start_beat: 0.0,
+                end_beat: end_b,
+                render_stems: false,
+            };
+            let (out, _) = audio_core::render_project_with_buffers(
+                &aproj,
+                &opts,
+                &adir.join("samples"),
+                false,
+            )
+            .map_err(|e| Error::other(format!("render audio project preview: {e}")))?;
+            std::fs::write(&cache_wav, &out.master_wav)?;
+            return Ok(Some(cache_wav));
+        }
+    }
+    Ok(None)
 }
 
 /// Create and persist a new Visual Forge project, optionally seeded with a built-in preset.

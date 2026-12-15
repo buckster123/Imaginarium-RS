@@ -105,10 +105,34 @@ pub fn extract_telemetry_from_buffers(
         }
     }
 
+    // Precompute per-band adaptive dynamic range (p15..p99 dB) so BOTH quiet ambient tracks
+    // AND brick-walled -5 LUFS dubstep masters pump cleanly across the full 0.0..1.0 visual range!
+    let mut band_floor_db = [-62.0f32; 7];
+    let mut band_ceil_db = [-6.0f32; 7];
+    if !spec.frame_bands_db.is_empty() {
+        for b in 0..7 {
+            let mut vals: Vec<f32> = spec
+                .frame_bands_db
+                .iter()
+                .map(|row| row[b])
+                .filter(|v| v.is_finite() && *v > -90.0)
+                .collect();
+            if vals.len() >= 8 {
+                vals.sort_by(|a, b| a.total_cmp(b));
+                let p15 = vals[((vals.len() as f32) * 0.15) as usize];
+                let p98 = vals[((vals.len() as f32) * 0.98) as usize];
+                let span = (p98 - p15).max(8.0);
+                band_floor_db[b] = (p98 - span).clamp(-76.0, -14.0);
+                band_ceil_db[b] = p98.clamp(band_floor_db[b] + 8.0, -1.0);
+            }
+        }
+    }
+
     // First pass: per-frame master peaks, 7 bands, per-track envelopes, and broad RMS energy.
     let mut frames = Vec::with_capacity(total_vframes);
     let mut frame_energy = Vec::with_capacity(total_vframes);
     let mut prev_bands = [0.0f32; 7];
+    let mut prev_raw_bands = [0.0f32; 7];
     let mut prev_stem_env: BTreeMap<String, f32> = BTreeMap::new();
 
     for vf in 0..total_vframes {
@@ -136,14 +160,23 @@ pub fn extract_telemetry_from_buffers(
         };
         frame_energy.push(rms);
 
-        // Map video frame timestamp -> nearest STFT frame 7-band energy + silky attack/release
+        // Map video frame timestamp -> nearest STFT frame 7-band energy with adaptive dynamic
+        // contrast + transient punch so kicks/drops/snares visibly SLAM even on loud masters!
         let stft_idx =
             ((t_s / stft_step_s).round() as usize).min(spec.frame_bands_db.len().saturating_sub(1));
         let mut bands_7 = [0.0f32; 7];
         if let Some(raw_db) = spec.frame_bands_db.get(stft_idx) {
             for b in 0..7 {
-                let target = db_to_norm(raw_db[b]);
-                let alpha = if target > prev_bands[b] { 0.70 } else { 0.30 };
+                let abs_norm = db_to_norm(raw_db[b]);
+                let adap_norm = ((raw_db[b] - band_floor_db[b])
+                    / (band_ceil_db[b] - band_floor_db[b]).max(6.0))
+                .clamp(0.0, 1.0);
+                // Blend adaptive contrast (75%) with absolute level (25%) and shape with punch curve
+                let blended = (0.75 * adap_norm + 0.25 * abs_norm).clamp(0.0, 1.0);
+                let transient = (blended - prev_raw_bands[b]).max(0.0) * 1.45;
+                prev_raw_bands[b] = blended;
+                let target = (blended.powf(1.35) + transient).clamp(0.0, 1.0);
+                let alpha = if target > prev_bands[b] { 0.84 } else { 0.26 };
                 prev_bands[b] = prev_bands[b] + (target - prev_bands[b]) * alpha;
                 bands_7[b] = prev_bands[b];
             }

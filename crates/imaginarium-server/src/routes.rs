@@ -197,6 +197,15 @@ pub fn api_router(state: AppState) -> Router {
             "/v1/visual-forge/projects/{id}/events",
             get(visual_project_events),
         )
+        .route(
+            "/v1/visual-forge/projects/{id}/shader-bundle",
+            get(visual_project_shader_bundle_route),
+        )
+        .route(
+            "/v1/visual-forge/projects/{id}/audio",
+            get(visual_project_audio_stream),
+        )
+        .route("/ws/visual/{id}", get(crate::visual_ws::ws_visual_forge))
         .route("/v1/reviews/events", get(reviews_events))
         .route("/v1/reviews/{id}", get(reviews_get).delete(reviews_delete))
         .route("/v1/reviews/{id}/decide", post(reviews_decide))
@@ -3096,7 +3105,20 @@ async fn visual_project_commands(
         return err_response(StatusCode::BAD_REQUEST, "command or commands required");
     }
     match imaginarium_core::visual_apply_commands(&state.cfg, &id, actor, &body.commands) {
-        Ok(res) => Json(json!({ "ok": true, "result": res })).into_response(),
+        Ok(res) => {
+            let actor_str = match actor {
+                imaginarium_core::audio_core::Actor::Human => "human",
+                imaginarium_core::audio_core::Actor::Agent => "agent",
+            };
+            crate::visual_ws::broadcast_visual_project_delta(
+                &state,
+                &id,
+                actor_str,
+                &res.project,
+                json!(res.outcomes),
+            );
+            Json(json!({ "ok": true, "result": res })).into_response()
+        }
         Err(e) => client_err(e),
     }
 }
@@ -3149,7 +3171,25 @@ async fn visual_project_eval_wgsl(
     })
     .await;
     match res {
-        Ok(Ok(eval)) => Json(json!({ "ok": eval.compiled, "eval": eval })).into_response(),
+        Ok(Ok(eval)) => {
+            if eval.compiled {
+                if let Ok(proj) = imaginarium_core::visual_get_project(&state.cfg, &eval.project_id)
+                {
+                    let actor_str = match actor {
+                        imaginarium_core::audio_core::Actor::Human => "human",
+                        imaginarium_core::audio_core::Actor::Agent => "agent",
+                    };
+                    crate::visual_ws::broadcast_visual_project_delta(
+                        &state,
+                        &eval.project_id,
+                        actor_str,
+                        &proj,
+                        json!([{ "applied": eval.applied, "summary": eval.summary }]),
+                    );
+                }
+            }
+            Json(json!({ "ok": eval.compiled, "eval": eval })).into_response()
+        }
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -3191,7 +3231,16 @@ async fn visual_checkpoints_rollback(
     Path((id, chk_id)): Path<(String, String)>,
 ) -> Response {
     match imaginarium_core::visual_checkpoint_rollback(&state.cfg, &id, &chk_id) {
-        Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
+        Ok(project) => {
+            crate::visual_ws::broadcast_visual_project_delta(
+                &state,
+                &id,
+                "human",
+                &project,
+                json!([{ "applied": true, "summary": "rolled back checkpoint" }]),
+            );
+            Json(json!({ "ok": true, "project": project })).into_response()
+        }
         Err(e) => client_err(e),
     }
 }
@@ -3261,6 +3310,64 @@ async fn visual_project_events(
         Ok(events) => Json(json!({ "ok": true, "events": events })).into_response(),
         Err(e) => client_err(e),
     }
+}
+
+async fn visual_project_shader_bundle_route(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_project_shader_bundle(&cfg, &id)
+    })
+    .await;
+    match res {
+        Ok(Ok(bundle)) => Json(json!({ "ok": true, "shader_bundle": bundle })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn visual_project_audio_stream(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let library = state.library.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::visual_project_audio_path(&cfg, &id, &library)
+    })
+    .await;
+    let path = match res {
+        Ok(Ok(Some(p))) => p,
+        Ok(Ok(None)) => {
+            return err_response(
+                StatusCode::NOT_FOUND,
+                "visual project has no linked audio source or audio project",
+            );
+        }
+        Ok(Err(e)) => return client_err(e),
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let mime = match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "mp3" => "audio/mpeg",
+        "flac" => "audio/flac",
+        "ogg" => "audio/ogg",
+        "m4a" => "audio/mp4",
+        "opus" => "audio/opus",
+        _ => "audio/wav",
+    };
+    let range = headers
+        .get(axum::http::header::RANGE)
+        .and_then(|v| v.to_str().ok());
+    stream_file_range(&path, mime, range).await
 }
 
 #[cfg(test)]
