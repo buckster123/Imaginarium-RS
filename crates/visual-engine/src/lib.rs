@@ -9,7 +9,10 @@ pub mod vision;
 pub use presets::{list_builtin_presets, preset_wgsl, BuiltinVisualPreset};
 pub use renderer::{ClipRenderStats, FrameCaptureOutput, HeadlessVisualRenderer};
 pub use uniforms::{assemble_wgsl, FrameUniforms, STANDARD_WGSL_PRELUDE};
-pub use validator::{validate_wgsl, WgslDiagnostic, WgslValidationResult};
+pub use validator::{
+    compile_browser_shader_bundle, validate_wgsl, BrowserShaderBundle, WgslDiagnostic,
+    WgslValidationResult,
+};
 pub use vision::{analyze_rgba_frame, encode_rgba_png, measure_safety_luma_red, VisionTelemetry};
 
 #[cfg(test)]
@@ -33,6 +36,21 @@ mod tests {
                 !res.manifest.params.is_empty(),
                 "preset '{}' should expose @param knobs",
                 p.id
+            );
+            let bundle = compile_browser_shader_bundle(src, "fs_main")
+                .expect("naga GLSL ES 3.00 transpilation");
+            assert!(bundle.glsl_vs.contains("#version 300 es"));
+            assert!(bundle.glsl_fs.contains("#version 300 es"));
+            assert!(
+                bundle.glsl_fs.contains(&bundle.uniform_block_name),
+                "UBO name '{}' missing in GLSL FS:\n{}",
+                bundle.uniform_block_name,
+                &bundle.glsl_fs[..bundle.glsl_fs.len().min(800)]
+            );
+            assert!(
+                bundle.glsl_fs.contains(&bundle.sampler_name),
+                "sampler name '{}' missing in GLSL FS",
+                bundle.sampler_name
             );
         }
     }

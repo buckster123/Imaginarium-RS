@@ -1,6 +1,11 @@
 <template>
   <div class="shell">
-    <header class="top">
+    <VisualStageView
+      v-if="authed && vjStageProjectId"
+      :project-id="vjStageProjectId"
+      @exit="exitVjStage"
+    />
+    <header v-if="!vjStageProjectId" class="top">
       <div class="brand">
         <span class="mark" aria-hidden="true">◆</span>
         <div class="brand-text">
@@ -92,6 +97,10 @@
           :initial-project-id="initialForgeProjectId"
           @busy="onBusy"
         />
+        <VisualForgeShell
+          v-else-if="tab === 'vj'"
+          :initial-project-id="initialVisualProjectId"
+        />
         <CraftShell
           v-show="tab === 'craft'"
           :chain-payload="craftChain"
@@ -117,7 +126,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
-import { api, clearToken, getToken } from './api'
+import { api, clearToken, getToken, setToken } from './api'
 import { toastOk, toastErr } from './toast'
 import TokenGate from './components/TokenGate.vue'
 import ImageStudio from './components/ImageStudio.vue'
@@ -125,6 +134,8 @@ import VideoStudio from './components/VideoStudio.vue'
 import VoiceStudio from './components/VoiceStudio.vue'
 import AudioStudio from './components/AudioStudio.vue'
 import ForgeShell from './components/ForgeShell.vue'
+import VisualForgeShell from './components/VisualForgeShell.vue'
+import VisualStageView from './components/VisualStageView.vue'
 import CraftShell from './components/CraftShell.vue'
 import ScreeningRoom from './components/ScreeningRoom.vue'
 import JobBoard from './components/JobBoard.vue'
@@ -138,6 +149,7 @@ const tabs = [
   { id: 'voice', label: 'Voice', icon: '🎙' },
   { id: 'audio', label: 'Audio', icon: '🎵' },
   { id: 'forge', label: 'Audio Forge', icon: '🎛' },
+  { id: 'vj', label: 'Visual Forge', icon: '✨' },
   { id: 'craft', label: 'Craft', icon: '✎' },
   { id: 'screening', label: 'Screening', icon: '🎬' },
   { id: 'library', label: 'Library', icon: '⊞' },
@@ -151,6 +163,8 @@ const showUnlockGate = ref(false)
 const pendingReviews = ref(0)
 const initialReviewId = ref('')
 const initialForgeProjectId = ref('')
+const initialVisualProjectId = ref('')
+const vjStageProjectId = ref('')
 const tab = ref('image')
 const healthLabel = ref('…')
 const providers = ref([])
@@ -202,6 +216,19 @@ async function fetchProviders() {
 }
 
 async function tryAuth() {
+  // Support ?token=<tok> on direct LAN TV Stage links (/?token=...#/vj/stage/<id>)
+  const qs = new URLSearchParams(window.location.search)
+  const urlTok = qs.get('token')
+  if (urlTok) {
+    setToken(urlTok)
+    qs.delete('token')
+    const clean =
+      window.location.pathname +
+      (qs.toString() ? `?${qs.toString()}` : '') +
+      (window.location.hash || '')
+    window.history.replaceState({}, '', clean)
+  }
+
   const hash = window.location.hash || ''
   const match = hash.match(/^#\/screening(?:\/([A-Za-z0-9_-]+))?/)
   if (match) {
@@ -212,6 +239,17 @@ async function tryAuth() {
   if (forgeMatch) {
     tab.value = 'forge'
     if (forgeMatch[1]) initialForgeProjectId.value = forgeMatch[1]
+  }
+  const vjStageMatch = hash.match(/^#\/vj\/stage\/([A-Za-z0-9_-]+)/)
+  if (vjStageMatch) {
+    vjStageProjectId.value = vjStageMatch[1]
+    tab.value = 'vj'
+  } else {
+    const vjMatch = hash.match(/^#\/vj(?:\/([A-Za-z0-9_-]+))?/)
+    if (vjMatch) {
+      tab.value = 'vj'
+      if (vjMatch[1]) initialVisualProjectId.value = vjMatch[1]
+    }
   }
   if (!getToken()) {
     try {
@@ -336,9 +374,32 @@ function onToJobsEvent(ev) {
   tab.value = 'jobs'
 }
 
+function exitVjStage(pid) {
+  vjStageProjectId.value = ''
+  if (pid) initialVisualProjectId.value = pid
+  tab.value = 'vj'
+}
+
+function onHashChange() {
+  const hash = window.location.hash || ''
+  const st = hash.match(/^#\/vj\/stage\/([A-Za-z0-9_-]+)/)
+  if (st) {
+    vjStageProjectId.value = st[1]
+    tab.value = 'vj'
+  } else {
+    vjStageProjectId.value = ''
+    const vj = hash.match(/^#\/vj(?:\/([A-Za-z0-9_-]+))?/)
+    if (vj) {
+      tab.value = 'vj'
+      if (vj[1]) initialVisualProjectId.value = vj[1]
+    }
+  }
+}
+
 onMounted(async () => {
   window.addEventListener('imaginarium-chain', onChainEvent)
   window.addEventListener('imaginarium-to-jobs', onToJobsEvent)
+  window.addEventListener('hashchange', onHashChange)
   await probe()
   await tryAuth()
 })
@@ -346,6 +407,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('imaginarium-chain', onChainEvent)
   window.removeEventListener('imaginarium-to-jobs', onToJobsEvent)
+  window.removeEventListener('hashchange', onHashChange)
 })
 </script>
 

@@ -213,6 +213,61 @@ export const api = {
     const base = `${proto}//${window.location.host}/ws/audio/${encodeURIComponent(id)}`
     return t ? `${base}?token=${encodeURIComponent(t)}` : base
   },
+  // Visual Forge Mk2 (/v1/visual-forge/* + /ws/visual/{id})
+  visualPresets: () => request('/v1/visual-forge/presets'),
+  visualProjects: () => request('/v1/visual-forge/projects'),
+  visualCreateProject: (body) =>
+    request('/v1/visual-forge/projects', { method: 'POST', body: JSON.stringify(body) }),
+  visualGetProject: (id) => request(`/v1/visual-forge/projects/${encodeURIComponent(id)}`),
+  visualCommands: (id, body) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/commands`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  visualEvalWgsl: (id, body) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/eval-wgsl`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  visualCheckpoints: (id) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/checkpoints`),
+  visualCreateCheckpoint: (id, label) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/checkpoints`, {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+  visualRollbackCheckpoint: (id, chkId) =>
+    request(
+      `/v1/visual-forge/projects/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(chkId)}/rollback`,
+      { method: 'POST', body: JSON.stringify({}) }
+    ),
+  visualCapture: (id, body = {}) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/capture`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  visualRender: (id, body = {}) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/render`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  visualEvents: (id, unreadOnly = false, markRead = false) =>
+    request(
+      `/v1/visual-forge/projects/${encodeURIComponent(id)}/events?unread_only=${unreadOnly}&mark_read=${markRead}`
+    ),
+  visualShaderBundle: (id) =>
+    request(`/v1/visual-forge/projects/${encodeURIComponent(id)}/shader-bundle`),
+  visualAudioUrl: (id) => {
+    const base = `/v1/visual-forge/projects/${encodeURIComponent(id)}/audio`
+    const t = getToken()
+    return t ? `${base}?token=${encodeURIComponent(t)}` : base
+  },
+  visualWsUrl: (id) => {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const t = getToken()
+    const base = `${proto}//${window.location.host}/ws/visual/${encodeURIComponent(id)}`
+    return t ? `${base}?token=${encodeURIComponent(t)}` : base
+  },
 }
 
 /** Build an authenticated library content URL with optional multi-asset index. */

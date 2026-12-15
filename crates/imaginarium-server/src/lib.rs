@@ -4,6 +4,7 @@ mod auth;
 mod forge_ws;
 mod routes;
 mod static_files;
+mod visual_ws;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,7 @@ use tracing::info;
 
 pub use forge_ws::ForgeWsBroadcast;
 pub use routes::api_router;
+pub use visual_ws::VisualWsBroadcast;
 
 /// JSON bodies carry data-URLs for craft import / image edit — default axum 2MB is too small.
 const MAX_BODY: usize = 64 * 1024 * 1024;
@@ -46,6 +48,8 @@ pub struct AppState {
     pub review_tx: tokio::sync::broadcast::Sender<String>,
     /// Broadcast channel pushing live Audio Forge deltas & telemetry over `/ws/audio/{id}`.
     pub forge_tx: tokio::sync::broadcast::Sender<ForgeWsBroadcast>,
+    /// Broadcast channel pushing live Visual Forge deltas & dual-backend shader bundles over `/ws/visual/{id}`.
+    pub visual_tx: tokio::sync::broadcast::Sender<VisualWsBroadcast>,
     /// Per-token bucket for paid upstream routes. `None` when `paid_rpm = 0`.
     pub rate_limiter: Option<RateLimiter>,
 }
@@ -99,6 +103,7 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     let rate_limiter = RateLimiter::from_limits(&cfg.limits);
     let (review_tx, _) = tokio::sync::broadcast::channel::<String>(64);
     let (forge_tx, _) = tokio::sync::broadcast::channel::<ForgeWsBroadcast>(128);
+    let (visual_tx, _) = tokio::sync::broadcast::channel::<VisualWsBroadcast>(128);
 
     // Lightweight cross-process watcher so reviews created via CLI or MCP trigger
     // instant SSE updates in connected LAN Screening Room browsers.
@@ -138,6 +143,7 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
         allow_lan_review_no_auth,
         review_tx,
         forge_tx: forge_tx.clone(),
+        visual_tx: visual_tx.clone(),
         rate_limiter,
     };
 
@@ -190,6 +196,62 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
                                                 serde_json::json!([]),
                                             );
                                         }
+                                    }
+                                })
+                                .await;
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // Lightweight cross-process watcher so Visual Forge mutations made via CLI or MCP
+    // push live `state_delta` + `shader_bundle` updates to connected `/ws/visual/{id}` stages.
+    {
+        let watch_state = state.clone();
+        tokio::spawn(async move {
+            use std::collections::BTreeMap;
+            let mut stamps: BTreeMap<String, String> = BTreeMap::new();
+            let mut tick = tokio::time::interval(std::time::Duration::from_millis(500));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tick.tick().await;
+                if watch_state.visual_tx.receiver_count() == 0 {
+                    continue;
+                }
+                let st = watch_state.clone();
+                let changed: Vec<String> = tokio::task::spawn_blocking(move || {
+                    imaginarium_core::visual_list_projects(&st.cfg)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|p| format!("{}|{}", p.id, p.updated_at))
+                        .collect()
+                })
+                .await
+                .unwrap_or_default();
+
+                for entry in changed {
+                    if let Some((pid, ts)) = entry.split_once('|') {
+                        let prev = stamps.get(pid).map(String::as_str);
+                        if prev != Some(ts) {
+                            let had_prev = prev.is_some();
+                            stamps.insert(pid.to_string(), ts.to_string());
+                            if had_prev {
+                                let st = watch_state.clone();
+                                let pid_owned = pid.to_string();
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    if let Ok(proj) =
+                                        imaginarium_core::visual_get_project(&st.cfg, &pid_owned)
+                                    {
+                                        visual_ws::broadcast_visual_project_delta(
+                                            &st,
+                                            &pid_owned,
+                                            "external",
+                                            &proj,
+                                            serde_json::json!([]),
+                                        );
                                     }
                                 })
                                 .await;

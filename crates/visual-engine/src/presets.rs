@@ -83,7 +83,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let speed = param(0u);
     let glow = param(1u);
     let fb = clamp(param(2u), 0.0, 0.85);
-    let zoom = max(0.3, param(3u)) * (1.0 - 0.18 * u_drop_urgency());
+    let zoom = max(0.3, param(3u)) * (1.0 - 0.24 * u_drop_urgency() - 0.14 * u_sub());
 
     let p = (in.uv * 2.0 - 1.0) * vec2<f32>(aspect, 1.0) * zoom;
     let t = u_time() * speed;
@@ -92,38 +92,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let mid = u_mid();
     let pres = u_presence();
 
-    // Deep obsidian studio backdrop with subtle radial sanctuary gradient
-    var col = vec3<f32>(0.025, 0.036, 0.062) * (1.0 - 0.35 * length(p));
+    // Deep obsidian studio backdrop pulsing subtly with sub pressure
+    var col = vec3<f32>(0.025, 0.036, 0.068) * (1.0 - 0.30 * length(p)) * (0.85 + 0.55 * sub);
 
     // Three precessing 5-limit harmonic meridian rings (radii 0.36, 0.56, 0.78)
-    let gold = vec3<f32>(0.93, 0.73, 0.35);
-    let copper = vec3<f32>(0.95, 0.48, 0.24);
-    let cyan = vec3<f32>(0.28, 0.86, 0.96);
+    let gold = vec3<f32>(0.96, 0.74, 0.32);
+    let copper = vec3<f32>(0.98, 0.45, 0.20);
+    let cyan = vec3<f32>(0.24, 0.88, 1.00);
 
     let r_len = length(p);
     let ang = atan2(p.y, p.x);
 
-    let p1 = rot2(t * 0.55) * p;
-    let ell1 = length(vec2<f32>(p1.x, p1.y * (1.5 + 0.3 * sin(t * 0.7))));
-    let ring1 = 0.008 / (abs(ell1 - (0.36 + 0.05 * bass)) + 0.004);
-    col += gold * ring1 * (0.45 + 0.85 * bass) * glow;
+    let p1 = rot2(t * 0.65 + bass * 0.45) * p;
+    let ell1 = length(vec2<f32>(p1.x, p1.y * (1.45 + 0.45 * sin(t * 0.7) + 0.35 * bass)));
+    let ring1 = (0.006 + 0.014 * bass) / (abs(ell1 - (0.34 + 0.14 * bass)) + 0.004);
+    col += gold * ring1 * (0.28 + 1.45 * bass) * glow;
 
-    let p2 = rot2(-t * 0.42 + 0.9) * p;
-    let ell2 = length(vec2<f32>(p2.x * (1.45 + 0.25 * cos(t * 0.5)), p2.y));
-    let ring2 = 0.007 / (abs(ell2 - (0.56 + 0.06 * sub)) + 0.004);
-    col += copper * ring2 * (0.38 + 0.95 * sub) * glow;
+    let p2 = rot2(-t * 0.48 + 0.9 - sub * 0.55) * p;
+    let ell2 = length(vec2<f32>(p2.x * (1.40 + 0.38 * cos(t * 0.5) + 0.35 * sub), p2.y));
+    let ring2 = (0.005 + 0.015 * sub) / (abs(ell2 - (0.54 + 0.18 * sub)) + 0.004);
+    col += copper * ring2 * (0.22 + 1.65 * sub) * glow;
 
-    let p3 = rot2(t * 0.28 - 0.6) * p;
+    let p3 = rot2(t * 0.32 - 0.6 + pres * 0.4) * p;
     let ell3 = length(vec2<f32>(p3.x, p3.y * 1.15));
-    let wave_mod = 0.025 * sin(ang * 7.0 + t * 2.2) * (0.3 + pres);
-    let ring3 = 0.006 / (abs(ell3 - (0.76 + wave_mod)) + 0.0045);
-    col += cyan * ring3 * (0.32 + 0.90 * pres) * glow;
+    let wave_mod = 0.055 * sin(ang * 7.0 + t * 2.6) * (0.25 + 1.35 * pres);
+    let ring3 = (0.005 + 0.012 * pres) / (abs(ell3 - (0.76 + wave_mod + 0.10 * mid)) + 0.0045);
+    col += cyan * ring3 * (0.20 + 1.50 * pres) * glow;
 
-    // Crystalline meridian core pulsing with sub + mid
-    let core_r = 0.14 + 0.06 * bass + 0.04 * mid;
-    let facets = abs(sin(ang * 6.0 + t * 1.1)) * 0.018;
-    let core_glow = 0.022 / (max(0.015, r_len - core_r - facets) + 0.02);
-    col += mix(cyan, gold, 0.45 + 0.35 * sin(t)) * core_glow * (0.55 + 0.9 * u_peak()) * glow;
+    // Crystalline meridian core slamming with sub + bass + mid
+    let core_r = 0.12 + 0.16 * sub + 0.09 * bass + 0.05 * mid;
+    let facets = abs(sin(ang * 6.0 + t * 1.4)) * (0.018 + 0.045 * pres);
+    let core_glow = (0.018 + 0.025 * sub) / (max(0.012, r_len - core_r - facets) + 0.018);
+    col += mix(cyan, gold, clamp(0.35 + 0.55 * bass, 0.0, 1.0)) * core_glow * (0.38 + 1.35 * max(sub, u_peak())) * glow;
 
     // Subtle radial 7-fold harmonic spokes
     let spoke = pow(max(0.0, cos(ang * 7.0 - t * 0.4)), 28.0) * smoothstep(0.95, 0.18, r_len);
@@ -264,24 +264,25 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (fi >= ribbons) {
             break;
         }
-        let phase = t * (0.55 + 0.14 * fi) + fi * 1.15;
-        let y_curve = 0.38 * sin(p.x * (1.6 + 0.35 * fi) + phase)
-            + 0.16 * cos(p.x * (3.1 - 0.2 * fi) - phase * 1.3) * (0.45 + bass)
-            + (fi - ribbons * 0.5) * 0.14;
+        let phase = t * (0.62 + 0.16 * fi) + fi * 1.15 + sub * 0.55;
+        let y_curve = (0.32 + 0.30 * sub) * sin(p.x * (1.6 + 0.35 * fi) + phase)
+            + (0.14 + 0.28 * bass) * cos(p.x * (3.2 - 0.2 * fi) - phase * 1.4)
+            + 0.08 * pres * sin(p.x * 7.5 + t * 4.0)
+            + (fi - ribbons * 0.5) * (0.13 + 0.06 * mid);
         let dist = abs(p.y - y_curve);
-        let width = 0.014 + 0.018 * (mid + 0.5 * sub);
-        let band = width / (dist + 0.008);
-        let pal_a = mix(c_cyan, c_emerald, 0.5 + 0.5 * sin(fi * 1.3 + t * 0.5));
-        let pal_b = mix(c_gold, c_violet, 0.5 + 0.5 * cos(p.x * 1.4 - t * 0.6));
-        let rcol = mix(pal_a, pal_b, 0.35 + 0.45 * pres);
-        col += rcol * band * (0.20 + 0.42 * (mid + air)) * shimmer;
+        let width = 0.010 + 0.032 * (0.55 * sub + 0.45 * mid + 0.35 * pres);
+        let band = width / (dist + 0.007);
+        let pal_a = mix(c_cyan, c_emerald, 0.5 + 0.5 * sin(fi * 1.3 + t * 0.6 + bass * 1.2));
+        let pal_b = mix(c_gold, c_violet, 0.5 + 0.5 * cos(p.x * 1.4 - t * 0.7 - sub * 1.4));
+        let rcol = mix(pal_a, pal_b, clamp(0.25 + 0.65 * pres + 0.35 * bass, 0.0, 1.0));
+        col += rcol * band * (0.16 + 0.78 * (0.6 * mid + 0.5 * air + 0.55 * bass)) * shimmer;
     }
 
-    // Subtle harmonic bass horizon pulse
-    let horizon = exp(-abs(p.y) * 9.0) * (0.15 + 0.55 * sub);
-    col += c_gold * horizon;
+    // Punchy harmonic bass horizon flare + central energy burst
+    let horizon = exp(-abs(p.y) * (8.5 - 3.5 * sub)) * (0.12 + 1.15 * sub);
+    col += mix(c_gold, c_cyan, air) * horizon;
 
-    let fb_uv = in.uv + vec2<f32>(0.0, -0.0025 * (1.0 + u_drop_urgency()));
+    let fb_uv = (in.uv - 0.5) * (1.0 - 0.018 * sub) + 0.5 + vec2<f32>(0.0, -0.0035 * (1.0 + 1.8 * u_drop_urgency() + bass));
     let prev = textureSample(prev_frame, prev_sampler, clamp(fb_uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     col = mix(col, max(col, prev * 0.93), fb);
 
@@ -312,38 +313,39 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let pres = u_presence();
     let drop_u = u_drop_urgency();
 
-    let r = max(0.04, length(p));
-    let ang = atan2(p.y, p.x);
+    // Polar cyber tunnel depth coordinates slammed by sub-bass pressure & drop urgency
+    let p_zoom = p * (1.0 - 0.16 * sub * punch - 0.14 * drop_u);
+    let r = max(0.035, length(p_zoom));
+    let ang = atan2(p_zoom.y, p_zoom.x);
 
-    // Polar cyber tunnel depth coordinates warped by sub-bass pressure
-    let inv_r = (0.55 + 0.25 * drop_u) / r + t * 1.4 + sub * 0.45 * punch;
-    let sector = ang * density / 6.2831853 + sin(inv_r * 0.8) * (0.12 + 0.22 * bass);
+    let inv_r = (0.52 + 0.30 * drop_u) / r + t * 1.55 + sub * 0.95 * punch;
+    let sector = ang * density / 6.2831853 + sin(inv_r * 0.9) * (0.14 + 0.42 * bass * punch);
 
     let grid_z = abs(fract(inv_r) - 0.5);
     let grid_a = abs(fract(sector) - 0.5);
-    let line_z = 0.018 / (grid_z + 0.012);
-    let line_a = 0.015 / (grid_a + 0.012);
+    let line_z = (0.012 + 0.024 * sub * punch) / (grid_z + 0.010);
+    let line_a = (0.010 + 0.020 * pres) / (grid_a + 0.010);
 
-    let copper = vec3<f32>(0.98, 0.44, 0.16);
-    let cyan = vec3<f32>(0.20, 0.88, 1.00);
-    let gold = vec3<f32>(0.98, 0.78, 0.28);
+    let copper = vec3<f32>(1.00, 0.42, 0.14);
+    let cyan = vec3<f32>(0.18, 0.90, 1.00);
+    let gold = vec3<f32>(1.00, 0.80, 0.24);
 
-    var col = vec3<f32>(0.02, 0.024, 0.04);
-    let depth_fade = smoothstep(0.05, 0.95, r);
-    col += copper * line_z * (0.28 + 0.85 * sub * punch) * depth_fade;
-    col += cyan * line_a * (0.22 + 0.72 * pres) * depth_fade;
+    var col = vec3<f32>(0.018, 0.022, 0.038);
+    let depth_fade = smoothstep(0.04, 0.95, r);
+    col += copper * line_z * (0.18 + 1.55 * sub * punch) * depth_fade;
+    col += cyan * line_a * (0.16 + 1.30 * pres) * depth_fade;
 
-    // Seismic sub-bass shockwave ring expanding from reactor core
-    let shock_r = fract(u_beat() * 0.25) * 1.25;
-    let shock = 0.016 / (abs(r - shock_r) + 0.014);
-    col += gold * shock * (0.35 + 1.15 * sub * punch);
+    // Seismic sub-bass shockwave ring expanding from reactor core on every kick
+    let shock_r = fract(u_beat() * 0.5) * 1.35;
+    let shock = (0.012 + 0.026 * sub * punch) / (abs(r - shock_r) + 0.012);
+    col += gold * shock * (0.20 + 1.85 * sub * punch);
 
-    // Central reactor plasma core
-    let core = 0.04 / (r + 0.035);
-    col += mix(cyan, copper, clamp(sub * 1.2, 0.0, 1.0)) * core * (0.45 + 0.85 * bass);
+    // Central reactor plasma core slamming with bass & sub
+    let core = (0.028 + 0.048 * sub * punch) / (r + 0.030);
+    col += mix(cyan, copper, clamp(sub * 1.3, 0.0, 1.0)) * core * (0.30 + 1.45 * max(sub, bass));
 
-    // Radial warp feedback persistence
-    let fb_uv = (in.uv - 0.5) * (0.986 - 0.012 * sub) + 0.5;
+    // Radial warp feedback persistence pulling harder on sub hits
+    let fb_uv = (in.uv - 0.5) * (0.985 - 0.026 * sub * punch) + 0.5;
     let prev = textureSample(prev_frame, prev_sampler, clamp(fb_uv, vec2<f32>(0.0), vec2<f32>(1.0))).rgb;
     col = mix(col, max(col, prev * 0.92), fb);
 
