@@ -1,0 +1,17 @@
+[package]
+name = "visual-engine"
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+description = "Imaginarium Visual Forge Mk2 headless wgpu 30 GPU render engine, self-healing naga 30 WGSL validator, 4 original MIT/Apache WGSL showcase presets, ITU-R BT.1702 PhotosensitivityGovernor integration, Vision Telemetry frame critic, and stdin-piped ffmpeg clip forge."
+
+[dependencies]
+anyhow = "1"
+bytemuck = { version = "1.25", features = ["derive"] }
+naga = { version = "30.0", features = ["wgsl-in"] }
+png = "0.17"
+pollster = "1.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+visual-core = { path = "../visual-core" }
+wgpu = "30.0"

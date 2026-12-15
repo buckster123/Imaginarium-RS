@@ -129,6 +129,13 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
         "imaginarium_forge_chimera" => backend.forge_chimera(args).await,
         "imaginarium_forge_compare" => backend.forge_compare(args).await,
         "imaginarium_forge_events" => backend.forge_events(args).await,
+        "imaginarium_visual_project" => backend.visual_project(args).await,
+        "imaginarium_visual_command" => backend.visual_command(args).await,
+        "imaginarium_visual_checkpoint" => backend.visual_checkpoint(args).await,
+        "imaginarium_visual_eval_wgsl" => backend.visual_eval_wgsl(args).await,
+        "imaginarium_visual_capture" => backend.visual_capture(args).await,
+        "imaginarium_visual_render" => backend.visual_render(args).await,
+        "imaginarium_visual_events" => backend.visual_events(args).await,
         other => Err(anyhow::anyhow!("unknown tool: {other}")),
     }
 }
