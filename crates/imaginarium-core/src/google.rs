@@ -2140,6 +2140,7 @@ mod tests {
             resolution: Some("1080p".into()),
             seed: None,
             enable_transcription: None,
+            control: None,
         };
         let vp = g
             .build_video_generate_payload(&vid_req, ModelId::GeminiOmni12Flash, 8, true)
