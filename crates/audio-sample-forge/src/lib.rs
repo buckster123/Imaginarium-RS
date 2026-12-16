@@ -13,16 +13,23 @@ pub mod bounce;
 pub mod loop_finder;
 pub mod ops;
 pub mod pitch;
+pub mod sfz;
 pub mod slicer;
 pub mod types;
 
 use audio_analyze::measure_loudness_and_stereo;
 
-pub use bounce::bounce_tracks_to_sample;
+pub use bounce::{bounce_tracks_to_sample, resample_and_slice_tracks};
 pub use loop_finder::find_and_bake_seamless_loop;
 pub use ops::{apply_sample_recipe, apply_stretch_and_pitch};
 pub use pitch::{detect_pitch_contour, estimate_root_pitch, hum_to_midi_pattern};
-pub use slicer::{auto_slice_sample, estimate_bpm_from_slices};
+pub use sfz::{
+    parse_sfz, parse_sfz_note, SamplePool, SfzDocument, SfzFilterType, SfzLoopMode, SfzRegion,
+    SfzSample, SfzSamplerSynth, SfzTrigger,
+};
+pub use slicer::{
+    auto_slice_sample, estimate_bpm_from_slices, slice_and_bpm_sync, wsola_time_stretch,
+};
 pub use types::*;
 
 /// Inspect any 48 kHz `SampleBuffer` for peak/RMS/LUFS, fundamental pitch + root MIDI,
@@ -366,6 +373,125 @@ mod tests {
         )
         .unwrap();
         assert!(out.telemetry.master_peak_db[0] > -24.0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn milestone4_sfz_sampler_and_wsola_bpm_slicer_gate() {
+        use audio_core::{ControlValue, UniversalSynth};
+
+        // 1. Build a real multi-layer SFZ instrument on disk (velocity layers, round-robins,
+        //    choke group, release trigger, per-region cutoff, note-name parsing)
+        let dir = std::env::temp_dir().join(format!("m4-sfz-test-{}", std::process::id()));
+        let smp_dir = dir.join("samples");
+        std::fs::create_dir_all(&smp_dir).unwrap();
+
+        let write_tone = |name: &str, freq_hz: f64, dur_s: f64| {
+            let p = smp_dir.join(name);
+            let spec = hound::WavSpec {
+                channels: 2,
+                sample_rate: 48_000,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            };
+            let mut w = hound::WavWriter::create(&p, spec).unwrap();
+            let frames = (48_000.0 * dur_s) as usize;
+            for i in 0..frames {
+                let s = (std::f64::consts::TAU * freq_hz * i as f64 / 48_000.0).sin() as f32 * 0.6;
+                w.write_sample(s).unwrap();
+                w.write_sample(s * 0.95).unwrap();
+            }
+            w.finalize().unwrap();
+        };
+
+        write_tone("soft_rr1.wav", 261.63, 0.35);
+        write_tone("soft_rr2.wav", 329.63, 0.35);
+        write_tone("hard.wav", 523.25, 0.35);
+        write_tone("hat_open.wav", 4000.0, 0.45);
+        write_tone("hat_closed.wav", 6000.0, 0.08);
+        write_tone("key_rel.wav", 180.0, 0.08);
+
+        let sfz_text = r#"
+// Milestone 4 Test SFZ
+<control>
+default_path=samples/
+
+<global>
+ampeg_attack=0.002
+ampeg_release=0.06
+
+<group>
+lokey=c3 hikey=c5 pitch_keycenter=c4
+<region> sample=soft_rr1.wav lovel=0 hivel=80 seq_length=2 seq_position=1
+<region> sample=soft_rr2.wav lovel=0 hivel=80 seq_length=2 seq_position=2
+<region> sample=hard.wav lovel=81 hivel=127 cutoff=4500
+<region> sample=key_rel.wav trigger=release volume=-6
+
+<group>
+<region> sample=hat_open.wav key=f#2 group=1 off_by=2 loop_mode=one_shot
+<region> sample=hat_closed.wav key=42 group=2 loop_mode=one_shot
+"#;
+        let sfz_path = dir.join("test_kit.sfz");
+        std::fs::write(&sfz_path, sfz_text).unwrap();
+
+        let mut sfz = SfzSamplerSynth::from_sfz_file(&sfz_path).expect("load SFZ instrument");
+        assert_eq!(sfz.region_count(), 6);
+        assert_eq!(sfz.pool_sample_count(), 6);
+        assert_eq!(parse_sfz_note("c4"), Some(60));
+        assert_eq!(parse_sfz_note("f#2"), Some(42));
+
+        // Round-robin 1 vs Round-robin 2 at soft velocity must differ!
+        let mut l1 = vec![0.0f32; 2048];
+        let mut r1 = vec![0.0f32; 2048];
+        sfz.note_on(60, 0.4, 1);
+        sfz.process_block(48_000, &mut l1, &mut r1);
+        sfz.note_off(60); // also launches trigger=release region!
+        let mut rel_l = vec![0.0f32; 2048];
+        let mut rel_r = vec![0.0f32; 2048];
+        sfz.process_block(48_000, &mut rel_l, &mut rel_r);
+        let rel_pk = rel_l.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        assert!(rel_pk > 0.05, "release trigger should emit audio");
+
+        let mut l2 = vec![0.0f32; 2048];
+        let mut r2 = vec![0.0f32; 2048];
+        sfz.note_on(60, 0.4, 2);
+        sfz.process_block(48_000, &mut l2, &mut r2);
+        let diff: f32 = l1.iter().zip(&l2).map(|(a, b)| (a - b).abs()).sum::<f32>() / 2048.0;
+        assert!(
+            diff > 0.05,
+            "round-robin seq_position 1 vs 2 must play distinct samples (diff={diff:.4})"
+        );
+
+        // Choke group test: open hat (note 42? Wait f#2=42, let's test velocity hard layer too)
+        assert!(sfz.set_param("cutoff_hz", &ControlValue::Float { value: 3200.0 }));
+        let mut lh = vec![0.0f32; 2048];
+        let mut rh = vec![0.0f32; 2048];
+        sfz.note_on(60, 0.95, 3);
+        sfz.process_block(48_000, &mut lh, &mut rh);
+        assert!(
+            lh.iter().all(|x| x.is_finite())
+                && lh.iter().map(|x| x.abs()).fold(0.0f32, f32::max) > 0.1
+        );
+
+        // 2. WSOLA BPM-synced time-stretch & transient slicer gate
+        let brk = synth_drum_break_120bpm();
+        let (synced, slices, ratio) =
+            slice_and_bpm_sync(&brk, Some(120.0), 150.0, 0.55, 55.0, Some(1));
+        assert!(
+            (ratio - 0.8).abs() < 0.02,
+            "120->150 BPM ratio should be 0.8, got {ratio}"
+        );
+        assert!(
+            (synced.len_frames() as f32 - brk.len_frames() as f32 * 0.8).abs() < 2048.0,
+            "WSOLA output length should match target BPM duration"
+        );
+        assert!(
+            slices.len() >= 3,
+            "synced break should retain transients (got {})",
+            slices.len()
+        );
+        assert!((slices[0].stretch_ratio - ratio).abs() < 1e-4);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

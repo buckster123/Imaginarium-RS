@@ -251,6 +251,9 @@ impl AudioProject {
                 SoundSource::SoundFont { sf2_path, .. } => {
                     push_unique("sf2", sf2_path, Some("user_supplied"));
                 }
+                SoundSource::SfzInstrument { sfz_path, .. } => {
+                    push_unique("sfz", sfz_path, Some("user_supplied"));
+                }
                 SoundSource::ClapPlugin { plugin_path, .. } => {
                     let kind = if plugin_path.to_ascii_lowercase().ends_with(".vst3") {
                         "vst3"
@@ -422,6 +425,25 @@ pub struct SlicePad {
     pub reverse: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choke_group: Option<u8>,
+    /// Optional per-slice low-pass filter cutoff in Hz (`0.0` = bypass, `80.0..=20000.0`).
+    #[serde(default)]
+    pub cutoff_hz: f32,
+    /// Optional per-slice attack fade-in in seconds (default `0.002`).
+    #[serde(default = "default_slice_attack_s")]
+    pub attack_s: f32,
+    /// Optional per-slice decay envelope in seconds (`0.0` = full natural slice duration).
+    #[serde(default)]
+    pub decay_s: f32,
+    /// Optional time-stretch ratio metadata recorded by BPM-synced WSOLA slicing (default `1.0`).
+    #[serde(default = "default_slice_stretch_ratio")]
+    pub stretch_ratio: f32,
+}
+
+fn default_slice_attack_s() -> f32 {
+    0.002
+}
+fn default_slice_stretch_ratio() -> f32 {
+    1.0
 }
 
 /// Phase 1 built-in deterministic oscillator voice preset (lets agents compose
@@ -490,6 +512,12 @@ pub enum SoundSource {
         bank: i32,
         #[serde(default)]
         program: i32,
+        #[serde(default)]
+        params: BTreeMap<String, f64>,
+    },
+    /// Pure-Rust `.sfz` multi-sampled instrument (velocity layers, round-robins, release triggers, choke groups).
+    SfzInstrument {
+        sfz_path: String,
         #[serde(default)]
         params: BTreeMap<String, f64>,
     },

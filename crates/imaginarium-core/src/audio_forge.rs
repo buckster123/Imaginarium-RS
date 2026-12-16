@@ -89,6 +89,48 @@ impl audio_core::AudioPluginFactory for CompositePluginFactory {
         track: &audio_core::Track,
         project_dir: &std::path::Path,
     ) -> Option<anyhow::Result<Box<dyn audio_core::UniversalSynth>>> {
+        if let audio_core::SoundSource::SfzInstrument { sfz_path, params } = &track.source {
+            use audio_core::UniversalSynth as _;
+            let p = PathBuf::from(sfz_path);
+            let full = if p.is_absolute() {
+                p
+            } else {
+                project_dir.join(p)
+            };
+            return Some(
+                audio_sample_forge::SfzSamplerSynth::from_sfz_file(&full).map(|mut synth| {
+                    for (k, &v) in params {
+                        let _ = synth.set_param(k, &audio_core::ControlValue::Float { value: v });
+                    }
+                    Box::new(synth) as Box<dyn audio_core::UniversalSynth>
+                }),
+            );
+        }
+        if let audio_core::SoundSource::NativeSynth {
+            model_id,
+            preset: Some(sfz_path),
+            params,
+        } = &track.source
+        {
+            if model_id.eq_ignore_ascii_case("sfz_sampler") {
+                use audio_core::UniversalSynth as _;
+                let p = PathBuf::from(sfz_path);
+                let full = if p.is_absolute() {
+                    p
+                } else {
+                    project_dir.join(p)
+                };
+                return Some(
+                    audio_sample_forge::SfzSamplerSynth::from_sfz_file(&full).map(|mut synth| {
+                        for (k, &v) in params {
+                            let _ =
+                                synth.set_param(k, &audio_core::ControlValue::Float { value: v });
+                        }
+                        Box::new(synth) as Box<dyn audio_core::UniversalSynth>
+                    }),
+                );
+            }
+        }
         if let audio_core::SoundSource::ClapPlugin {
             plugin_path,
             plugin_id,

@@ -794,6 +794,7 @@ pub fn build_track_synth(
         SoundSource::NativeSynth { .. }
         | SoundSource::LiveDsp { .. }
         | SoundSource::SoundFont { .. }
+        | SoundSource::SfzInstrument { .. }
         | SoundSource::ClapPlugin { .. } => {
             if let Some(factory) = crate::synth::plugin_factory() {
                 if let Some(res) = factory.build_synth(project, track, project_dir) {

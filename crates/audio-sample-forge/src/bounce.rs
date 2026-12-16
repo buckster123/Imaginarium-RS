@@ -44,3 +44,32 @@ pub fn bounce_tracks_to_sample(
         sample_rate: buffers.sample_rate,
     })
 }
+
+/// One-call Audio Forge stem self-resampling + BPM-synced WSOLA slicing:
+/// bounces `source_tracks` over `[start_beat, end_beat)`, optionally WSOLA-syncs to `target_bpm`,
+/// and returns both the rendered stereo `SampleBuffer` and its transient `SlicePad`s ready to
+/// mount directly onto a `SoundSource::SlicedKit` track!
+#[allow(clippy::too_many_arguments)]
+pub fn resample_and_slice_tracks(
+    project: &AudioProject,
+    source_tracks: &[String],
+    start_beat: f64,
+    end_beat: f64,
+    project_dir: &Path,
+    target_bpm: Option<f64>,
+    sensitivity: f32,
+    choke_group: Option<u8>,
+) -> anyhow::Result<(SampleBuffer, Vec<audio_core::SlicePad>, f32)> {
+    let bounced =
+        bounce_tracks_to_sample(project, source_tracks, start_beat, end_beat, project_dir)?;
+    let src_bpm = project.bpm_at(start_beat);
+    let dst_bpm = target_bpm.unwrap_or(src_bpm);
+    Ok(crate::slicer::slice_and_bpm_sync(
+        &bounced,
+        Some(src_bpm),
+        dst_bpm,
+        sensitivity,
+        55.0,
+        choke_group,
+    ))
+}
