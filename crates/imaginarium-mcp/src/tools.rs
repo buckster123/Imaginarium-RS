@@ -493,7 +493,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_review_wait",
-            "Check or wait for a human Screening Room decision (approved/revise/rejected + selected_ids + optional note). Set no_wait=true for a one-shot status check.",
+            "Check or wait for a human Screening Room decision (approved/revise/rejected + selected_ids + saved_shader_ids + timestamped timeline_notes + optional note). Set no_wait=true for a one-shot status check.",
             json!({
                 "type": "object",
                 "properties": {
