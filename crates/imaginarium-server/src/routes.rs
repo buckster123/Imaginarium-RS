@@ -2021,6 +2021,10 @@ struct ReviewDecideBody {
     #[serde(default)]
     selected_ids: Vec<String>,
     #[serde(default)]
+    saved_shader_ids: Vec<String>,
+    #[serde(default)]
+    timeline_notes: Vec<imaginarium_core::reviews::TimelineNote>,
+    #[serde(default)]
     note: Option<String>,
 }
 
@@ -2037,7 +2041,14 @@ async fn reviews_decide(
         Ok(s) => s,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match store.decide(&id, verdict, body.selected_ids, body.note) {
+    match store.decide_with_details(
+        &id,
+        verdict,
+        body.selected_ids,
+        body.saved_shader_ids,
+        body.timeline_notes,
+        body.note,
+    ) {
         Ok(rec) => {
             let _ = state.review_tx.send(format!("decided:{id}"));
             Json(json!({

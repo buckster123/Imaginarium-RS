@@ -167,12 +167,29 @@ fn default_true() -> bool {
     true
 }
 
+/// Timestamped human feedback cue anchored to a playback position in a video or audio item.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelineNote {
+    /// Candidate item identifier (`ReviewItem.id`).
+    pub item_id: String,
+    /// Playback position in seconds (`>= 0.0`).
+    pub time_s: f64,
+    /// Feedback text recorded at this timestamp.
+    pub text: String,
+}
+
 /// Human verdict recorded from the Screening Room UI (or API).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReviewDecision {
     pub verdict: ReviewStatus,
     #[serde(default)]
     pub selected_ids: Vec<String>,
+    /// Candidate items flagged "Save this shader / look to Rolodex" by the reviewer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub saved_shader_ids: Vec<String>,
+    /// Timestamped playback cue notes recorded while auditioning video/audio items.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline_notes: Vec<TimelineNote>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub decided_at: DateTime<Utc>,
@@ -460,17 +477,69 @@ impl ReviewStore {
         selected_ids: Vec<String>,
         note: Option<String>,
     ) -> Result<ReviewRecord> {
+        self.decide_with_details(
+            review_id,
+            verdict,
+            selected_ids,
+            Vec::new(),
+            Vec::new(),
+            note,
+        )
+    }
+
+    pub fn decide_with_details(
+        &self,
+        review_id: &str,
+        verdict: ReviewStatus,
+        selected_ids: Vec<String>,
+        saved_shader_ids: Vec<String>,
+        timeline_notes: Vec<TimelineNote>,
+        note: Option<String>,
+    ) -> Result<ReviewRecord> {
         let mut rec = self
             .get(review_id)?
             .ok_or_else(|| Error::JobNotFound(format!("review not found: {review_id}")))?;
         let now = Utc::now();
         let cleaned_note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+        let mut cleaned_shaders: Vec<String> = Vec::new();
+        for sid in saved_shader_ids {
+            let trimmed = sid.trim().to_string();
+            if !trimmed.is_empty() && !cleaned_shaders.contains(&trimmed) {
+                cleaned_shaders.push(trimmed);
+            }
+        }
+
+        let mut cleaned_timeline: Vec<TimelineNote> = timeline_notes
+            .into_iter()
+            .filter_map(|n| {
+                let item_id = n.item_id.trim().to_string();
+                let text = n.text.trim().to_string();
+                if item_id.is_empty() || text.is_empty() || !n.time_s.is_finite() {
+                    return None;
+                }
+                let time_s = (n.time_s.max(0.0) * 100.0).round() / 100.0;
+                Some(TimelineNote {
+                    item_id,
+                    time_s,
+                    text,
+                })
+            })
+            .collect();
+        cleaned_timeline.sort_by(|a, b| {
+            a.item_id
+                .cmp(&b.item_id)
+                .then_with(|| a.time_s.total_cmp(&b.time_s))
+        });
+
         let decision = if verdict == ReviewStatus::Pending {
             None
         } else {
             Some(ReviewDecision {
                 verdict,
                 selected_ids,
+                saved_shader_ids: cleaned_shaders,
+                timeline_notes: cleaned_timeline,
                 note: cleaned_note,
                 decided_at: now,
             })
@@ -652,5 +721,39 @@ mod tests {
         let redacted = redact_for_client(decided);
         assert!(redacted.items[0].file_path.is_none());
         assert!(redacted.items[0].content_url.is_some());
+
+        // Round-trip saved_shader_ids + sorted timeline_notes
+        let detailed = store
+            .decide_with_details(
+                &created.review_id,
+                ReviewStatus::Revise,
+                vec!["m3-1".into()],
+                vec!["m3-1".into(), "m3-1".into()],
+                vec![
+                    TimelineNote {
+                        item_id: "m3-1".into(),
+                        time_s: 42.346,
+                        text: "Kaleidoscope pop is killer here!".into(),
+                    },
+                    TimelineNote {
+                        item_id: "m3-1".into(),
+                        time_s: 3.1,
+                        text: "Silver threads fade in nicely".into(),
+                    },
+                ],
+                Some("Save shader & trim intro by 1s".into()),
+            )
+            .unwrap();
+        let dec = detailed.decision.as_ref().unwrap();
+        assert_eq!(dec.saved_shader_ids, vec!["m3-1"]);
+        assert_eq!(dec.timeline_notes.len(), 2);
+        assert!((dec.timeline_notes[0].time_s - 3.1).abs() < 1e-6);
+        assert!((dec.timeline_notes[1].time_s - 42.35).abs() < 1e-6);
+
+        // Legacy ReviewDecision JSON without new fields still deserializes cleanly
+        let legacy_json = r#"{"verdict":"approved","selected_ids":["m3-1"],"note":"ok","decided_at":"2026-12-16T20:00:00Z"}"#;
+        let parsed: ReviewDecision = serde_json::from_str(legacy_json).unwrap();
+        assert!(parsed.saved_shader_ids.is_empty());
+        assert!(parsed.timeline_notes.is_empty());
     }
 }
