@@ -121,3 +121,26 @@ Trained on **licensed Freesound + AudioSparx** data (strong copyright safety for
   - Post-trained checkpoints (`small-sfx`, `small-music`, `medium`) default to **`steps: 8`**, **`cfg_scale: 1.0`** (`cfg_scale` and `negative_prompt` only apply to `-base` checkpoints).
   - **`medium` REQUIRES `flash-attn` (Flash Attention 2):** Without `flash-attn`, `medium` outputs static glitch noise! Always verify `from flash_attn import flash_attn_func` on CUDA hosts.
 - **Audio-to-Audio & Inpainting:** Pass `init_audio: "library:{job_id}"` + `init_noise_level` (`0.4` timbre transfer, `0.6` style transfer) OR `inpaint_start_s` / `inpaint_end_s` to regenerate a section or extend past the original end!
+
+---
+
+## 5. Google Lyria 4 (`lyria-4`) Field-Tested Playbook & Audio Forge Upscaler
+
+Flat **`$0.10`/request** (paid Gemini API `/v1beta/interactions`, `24–32s` wall time, `48 kHz` stereo MP3 mastered right to **`-14.25 LUFS`**, up to `5 min`, emits audio + structured Markdown `song_plan.txt` alongside `00.mp3`). Google claims no ownership and allows commercial/SaaS use on paid tiers (non-exclusive; carries imperceptible SynthID + C2PA — never strip, and never submit raw AI audio to YouTube Content ID).
+
+1. **Killer Superpower — Pure-Rust Audio Forge → Lyria 4 Instrumental Upscaler (`--ref` + `--instrumental`):**
+   - Feeding a pure-Rust Audio Forge Mk1.2 track into Lyria 4 transforms it into an ultra-clean, club-ready analog studio master while preserving exact groove and tempo (live-verified: *Berlin Bunker 303* → *Acid Cavern* `135.1s` `138 BPM`, and *Meridian Drift v3.2* → *Glass Meridian* locked **exact `107.8 BPM`** automatically with zero `--bpm` hint!).
+   - **CRITICAL `--ref` Slice Rule (Anti-`recitation` & Payload Safety):** Always transcode and slice Audio Forge WAVs to a **15–25s 192 kbps MP3** (`~500 KB`) of the peak groove window! Feeding a 45s repetitive club loop tripped Google `HTTP 400 ("code": "recitation")` false positives, whereas a 22s peak slice inside Google's ~30s style window sailed straight through and appeared cleanly as `Ref1:` in `song_plan.txt`.
+2. **Pinpoint Timestamp Steering (`[0:00 - 0:25] ... Intensity: X/10`):**
+   - Lyria 4 maps explicit timestamp blocks in `style` 1:1 into its internal bar-locked planner (`## A [0:00]`, `## B [0:25]`, `## C [1:05]`, `## D [1:30]`, `## E [2:00]`) and hits `duration_s` within ~0.2s (`135.144s` on a `135s` target).
+   - For pure instrumentals, combine **`--instrumental`** with the word **`"Instrumental"`** early in `style` so Lyria sets `is_instrumental: true` with zero vocal bleed.
+3. **Custom Lyrics & Vocal Placement:**
+   - **NEVER omit lyrics** on a vocal request unless you want improvised/random auto-lyrics!
+   - Put all vocal delivery/style directions (*breathy soprano, close-mic'd, harmonies*) in `style` **above** `Lyrics:`, never inside the lyrics block. Use clean `[Verse]`, `[Pre-Chorus]`, `[Chorus]`, `[Bridge]`, `[Outro]` tags.
+   - **Multi-Model Routing Honesty:** Lyria 4's instrumental mastering, groove transfer, and timestamp discipline are S-tier, while its default female pop vocal tone tends to feel safer/more mainstream than **`minimax-music-3`** (characterful flagship vocals) or **Suno** (wild OOD sound design). Pair **Audio Forge → Lyria 4 (`--instrumental`) → Visual Forge Mk2** for `$0.10` club/DJ tracks + 60 fps GPU videos, and reach for `minimax-music-3` / Suno when distinctive lead vocals are the centerpiece.
+4. **Stateful Co-Producer Edits (`--continue-job` / `previous_interaction_id`):**
+   - Pass `--continue-job library:{prior_job_id}` and keep `style` focused **strictly on the delta** (swap lyrics, strip vocals, widen a synth break, replace a stem, extend an outro, or translate lyrics while preserving voice & melody).
+   - Live-verified on *Crystalline Shadows* (`120.408s` parent → **`120.408s`** child to the millisecond!): Lyria 4 performs timestamp-locked surgical inpainting (`[0:14-0:28]`, `[0:28-0:43]`, etc.) instead of regenerating from scratch.
+5. **Guardrails & Mastering Note:**
+   - Never name real commercial artists in prompts (triggers safety blocks; describe physical instruments/production instead).
+   - Lyria 4 MP3s occasionally have `+0.15..+0.35 dBTP` inter-sample peak lift at `-14.25 LUFS` — apply a gentle `-1 dBTP` limiter (`alimiter=limit=-1dB`) when muxing into video masters.
