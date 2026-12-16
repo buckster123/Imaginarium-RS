@@ -9,8 +9,8 @@ use audio_core::{
 };
 
 use crate::primitives::{
-    midi_note_to_hz, AdaaMultidrive, DcBlocker, Glide, GlideMode, MorphVco, NoteStack,
-    Oversampler4x, VoiceMode,
+    midi_note_to_hz, Adaa1Tanh, AdaaMultidrive, AnalogDrift, DcBlocker, Glide, GlideMode, MorphVco,
+    NoteStack, OversampleQuality, Oversampler4x, VoiceMode,
 };
 
 /// 4-stage asymmetric diode-ladder filter (18 dB/oct resonant rolloff with natural
@@ -89,7 +89,11 @@ pub struct AcidDiodeSynth {
     accent_amt: f64,   // 0.0..1.0
     slide_time_s: f64, // 0.01..0.25 s (constant-time legato slide)
     overdrive: f64,    // 0.0..1.0
+    analog_drift: f64, // 0.0..1.0
+    quality: OversampleQuality,
     output_gain: f64,
+    drift: AnalogDrift,
+    out_adaa: Adaa1Tanh,
     base_seed: u64,
     sample_rate: f64,
     peak_accent: f32,
@@ -118,7 +122,11 @@ impl AcidDiodeSynth {
             accent_amt: 0.75,
             slide_time_s: 0.065,
             overdrive: 0.35,
+            analog_drift: 0.0,
+            quality: OversampleQuality::Studio,
             output_gain: 0.92,
+            drift: AnalogDrift::new(seed ^ 0xAC1D_0303),
+            out_adaa: Adaa1Tanh::new(),
             base_seed: seed,
             sample_rate: sr,
             peak_accent: 0.0,
@@ -280,6 +288,8 @@ impl UniversalSynth for AcidDiodeSynth {
             "accent_amt" | "accent" => self.accent_amt = v.clamp(0.0, 1.0),
             "slide_time_s" => self.slide_time_s = v.clamp(0.01, 0.25),
             "overdrive" => self.overdrive = v.clamp(0.0, 1.0),
+            "analog_drift" => self.analog_drift = v.clamp(0.0, 1.0),
+            "quality" => self.quality = OversampleQuality::from_param(v),
             "output_gain" => self.output_gain = v.clamp(0.0, 2.0),
             _ => return false,
         }
@@ -313,26 +323,39 @@ impl UniversalSynth for AcidDiodeSynth {
             }
 
             let note = self.glide.tick(self.slide_time_s, GlideMode::ConstTime, sr);
-            let hz = midi_note_to_hz(note);
+            let hz = midi_note_to_hz(note) * self.drift.tick_pitch_ratio(self.analog_drift);
             let env_oct = (self.filt_env * self.env_mod * 4.2) + (self.accent_env * 2.4);
-            let eff_cut = (self.cutoff_hz * (2.0f64).powf(env_oct)).clamp(40.0, os_sr * 0.36);
+            let eff_cut = (self.cutoff_hz
+                * self.drift.cutoff_scale(self.analog_drift)
+                * (2.0f64).powf(env_oct))
+            .clamp(40.0, os_sr * 0.36);
             let eff_res = (self.resonance + self.accent_env * 0.12).clamp(0.0, 1.0);
             let eff_drive = (self.overdrive + self.accent_env * 0.25).clamp(0.0, 1.0);
 
-            let mut os_buf = [0.0f64; 4];
-            for slot in &mut os_buf {
-                let (vco, _, _) = self.osc.tick(hz, 0.0, shape, 0.04, os_sr, None);
-                let filt = self.ladder.tick(vco * 1.15, eff_cut, eff_res, os_sr);
-                *slot = self.drive_fx.tick(filt, eff_drive);
-            }
-            let dec = self
-                .os
-                .decimate_4(os_buf[0], os_buf[1], os_buf[2], os_buf[3]);
+            let dec = match self.quality {
+                OversampleQuality::Studio => {
+                    let mut os_buf = [0.0f64; 4];
+                    for slot in &mut os_buf {
+                        let (vco, _, _) = self.osc.tick(hz, 0.0, shape, 0.04, os_sr, None);
+                        let filt = self.ladder.tick(vco * 1.15, eff_cut, eff_res, os_sr);
+                        *slot = self.drive_fx.tick(filt, eff_drive);
+                    }
+                    self.os
+                        .decimate_4(os_buf[0], os_buf[1], os_buf[2], os_buf[3])
+                }
+                OversampleQuality::Draft => {
+                    let (vco, _, _) = self.osc.tick(hz, 0.0, shape, 0.04, sr, None);
+                    let filt = self
+                        .ladder
+                        .tick(vco * 1.15, eff_cut.min(sr * 0.40), eff_res, sr);
+                    self.drive_fx.tick(filt, eff_drive)
+                }
+            };
             let vca = self.dc.tick(dec)
                 * self.amp_env
                 * (1.0 + 0.35 * self.accent_env)
                 * self.output_gain;
-            let s = (vca * 0.95).tanh() as f32;
+            let s = self.out_adaa.process(vca * 0.95) as f32;
             out_l[i] += s;
             out_r[i] += s;
         }
@@ -353,6 +376,8 @@ impl UniversalSynth for AcidDiodeSynth {
         self.dc.reset();
         self.os.reset();
         self.glide.reset();
+        self.drift.reset(self.base_seed ^ 0xAC1D_0303);
+        self.out_adaa.reset();
         self.stack.clear();
         self.amp_env = 0.0;
         self.filt_env = 0.0;

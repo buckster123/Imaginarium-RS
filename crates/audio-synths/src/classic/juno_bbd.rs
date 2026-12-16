@@ -7,7 +7,8 @@ use audio_core::{
 };
 
 use crate::primitives::{
-    midi_note_to_hz, AudioRateLfo, Dahdsr, DahdsrParams, LfoWave, MorphVco, NoiseGen, ZdfLadder,
+    midi_note_to_hz, Adaa1Tanh, AnalogDrift, AudioRateLfo, Dahdsr, DahdsrParams, LfoWave, MorphVco,
+    NoiseGen, OversampleQuality, Oversampler2x, ZdfLadder, ZdfSvf,
 };
 
 const JUNO_VOICES: usize = 8;
@@ -21,8 +22,10 @@ struct JunoVoice {
     osc: MorphVco,
     noise: NoiseGen,
     lpf: ZdfLadder,
+    svf: ZdfSvf,
+    hpf: ZdfSvf,
     env: Dahdsr,
-    hpf_z: f64,
+    drift: AnalogDrift,
 }
 
 impl JunoVoice {
@@ -34,8 +37,10 @@ impl JunoVoice {
             osc: MorphVco::new(seed),
             noise: NoiseGen::new(seed ^ 0xA5A5),
             lpf: ZdfLadder::new(sr),
+            svf: ZdfSvf::new(sr),
+            hpf: ZdfSvf::new(sr),
             env: Dahdsr::new(),
-            hpf_z: 0.0,
+            drift: AnalogDrift::new(seed ^ 0xD41F_7001),
         }
     }
 
@@ -45,12 +50,14 @@ impl JunoVoice {
         self.osc.reset(seed);
         self.noise.reset(seed ^ 0xA5A5);
         self.lpf.reset();
+        self.svf.reset();
+        self.hpf.reset();
         self.env.reset();
-        self.hpf_z = 0.0;
+        self.drift.reset(seed ^ 0xD41F_7001);
     }
 }
 
-/// Lush 8-voice polyphonic DCO + Stereo BBD Chorus synth implementing `UniversalSynth`.
+/// Lush 8-voice polyphonic DCO + ZDF Ladder/SVF + Stereo BBD Chorus synth implementing `UniversalSynth`.
 pub struct JunoBbdSynth {
     voices: Vec<JunoVoice>,
     lfo: AudioRateLfo,
@@ -59,6 +66,11 @@ pub struct JunoBbdSynth {
     bbd_r: Vec<f64>,
     bbd_pos: usize,
     bbd_phase: f64,
+    // Studio 2x ADAA output saturation
+    os_l: Oversampler2x,
+    os_r: Oversampler2x,
+    sat_l: Adaa1Tanh,
+    sat_r: Adaa1Tanh,
     // Parameters
     saw_level: f64,
     pulse_level: f64,
@@ -69,6 +81,8 @@ pub struct JunoBbdSynth {
     hpf_hz: f64,
     cutoff_hz: f64,
     resonance: f64,
+    /// `0` = 24 dB/oct ZDF Ladder (default), `1` = 12 dB/oct Cytomic TPT ZDF SVF
+    filter_mode: u8,
     env_amt: f64,
     lfo_rate_hz: f64,
     lfo_filter_amt: f64,
@@ -78,6 +92,8 @@ pub struct JunoBbdSynth {
     release_s: f64,
     /// `0` = Off, `1` = Chorus I (slow lush), `2` = Chorus II (wider), `3` = I+II (fast shimmer)
     chorus_mode: u8,
+    analog_drift: f64,
+    quality: OversampleQuality,
     output_gain: f64,
     age_counter: u64,
     base_seed: u64,
@@ -96,6 +112,10 @@ impl JunoBbdSynth {
             bbd_r: vec![0.0; BBD_BUF_LEN],
             bbd_pos: 0,
             bbd_phase: 0.0,
+            os_l: Oversampler2x::new(),
+            os_r: Oversampler2x::new(),
+            sat_l: Adaa1Tanh::new(),
+            sat_r: Adaa1Tanh::new(),
             saw_level: 0.72,
             pulse_level: 0.55,
             pulse_width: 0.5,
@@ -105,6 +125,7 @@ impl JunoBbdSynth {
             hpf_hz: 90.0,
             cutoff_hz: 1_850.0,
             resonance: 0.22,
+            filter_mode: 0,
             env_amt: 0.48,
             lfo_rate_hz: 0.85,
             lfo_filter_amt: 0.15,
@@ -113,6 +134,8 @@ impl JunoBbdSynth {
             sustain: 0.72,
             release_s: 0.55,
             chorus_mode: 2,
+            analog_drift: 0.0,
+            quality: OversampleQuality::Studio,
             output_gain: 0.85,
             age_counter: 0,
             base_seed: seed,
@@ -341,6 +364,9 @@ impl UniversalSynth for JunoBbdSynth {
             "sustain" => self.sustain = v.clamp(0.0, 1.0),
             "release_s" => self.release_s = v.clamp(0.01, 6.0),
             "chorus_mode" => self.chorus_mode = (v.round() as i64).clamp(0, 3) as u8,
+            "filter_mode" => self.filter_mode = (v.round() as i64).clamp(0, 1) as u8,
+            "analog_drift" => self.analog_drift = v.clamp(0.0, 1.0),
+            "quality" => self.quality = OversampleQuality::from_param(v),
             "output_gain" => self.output_gain = v.clamp(0.0, 2.0),
             _ => return false,
         }
@@ -356,7 +382,6 @@ impl UniversalSynth for JunoBbdSynth {
             release_s: self.release_s,
             ..Default::default()
         };
-        let hp_alpha = (2.0 * std::f64::consts::PI * self.hpf_hz / sr).clamp(0.001, 0.5);
         let (bbd_rate, bbd_depth_ms, bbd_mix) = match self.chorus_mode {
             0 => (0.0, 0.0, 0.0),
             1 => (0.51, 2.6, 0.45),
@@ -372,8 +397,16 @@ impl UniversalSynth for JunoBbdSynth {
                 if !v.env.is_active() {
                     continue;
                 }
-                let e = v.env.tick(&ep, sr);
-                let hz = midi_note_to_hz(v.note);
+                let v_ep = if self.analog_drift > 1e-4 {
+                    DahdsrParams {
+                        decay_s: ep.decay_s * v.drift.decay_scale(self.analog_drift),
+                        ..ep.clone()
+                    }
+                } else {
+                    ep.clone()
+                };
+                let e = v.env.tick(&v_ep, sr);
+                let hz = midi_note_to_hz(v.note) * v.drift.tick_pitch_ratio(self.analog_drift);
                 let pw = (self.pulse_width + lfo_val * self.pwm_depth).clamp(0.08, 0.92);
                 let (saw, sub, _) = v.osc.tick(hz, 0.0, 0.3333, 0.03, sr, None);
                 let pulse = if v.osc.phase < pw { 0.5 } else { -0.5 };
@@ -385,18 +418,30 @@ impl UniversalSynth for JunoBbdSynth {
                 let raw =
                     saw * self.saw_level + pulse * self.pulse_level + sub * self.sub_level + nz;
 
-                // 1-pole HPF
-                v.hpf_z += hp_alpha * (raw - v.hpf_z);
-                let hp = raw - v.hpf_z;
+                // TPT ZDF 2-pole HPF (clean analog sub-cleanup)
+                let hp = if self.hpf_hz > 18.0 {
+                    v.hpf.set_sample_rate(sr);
+                    v.hpf.set_params(self.hpf_hz, 0.0);
+                    v.hpf.process_hp(raw)
+                } else {
+                    raw
+                };
 
-                // 4-pole OTA LPF
-                v.lpf.fs_oversampled = sr;
+                // 4-pole ZDF Ladder OR 2-pole Cytomic TPT ZDF SVF
                 let cut = (self.cutoff_hz
+                    * v.drift.cutoff_scale(self.analog_drift)
                     * (2.0f64).powf(e * self.env_amt * 4.0 + lfo_val * self.lfo_filter_amt))
-                .clamp(40.0, sr * 0.40);
-                v.lpf.cutoff_hz = cut;
-                v.lpf.resonance = self.resonance;
-                let filt = v.lpf.tick(hp * 0.65);
+                .clamp(40.0, sr * 0.42);
+                let filt = if self.filter_mode == 1 {
+                    v.svf.set_sample_rate(sr);
+                    v.svf.set_params(cut, self.resonance);
+                    v.svf.process_lp(hp * 0.65)
+                } else {
+                    v.lpf.fs_oversampled = sr;
+                    v.lpf.cutoff_hz = cut;
+                    v.lpf.resonance = self.resonance;
+                    v.lpf.tick(hp * 0.65)
+                };
                 mono += filt * e * 0.35;
             }
 
@@ -423,8 +468,24 @@ impl UniversalSynth for JunoBbdSynth {
             };
             self.bbd_pos = (self.bbd_pos + 1) % BBD_BUF_LEN;
 
-            out_l[i] += (sl * self.output_gain).tanh() as f32;
-            out_r[i] += (sr_out * self.output_gain).tanh() as f32;
+            let (out_sample_l, out_sample_r) = match self.quality {
+                OversampleQuality::Studio => {
+                    let sat_l = &mut self.sat_l;
+                    let sat_r = &mut self.sat_r;
+                    (
+                        self.os_l
+                            .process_sample(sl * self.output_gain, |x| sat_l.process(x)),
+                        self.os_r
+                            .process_sample(sr_out * self.output_gain, |x| sat_r.process(x)),
+                    )
+                }
+                OversampleQuality::Draft => (
+                    self.sat_l.process(sl * self.output_gain),
+                    self.sat_r.process(sr_out * self.output_gain),
+                ),
+            };
+            out_l[i] += out_sample_l as f32;
+            out_r[i] += out_sample_r as f32;
         }
     }
 
@@ -447,6 +508,10 @@ impl UniversalSynth for JunoBbdSynth {
         self.bbd_r.fill(0.0);
         self.bbd_pos = 0;
         self.bbd_phase = 0.0;
+        self.os_l.reset();
+        self.os_r.reset();
+        self.sat_l.reset();
+        self.sat_r.reset();
         self.lfo.reset(self.base_seed ^ 0x3141_5926);
         for (i, v) in self.voices.iter_mut().enumerate() {
             v.reset(self.base_seed.wrapping_add((i as u64 + 1) * 6151));

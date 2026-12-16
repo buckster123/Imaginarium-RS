@@ -3,6 +3,7 @@
 //! Sandboxed Live Runtime DSP Script Engine, and `fundsp` FX + Sidechain Rack (Phase 4).
 
 pub mod classic;
+pub mod fx;
 pub mod live_dsp;
 pub mod novel;
 pub mod oddball;
@@ -21,6 +22,10 @@ pub use classic::{
     parse_syx_bank, AcidDiodeSynth, CircuitDrumsSynth, Fm6OpPatch, Fm6OpSynth, Forge37Params,
     Forge37PresetInfo, Forge37Synth, JunoBbdSynth, PhaseWarpSynth, FM6OP_PRESET_NAMES,
 };
+pub use fx::{
+    build_airwindows_fx, AwConsole8BusFx, AwConsole8ChannelFx, AwDensityFx, AwGalacticFx,
+    AwPurestDriveFx, AwToTapeFx,
+};
 pub use live_dsp::{
     build_fx_from_slot, compile_dsp_script, CompiledDspScript, LiveDspSynth, MacroSynth24,
     SoundFontSynth, MACRO_ENGINE_NAMES,
@@ -36,7 +41,12 @@ pub use oddball::{
     AetherCloudFx, AetherCloudSynth, AirwayVoxSynth, ChaosAttractorSynth, ChipFmSynth,
     ResonatorModalSynth, SubharmonicSwarmSynth, WestCoastFoldSynth,
 };
-pub use primitives::{VactrolMode, WdfDiodeClipper, WdfOpticalVactrol};
+pub use primitives::{
+    adaa1_diode, adaa1_fold, adaa1_softclip, adaa1_tanh, unison_voice_spread, Adaa1Diode,
+    Adaa1Fold, Adaa1SoftClip, Adaa1Tanh, Adaa2SoftClip, AnalogDrift, OversampleQuality,
+    Oversampler2x, Oversampler4x, SvfOutputs, VactrolMode, WdfDiodeClipper, WdfOpticalVactrol,
+    ZdfSvf,
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SynthModelInfo {

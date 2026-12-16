@@ -8,3 +8,9 @@ Agreement, Copyright © 2026 TimeDomain, Inc. All Rights Reserved.
 Project & service attribution: ACE Music (https://acemusic.ai)
 Repository: https://github.com/ACE-Music/ACE-Music-V1-Flash
 Weights: https://huggingface.co/ACE-Music/ACE-Music-V1-Flash
+
+Airwindows DSP Algorithms (Pure-Rust Ports in crates/audio-synths/src/fx/airwindows.rs)
+---------------------------------------------------------------------------------------
+Selected algorithms (Console8, ToTape, Density, PurestDrive, Galactic) are pure-Rust
+ports inspired by Airwindows (https://github.com/airwindows/airwindows),
+Copyright (c) Chris Johnson (Airwindows), licensed under the MIT License.
