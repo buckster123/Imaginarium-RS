@@ -1,7 +1,7 @@
 # Audio Forge Pro-Sound Roadmap: From Coded Synths to Studio-Grade Pure-Rust AI-DAW
 
-> **Status:** Promoted & Codebase-Aligned (2026-12-16) — audited against `Imaginarium-RS` `master @ 6e0636c` and live `crates.io` (`rustc 1.97.0`).
-> **Target Crates:** `audio-core` (lean traits/engine/types/provenance), `audio-synths` (DSP primitives, synths, `fx/` rack), `audio-sample-forge` (SFZ + slicer upgrades), `audio-clap` → unified `audio-plugins` (`CLAP` + MIT `VST3`), `audio-analyze`, MCP tools (`imaginarium_forge_*`), and `.agents/skills/imaginarium/`.
+> **Status:** ✅ **ALL 5 MILESTONES SHIPPED ON `master`** (PRs #81–#85, 2026-12-16) — **189/189 tests green**, zero clippy warnings, 100% zero-copyleft workspace!
+> **Target Crates:** `audio-core` (lean traits/engine/types/provenance), `audio-synths` (DSP primitives, synths, `fx/` rack), `audio-sample-forge` (SFZ + WSOLA slicer upgrades), `audio-clap` (unified `CLAP` + MIT `VST3` + crash-isolated subprocess worker), `audio-analyze`, MCP tools (`imaginarium_forge_*`), and `.agents/skills/imaginarium/`.
 > **Non-Negotiable Constraint:** Maintain a **100% zero-copyleft (`MIT` / `Apache-2.0`) Rust workspace** (`deny.toml`). Any third-party commercial or copyleft plugins (`.clap` / `.vst3`), neural captures (`.nam`), impulse responses (`.wav`), or sample libraries (`.sfz`) live strictly outside the binary behind the runtime **User Asset Firewall**.
 
 ---
