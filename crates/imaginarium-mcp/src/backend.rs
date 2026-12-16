@@ -543,6 +543,12 @@ impl Backend for LocalBackend {
         let seed = args["seed"].as_u64();
         let enable_transcription = crate::args::optional_bool(args, "enable_transcription")?;
         let control = parse_mcp_control(args, &self.library.root, None)?;
+        let timeline_guides: Vec<imaginarium_core::TimelineGuide> =
+            match args.get("timeline_guides") {
+                Some(v) if !v.is_null() => serde_json::from_value(v.clone())
+                    .map_err(|e| anyhow!("invalid timeline_guides: {e}"))?,
+                _ => Vec::new(),
+            };
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
         let r = self
@@ -564,6 +570,7 @@ impl Backend for LocalBackend {
                     seed,
                     enable_transcription,
                     control,
+                    timeline_guides,
                 },
                 &self.library,
                 Some(&jobs),

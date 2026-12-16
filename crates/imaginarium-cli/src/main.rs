@@ -387,6 +387,9 @@ enum VideoCmd {
         /// Optional control conditioning strength (default 1.0)
         #[arg(long = "control-scale")]
         control_scale: Option<f32>,
+        /// Optional beat-pinned H3 timeline guide as FRAME_INDEX:UPLOAD_INDEX (repeatable, max 8)
+        #[arg(long = "timeline-guide")]
+        timeline_guides: Vec<String>,
         /// Submit and return immediately (poll with status/wait)
         #[arg(long)]
         no_wait: bool,
@@ -1992,6 +1995,7 @@ async fn main() -> Result<()> {
                     source_reference,
                     mask_reference,
                     control_scale,
+                    timeline_guides,
                     no_wait,
                     json,
                 } => {
@@ -2029,6 +2033,10 @@ async fn main() -> Result<()> {
                         .as_deref()
                         .map(|s| media_from_local_input(s, &lib_dir));
                     let keyframes = parse_cli_keyframes(keyframes, &lib_dir)?;
+                    let parsed_timeline_guides = timeline_guides
+                        .iter()
+                        .map(|s| imaginarium_core::TimelineGuide::parse_spec(s))
+                        .collect::<std::result::Result<Vec<_>, _>>()?;
                     let default_res = if model.map(ModelId::is_minimax_h3).unwrap_or(false) {
                         "768p".into()
                     } else {
@@ -2052,6 +2060,7 @@ async fn main() -> Result<()> {
                                 seed: *seed,
                                 enable_transcription: None,
                                 control,
+                                timeline_guides: parsed_timeline_guides,
                             },
                             &library,
                             Some(&store),
@@ -2117,6 +2126,7 @@ async fn main() -> Result<()> {
                                 seed: *seed,
                                 enable_transcription: *transcription,
                                 control: None,
+                                timeline_guides: vec![],
                             },
                             &library,
                             Some(&store),
@@ -2189,6 +2199,7 @@ async fn main() -> Result<()> {
                                 seed: *seed,
                                 enable_transcription: None,
                                 control: None,
+                                timeline_guides: vec![],
                             },
                             &library,
                             Some(&store),

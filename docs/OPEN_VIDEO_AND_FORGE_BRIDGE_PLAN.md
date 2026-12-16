@@ -1,6 +1,6 @@
 # Imaginarium-RS Open Video Stack + Visual Forge 5-Pass Bridge Plan
 
-> **Status:** Promoted & Codebase-Aligned (2026-12-16) — audited against `Imaginarium-RS` `master @ 6e0636c`.
+> **Status:** **Phases 1–4 Shipped & Verified** (PR #79 + PR #88, 2026-12-16) — `LicenseTier` 4-tier Firewall, unified `vLLM-Omni` client (`wan22-*`, `wan-vace-14b`, `ltx-2.5`, `minimax-h3-omni`), Visual Forge 5-Pass `visual_bridge.rs`, Apache-2.0 `Wan2.2-Animate-2` sidecar, H3 `timeline_guides`, multi-model single-rig `prefetch`/`switch` hot-swap, and `VideoStudio.vue` Web UI live.
 > **Target Crate Surface:** `imaginarium-core` (`models.rs`, `estimate.rs`, `config.rs`, `client.rs`, `types.rs`, `vllm_omni.rs`, `visual_bridge.rs`, `wan_animate.rs`), `imaginarium-cli`, `imaginarium-server`, `imaginarium-mcp`, `scripts/`, and `.agents/skills/imaginarium/`.
 > **License Firewall Invariant:** Preserve the workspace's **100% zero-copyleft (`MIT` / `Apache-2.0`)** Rust dependency wall (`deny.toml`), and classify every model in `CATALOG` with a first-class filterable `LicenseTier` (`Apache2`, `IndieSafe`, `CustomRestricted`, `CommercialApi`).
 
@@ -67,11 +67,12 @@ Refactor `crates/imaginarium-core/src/minimax_omni.rs` into a unified `vllm_omni
 
 ---
 
-## 5. Phase 4 — Optional Follow-Ups (Post-Core)
+## 5. Phase 4 — Power-User Extensions & Web UI (Shipped)
 
-1. `vLLM-Omni` H3 `timeline_guides` (`frame_index`, `upload_index` up to 8 entries / 16 uploads) for beat-pinned keyframes.
-2. `Open-H3-Regenerate-2K` (`2× H200`, `CustomRestricted`).
-3. End-to-end automated pipeline recipe in `.agents/skills/imaginarium-music-video/` (`Audio Forge → Visual Forge 5-Pass → Wan-VACE / Wan2.2 / LTX-2.5 → craft_video`).
+1. **`vLLM-Omni` H3 `timeline_guides` (`types.rs` / `minimax_omni.rs` / HTTP / MCP / CLI):** Beat-pinned keyframe anchors (`frame_index`, `upload_index`, up to 8 entries / 16 uploads, `timeline_guide_quality: "lossless"`, CLI `--timeline-guide frame:upload`) serialized into `extra_params` for `FastH3-Omni`.
+2. **Multi-Model Single-Rig Hot-Swap (`scripts/vast_open_video.sh` + 2s TTL `/v1/models` discovery):** `prefetch <r1> <r2> ...`, `switch <recipe>`, `list`, plus gated `h3-regen-2k` (`CustomRestricted`, 2× H200 SP2 warning) so multiple weights stay cached on one big-disk Vast.ai rig with ~20s VRAM swaps and zero `imaginarium serve` restarts.
+3. **Browser Studio UI (`ui-web/src/components/VideoStudio.vue`):** 1-click `LicenseTier` filter bar, all 6 open video models, Visual Forge 5-Pass `ControlBridge` panel, and `Wan2.2-Animate-2` decoupled prompt template helper.
+4. **Closed-Loop Music Video Skill Recipe (`.agents/skills/imaginarium-music-video/SKILL.md` + `models-and-params.md` + `open-video-models.md`):** Documented end-to-end **Audio Forge Mk2 → Visual Forge Mk2 5-Pass → Wan-VACE / Wan 2.2 / LTX-2.5 / Wan2.2-Animate-2 → `craft_video` → Screening Room v2** loop.
 
 ---
 

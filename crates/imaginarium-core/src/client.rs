@@ -157,6 +157,8 @@ pub struct VideoGenerateRequest {
     pub enable_transcription: Option<bool>,
     /// Optional Visual Forge Mk2 5-pass ControlBridge conditioning (`wan-vace-14b`, `minimax-h3-omni` ControlNet).
     pub control: Option<crate::types::ControlConditioning>,
+    /// Optional beat-pinned `timeline_guides` (`frame_index`, `upload_index`) for `vLLM-Omni` MiniMax H3 (max 8 entries).
+    pub timeline_guides: Vec<crate::types::TimelineGuide>,
 }
 
 #[derive(Debug, Clone)]
@@ -1639,6 +1641,7 @@ mod tests {
             seed: None,
             enable_transcription: None,
             control: None,
+            timeline_guides: vec![],
         };
 
         let payload = client

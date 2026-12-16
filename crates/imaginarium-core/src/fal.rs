@@ -960,6 +960,7 @@ mod tests {
                     seed: Some(42),
                     enable_transcription: Some(true),
                     control: None,
+                    timeline_guides: vec![],
                 },
                 &lib,
                 Some(&store),
