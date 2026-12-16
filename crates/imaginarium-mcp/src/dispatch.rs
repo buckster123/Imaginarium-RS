@@ -71,7 +71,7 @@ pub async fn dispatch_tool(msg: Value, backend: Arc<dyn Backend>) -> Value {
 
 async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::Result<Value> {
     match name {
-        "imaginarium_models" => backend.models().await,
+        "imaginarium_models" => backend.models(args["license_tier"].as_str()).await,
         "imaginarium_estimate" => {
             let kind = args["kind"].as_str().unwrap_or("image");
             let model = args["model"].as_str();

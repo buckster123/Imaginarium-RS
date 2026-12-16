@@ -5,9 +5,8 @@ use std::path::PathBuf;
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use imaginarium_core::client::{
-    models_table_json, ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest,
-    ImageUpscaleRequest, ResponseFormat, VideoEditRequest, VideoExtendRequest,
-    VideoGenerateRequest, VideoKeyframe,
+    ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest, ImageUpscaleRequest,
+    ResponseFormat, VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate::{self, CostEstimate};
@@ -50,6 +49,9 @@ enum Commands {
     Version,
     /// List Imagine models and capability matrix
     Models {
+        /// Optional commercial license firewall filter (apache2 | indie-safe | custom-restricted | commercial-api)
+        #[arg(long = "license-tier")]
+        license_tier: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -339,9 +341,24 @@ enum VideoCmd {
         /// MiniMax H3 reference video clip (repeatable, max 3; path, library:{job_id}, URL)
         #[arg(long = "ref-video")]
         ref_videos: Vec<String>,
-        /// Optional reproducible random seed (MiniMax H3)
+        /// Optional reproducible random seed (MiniMax H3 / open video)
         #[arg(long)]
         seed: Option<u64>,
+        /// Visual Forge Mk2 5-pass ControlBridge modality (canny|edges|depth|flow|pose|inpaint)
+        #[arg(long = "control-type")]
+        control_type: Option<String>,
+        /// Control video reference (library:{job_id} or local path to edges/depth/flow pass)
+        #[arg(long = "control-ref")]
+        control_reference: Option<String>,
+        /// Optional source video (beauty.mp4) for V2V restyle/inpaint
+        #[arg(long = "source-ref")]
+        source_reference: Option<String>,
+        /// Optional static PNG or Visual Forge beauty_alpha.webm temporal mask
+        #[arg(long = "mask-ref")]
+        mask_reference: Option<String>,
+        /// Optional control conditioning strength (default 1.0)
+        #[arg(long = "control-scale")]
+        control_scale: Option<f32>,
         /// Submit and return immediately (poll with status/wait)
         #[arg(long)]
         no_wait: bool,
@@ -433,6 +450,15 @@ enum VideoCmd {
         video: String,
         #[arg(long)]
         model: Option<String>,
+        /// Optional Visual Forge Mk2 ControlBridge modality (wan-vace-14b)
+        #[arg(long = "control-type")]
+        control_type: Option<String>,
+        #[arg(long = "control-ref")]
+        control_reference: Option<String>,
+        #[arg(long = "mask-ref")]
+        mask_reference: Option<String>,
+        #[arg(long = "control-scale")]
+        control_scale: Option<f32>,
         #[arg(long)]
         no_wait: bool,
         #[arg(long)]
@@ -1637,15 +1663,38 @@ async fn main() -> Result<()> {
             println!("{PRODUCT} v{VERSION}");
             println!("bin=imaginarium  default_bind={DEFAULT_BIND}");
         }
-        Commands::Models { json } => {
+        Commands::Models { license_tier, json } => {
+            let tier = match license_tier
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+            {
+                Some(s) => Some(imaginarium_core::LicenseTier::parse(s)?),
+                None => None,
+            };
             if json {
-                println!("{}", serde_json::to_string_pretty(&models_table_json())?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &imaginarium_core::client::models_table_json_filtered(tier)
+                    )?
+                );
             } else {
                 println!("{PRODUCT} models\n");
-                for m in models::catalog() {
+                let list: Vec<&models::ModelInfo> = match tier {
+                    Some(t) => models::catalog_for_license_tier(t),
+                    None => models::catalog().iter().collect(),
+                };
+                for m in list {
                     println!(
-                        "  {}  [{}/{}]\n    {}\n    ≈ ${:.3} / {}\n",
-                        m.id, m.provider, m.kind, m.notes, m.approx_usd_unit, m.unit
+                        "  {}  [{}/{}/{}]\n    {}\n    ≈ ${:.3} / {}\n",
+                        m.id,
+                        m.provider,
+                        m.kind,
+                        m.license_tier,
+                        m.notes,
+                        m.approx_usd_unit,
+                        m.unit
                     );
                 }
             }
@@ -1910,6 +1959,11 @@ async fn main() -> Result<()> {
                     voices,
                     ref_videos,
                     seed,
+                    control_type,
+                    control_reference,
+                    source_reference,
+                    mask_reference,
+                    control_scale,
                     no_wait,
                     json,
                 } => {
@@ -1918,6 +1972,23 @@ async fn main() -> Result<()> {
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, explicit) = parse_optional_model(model.as_deref())?;
                     let lib_dir = cfg.library_dir();
+                    let control = match (control_type.as_deref(), control_reference.as_deref()) {
+                        (Some(ct), Some(cr)) => Some(imaginarium_core::ControlConditioning {
+                            control_type: imaginarium_core::ControlType::parse(ct)?,
+                            control_reference: media_from_local_input(cr, &lib_dir),
+                            source_reference: source_reference
+                                .as_deref()
+                                .map(|s| media_from_local_input(s, &lib_dir)),
+                            mask_reference: mask_reference
+                                .as_deref()
+                                .map(|s| media_from_local_input(s, &lib_dir)),
+                            control_context_scale: *control_scale,
+                        }),
+                        (None, None) => None,
+                        _ => anyhow::bail!(
+                            "--control-type and --control-ref must be provided together"
+                        ),
+                    };
                     let reference_audios = voices
                         .iter()
                         .map(|s| audio_from_local_input(s, &lib_dir))
@@ -1952,6 +2023,7 @@ async fn main() -> Result<()> {
                                 resolution: resolution.clone().or(Some(default_res)),
                                 seed: *seed,
                                 enable_transcription: None,
+                                control,
                             },
                             &library,
                             Some(&store),
@@ -2016,6 +2088,7 @@ async fn main() -> Result<()> {
                                 resolution: resolution.clone(),
                                 seed: *seed,
                                 enable_transcription: *transcription,
+                                control: None,
                             },
                             &library,
                             Some(&store),
@@ -2087,6 +2160,7 @@ async fn main() -> Result<()> {
                                 resolution: resolution.clone().or(Some(default_res)),
                                 seed: *seed,
                                 enable_transcription: None,
+                                control: None,
                             },
                             &library,
                             Some(&store),
@@ -2100,6 +2174,10 @@ async fn main() -> Result<()> {
                     prompt,
                     video,
                     model,
+                    control_type,
+                    control_reference,
+                    mask_reference,
+                    control_scale,
                     no_wait,
                     json,
                 } => {
@@ -2107,12 +2185,30 @@ async fn main() -> Result<()> {
                     let library = Library::new(cfg.library_dir());
                     let store = JobStore::open(&cfg.db_path())?;
                     let (model, _) = parse_optional_model(model.as_deref())?;
+                    let lib_dir = cfg.library_dir();
+                    let vid_ref = media_from_local_input(video, &lib_dir);
+                    let control = match control_type.as_deref() {
+                        Some(ct) => Some(imaginarium_core::ControlConditioning {
+                            control_type: imaginarium_core::ControlType::parse(ct)?,
+                            control_reference: control_reference
+                                .as_deref()
+                                .map(|s| media_from_local_input(s, &lib_dir))
+                                .unwrap_or_else(|| vid_ref.clone()),
+                            source_reference: Some(vid_ref.clone()),
+                            mask_reference: mask_reference
+                                .as_deref()
+                                .map(|s| media_from_local_input(s, &lib_dir)),
+                            control_context_scale: *control_scale,
+                        }),
+                        None => None,
+                    };
                     let result = client
                         .video_edit(
                             VideoEditRequest {
                                 prompt: prompt.clone(),
-                                video: media_from_local_input(video, &cfg.library_dir()),
+                                video: vid_ref,
                                 model,
+                                control,
                             },
                             &library,
                             Some(&store),

@@ -6,8 +6,17 @@ pub fn all_tool_schemas() -> Vec<Value> {
     vec![
         tool(
             "imaginarium_models",
-            "List available media models across providers (xAI Grok Imagine + Google Gemini Nano Banana / Omni 1.2 Flash), capabilities, and live credential status.",
-            json!({ "type": "object", "properties": {} }),
+            "List available media models across providers (xAI, Google Gemini/Lyria 4, Apache-2.0 Wan2.2/Wan-VACE/Wan-Animate-2, Indie-Safe LTX-2.5, MiniMax H3, Open Audio), license_tier firewall tags, capabilities, and live credential status.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "license_tier": {
+                        "type": "string",
+                        "enum": ["apache2", "indie-safe", "custom-restricted", "commercial-api", "all"],
+                        "description": "Optional commercial license firewall filter (apache2 = unrestricted Apache-2.0/MIT only; indie-safe = Apache-2.0 + indie-safe community models)"
+                    }
+                }
+            }),
         ),
         tool(
             "imaginarium_estimate",
@@ -123,25 +132,34 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "reference_videos": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "MiniMax H3 Ref2VA reference videos (up to 3, library:{job_id} or URL — e.g. Blender motion guides or prior clips). Tag as <Video 1>…" },
                     "reference_audios": { "type": "array", "items": { "type": "string" }, "maxItems": 3, "description": "Video 1.5 preset voice_ids (eve, ara, leo, …) OR MiniMax H3 / Lip-Sync audio clips (library:{job_id}, URL, data: URL). Tag <Audio 1>… on H3." },
                     "voice_id": { "type": "string", "description": "Shorthand for a single reference_audios entry" },
-                    "model": { "type": "string", "description": "xAI: 1.5 (default) | 1.5-lite | video · Google: omni · MiniMax H3: h3-omni (self-hosted vLLM-Omni) | h3-max (fal.ai) | h3-lipsync (fal.ai) | h3-turbo (fal.ai)" },
-                    "duration": { "type": "integer", "minimum": 1, "maximum": 900, "description": "Seconds: 1–15s on xAI/Omni, 4–15s on h3-omni, 5–15s on h3-max/turbo, 5–900s on h3-lipsync." },
+                    "model": { "type": "string", "description": "xAI: 1.5 (default) | 1.5-lite | video · Google: omni · Apache-2.0 Open Video: wan22-ti2v-5b | wan22-t2v-a14b | wan22-i2v-a14b | wan-vace-14b (Visual Forge 5-pass bridge) | wan-animate-2 (:8817 dance transfer) · Indie-Safe (<$10M/yr): ltx-2.5 (48kHz A/V) · MiniMax H3: h3-omni | h3-max | h3-lipsync | h3-turbo" },
+                    "duration": { "type": "integer", "minimum": 1, "maximum": 900, "description": "Seconds: 1–15s on xAI/Omni, 2–10s on Wan2.2/VACE (4k+1 frames), 2–15s on LTX-2.5 (8k+1 frames; omit for dynamic duration_head), 4–15s on h3-omni, 5–900s on h3-lipsync." },
                     "aspect_ratio": { "type": "string", "description": "1:1, 16:9, 9:16, 4:3, 3:4, 3:2, 2:3, 21:9, 5:2" },
                     "resolution": { "type": "string", "enum": ["360p", "480p", "720p", "768p", "1080p", "2k", "4k"] },
-                    "seed": { "type": "integer", "minimum": 0, "description": "Optional reproducible random seed (MiniMax H3 models)." },
+                    "seed": { "type": "integer", "minimum": 0, "description": "Optional reproducible random seed (open video & MiniMax H3 models)." },
                     "enable_transcription": { "type": "boolean", "default": true, "description": "Enable transcription alignment guidance on minimax-h3-lipsync." },
+                    "control_type": { "type": "string", "enum": ["canny", "edges", "depth", "flow", "pose", "inpaint"], "description": "Visual Forge Mk2 5-pass ControlBridge conditioning modality (wan-vace-14b Apache-2.0 or minimax-h3-omni ControlNet Union)." },
+                    "control_reference": { "type": "string", "description": "library:{job_id} or URL pointing to a Visual Forge Mk2 pass (edges/depth/flow) or Blender guide (auto-resampled cleanly to 24 fps)." },
+                    "source_reference": { "type": "string", "description": "Optional source video (e.g. Visual Forge beauty.mp4) for V2V restyle/inpaint." },
+                    "mask_reference": { "type": "string", "description": "Optional static PNG or Visual Forge beauty_alpha.webm temporal mask (auto-converted to binary luma mask MP4)." },
+                    "control_context_scale": { "type": "number", "minimum": 0.0, "maximum": 2.0, "default": 1.0, "description": "Control conditioning strength (default 1.0)." },
                     "no_wait": { "type": "boolean", "default": false }
                 }
             }),
         ),
         tool(
             "imaginarium_video_edit",
-            "Edit an existing video with a text prompt. video: library:{job_id} (chain a previous video — preferred), URL, data: URL, or file_id.",
+            "Edit/restyle an existing video with a text prompt (xAI legacy 'video' <=8.4s OR Apache-2.0 'wan-vace-14b' with optional Visual Forge 5-pass control_type/control_reference/mask_reference). video: library:{job_id} (preferred), URL, data: URL, or file_id.",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": { "type": "string" },
                     "video": { "type": "string" },
-                    "model": { "type": "string" },
+                    "model": { "type": "string", "description": "video (xAI legacy <=8.4s, default) or wan-vace-14b (Apache-2.0 Visual Forge V2V bridge)" },
+                    "control_type": { "type": "string", "enum": ["canny", "edges", "depth", "flow", "pose", "inpaint"] },
+                    "control_reference": { "type": "string" },
+                    "mask_reference": { "type": "string" },
+                    "control_context_scale": { "type": "number", "minimum": 0.0, "maximum": 2.0 },
                     "no_wait": { "type": "boolean", "default": false }
                 },
                 "required": ["prompt", "video"]

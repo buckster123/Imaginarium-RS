@@ -261,8 +261,25 @@ fn client_err(e: imaginarium_core::Error) -> Response {
     err_response(status, e)
 }
 
-async fn models(State(state): State<AppState>) -> impl IntoResponse {
-    let mut doc = imaginarium_core::client::models_table_json();
+#[derive(Debug, Deserialize, Default)]
+struct ModelsQuery {
+    license_tier: Option<String>,
+}
+
+async fn models(State(state): State<AppState>, Query(q): Query<ModelsQuery>) -> Response {
+    let tier = match q
+        .license_tier
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+    {
+        Some(s) => match imaginarium_core::LicenseTier::parse(s) {
+            Ok(t) => Some(t),
+            Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+        },
+        None => None,
+    };
+    let mut doc = imaginarium_core::client::models_table_json_filtered(tier);
     if let Some(obj) = doc.as_object_mut() {
         obj.insert("providers".into(), json!(state.client.provider_statuses()));
         obj.insert(
@@ -278,7 +295,7 @@ async fn models(State(state): State<AppState>) -> impl IntoResponse {
             json!(imaginarium_core::detect_video_qa_capability(&state.cfg)),
         );
     }
-    Json(doc)
+    Json(doc).into_response()
 }
 
 #[derive(Debug, Deserialize)]
@@ -697,6 +714,16 @@ struct VideoGenBody {
     seed: Option<u64>,
     /// Optional transcription guidance for `minimax-h3-lipsync` (default true).
     enable_transcription: Option<bool>,
+    /// Optional Visual Forge Mk2 5-pass ControlBridge conditioning modality (`canny|edges|depth|flow|pose|inpaint`).
+    control_type: Option<String>,
+    /// Control video reference (`library:{job_id}` pointing to Visual Forge `edges`/`depth`/`flow` pass).
+    control_reference: Option<String>,
+    /// Optional source video (`beauty.mp4`) for V2V restyle/inpaint.
+    source_reference: Option<String>,
+    /// Optional mask image or `beauty_alpha.webm` temporal mask video.
+    mask_reference: Option<String>,
+    /// Optional conditioning strength (`0.0..=2.0`, default `1.0`).
+    control_context_scale: Option<f32>,
     /// When true, return after submit without polling.
     no_wait: Option<bool>,
 }
@@ -779,6 +806,53 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
     };
+    let control = match (
+        body.control_type.as_deref(),
+        body.control_reference.as_deref(),
+    ) {
+        (Some(ct), Some(cr)) => {
+            let control_type = match imaginarium_core::ControlType::parse(ct) {
+                Ok(t) => t,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+            };
+            let control_reference = match media_from_node_input(cr, &lib_root) {
+                Ok(m) => m,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+            };
+            let source_reference = match body
+                .source_reference
+                .as_deref()
+                .map(|s| media_from_node_input(s, &lib_root))
+                .transpose()
+            {
+                Ok(v) => v,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+            };
+            let mask_reference = match body
+                .mask_reference
+                .as_deref()
+                .map(|s| media_from_node_input(s, &lib_root))
+                .transpose()
+            {
+                Ok(v) => v,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+            };
+            Some(imaginarium_core::ControlConditioning {
+                control_type,
+                control_reference,
+                source_reference,
+                mask_reference,
+                control_context_scale: body.control_context_scale,
+            })
+        }
+        (None, None) => None,
+        _ => {
+            return err_response(
+                StatusCode::BAD_REQUEST,
+                "control_type and control_reference must be provided together",
+            )
+        }
+    };
     let jobs = match JobStore::open(&state.cfg.db_path()) {
         Ok(j) => j,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -801,6 +875,7 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
                 resolution: body.resolution,
                 seed: body.seed,
                 enable_transcription: body.enable_transcription,
+                control,
             },
             &state.library,
             Some(&jobs),
@@ -818,6 +893,10 @@ struct VideoEditBody {
     prompt: String,
     video: String,
     model: Option<String>,
+    control_type: Option<String>,
+    control_reference: Option<String>,
+    mask_reference: Option<String>,
+    control_context_scale: Option<f32>,
     no_wait: Option<bool>,
 }
 
@@ -833,9 +912,42 @@ async fn video_edit(State(state): State<AppState>, Json(body): Json<VideoEditBod
         Ok(j) => j,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    let video = match media_from_node_input(&body.video, &state.cfg.library_dir()) {
+    let lib_root = state.cfg.library_dir();
+    let video = match media_from_node_input(&body.video, &lib_root) {
         Ok(v) => v,
         Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let control = match body.control_type.as_deref() {
+        Some(ct) => {
+            let control_type = match imaginarium_core::ControlType::parse(ct) {
+                Ok(t) => t,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+            };
+            let control_reference = match body.control_reference.as_deref() {
+                Some(cr) => match media_from_node_input(cr, &lib_root) {
+                    Ok(m) => m,
+                    Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+                },
+                None => video.clone(),
+            };
+            let mask_reference = match body
+                .mask_reference
+                .as_deref()
+                .map(|s| media_from_node_input(s, &lib_root))
+                .transpose()
+            {
+                Ok(v) => v,
+                Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+            };
+            Some(imaginarium_core::ControlConditioning {
+                control_type,
+                control_reference,
+                source_reference: Some(video.clone()),
+                mask_reference,
+                control_context_scale: body.control_context_scale,
+            })
+        }
+        None => None,
     };
     match state
         .client
@@ -844,6 +956,7 @@ async fn video_edit(State(state): State<AppState>, Json(body): Json<VideoEditBod
                 prompt: body.prompt,
                 video,
                 model,
+                control,
             },
             &state.library,
             Some(&jobs),

@@ -31,14 +31,15 @@ use crate::error::{Error, Result};
 use crate::jobs::{self, JobStore};
 use crate::library::Library;
 use crate::models::{
-    h3_dimensions_for, normalize_h3_prompt_tags, validate_h3_prompt_tags, validate_video, ModelId,
-    ProviderId, VideoValidation,
+    h3_dimensions_for, normalize_h3_prompt_tags, open_video_dimensions_for, snap_frame_count,
+    validate_h3_prompt_tags, validate_video, ModelId, ProviderId, VideoValidation,
 };
 use crate::provider::MediaProvider;
 use crate::types::{
-    Asset, AssetId, AssetKind, AudioReference, JobId, JobMode, JobResult, JobStatus, MediaRef,
-    UsageInfo,
+    Asset, AssetId, AssetKind, AudioReference, ControlConditioning, JobId, JobMode, JobResult,
+    JobStatus, MediaRef, UsageInfo,
 };
+use crate::visual_bridge;
 
 const USER_AGENT_VALUE: &str = concat!("Imaginarium-RS/", env!("CARGO_PKG_VERSION"));
 /// `vLLM-Omni` MiniMax H3 enforces `[2.0, 15.0]` seconds on every attached reference audio clip.
@@ -48,6 +49,7 @@ const VLLM_OMNI_PAD_TARGET_S: f64 = 2.5;
 
 #[derive(Clone)]
 pub struct MinimaxOmniClient {
+    provider_id: ProviderId,
     http: Client,
     base_url: String,
     api_key: Option<String>,
@@ -70,6 +72,7 @@ impl MinimaxOmniClient {
             .timeout(Duration::from_secs(timeout_s))
             .build()?;
         Ok(Self {
+            provider_id: ProviderId::MinimaxOmni,
             http,
             base_url: cfg.resolve_minimax_omni_url(),
             api_key: cfg.resolve_minimax_omni_token(),
@@ -82,6 +85,48 @@ impl MinimaxOmniClient {
             poll_interval: Duration::from_millis(cfg.poll.interval_ms.max(500)),
             poll_timeout: Duration::from_secs(timeout_s),
         })
+    }
+
+    /// Build a unified `vLLM-Omni` client for open video models (`wan22-*`, `wan-vace-14b`, `ltx-2.5`).
+    pub fn from_vllm_omni_config(cfg: &Config) -> Result<Self> {
+        let timeout_s = cfg.vllm_omni.timeout_s.max(60);
+        let http = Client::builder()
+            .user_agent(USER_AGENT_VALUE)
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(timeout_s))
+            .build()?;
+        Ok(Self {
+            provider_id: ProviderId::VllmOmni,
+            http,
+            base_url: cfg.resolve_vllm_omni_url(),
+            api_key: cfg.resolve_vllm_omni_token(),
+            model_name: cfg.vllm_omni.model.clone().unwrap_or_default(),
+            discovered_model: Arc::new(OnceCell::new()),
+            default_steps: 30,
+            default_flow_shift: 5.0,
+            default_audio_flow_shift: 3.0,
+            auto_download: cfg.storage.auto_download,
+            poll_interval: Duration::from_millis(cfg.poll.interval_ms.max(500)),
+            poll_timeout: Duration::from_secs(timeout_s),
+        })
+    }
+
+    /// Resolve upstream model name for a specific `ModelId` (falls back to canonical HF repo ID).
+    pub async fn resolve_model_name_for(&self, model: ModelId) -> Result<String> {
+        if model == ModelId::MinimaxH3Omni {
+            return self.resolve_model_name().await;
+        }
+        let trimmed = self.model_name.trim();
+        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(trimmed.to_string());
+        }
+        if let Ok(discovered) = self.resolve_model_name().await {
+            return Ok(discovered);
+        }
+        Ok(model
+            .default_upstream_repo()
+            .unwrap_or_else(|| model.as_str())
+            .to_string())
     }
 
     /// Resolve the active upstream model identifier. When `[minimax_omni] model`
@@ -435,6 +480,201 @@ impl MinimaxOmniClient {
             .map_err(|e| Error::other(format!("invalid MIME {mime}: {e}")))
     }
 
+    /// Attach Visual Forge Mk2 5-pass `ControlConditioning` multipart fields (`control_reference`,
+    /// optional `source_reference`, optional `mask_reference`) after resampling to 24 fps & aligning.
+    async fn attach_control_parts(
+        &self,
+        mut form: Form,
+        ctrl: &ControlConditioning,
+        target_w: u32,
+        target_h: u32,
+        max_dur_s: Option<f64>,
+    ) -> Result<Form> {
+        // 1. Control pass (nearest-neighbor safe 60->24 fps prep for local files)
+        let ctrl_part = match &ctrl.control_reference {
+            MediaRef::Path { path } => {
+                let p = Path::new(path);
+                let prep = visual_bridge::prepare_control_video(
+                    p,
+                    ctrl.control_type,
+                    target_w,
+                    target_h,
+                    visual_bridge::OPEN_VIDEO_CONTROL_FPS,
+                    max_dur_s,
+                )?;
+                let bytes = tokio::fs::read(&prep.path).await.map_err(|e| {
+                    Error::other(format!(
+                        "read prepared control pass {}: {e}",
+                        prep.path.display()
+                    ))
+                })?;
+                if prep.is_temp {
+                    let _ = std::fs::remove_file(&prep.path);
+                }
+                Part::bytes(bytes)
+                    .file_name(prep.filename)
+                    .mime_str(&prep.mime_type)
+                    .map_err(|e| Error::other(format!("control part mime: {e}")))?
+            }
+            other => {
+                self.read_media_part(
+                    other,
+                    &format!("control_{}.mp4", ctrl.control_type.as_str()),
+                    "video/mp4",
+                )
+                .await?
+            }
+        };
+        form = form.part("control_reference", ctrl_part);
+
+        // 2. Optional source video (e.g., beauty.mp4 for V2V restyle/inpaint)
+        if let Some(src) = &ctrl.source_reference {
+            let src_part = self
+                .read_media_part(src, "source_reference.mp4", "video/mp4")
+                .await?;
+            form = form.part("source_reference", src_part);
+        }
+
+        // 3. Optional mask (auto-converts beauty_alpha.webm -> opaque binary luma mask MP4!)
+        if let Some(mask) = &ctrl.mask_reference {
+            let mask_part = match mask {
+                MediaRef::Path { path } => {
+                    let prep = visual_bridge::prepare_mask_reference(
+                        Path::new(path),
+                        target_w,
+                        target_h,
+                        visual_bridge::OPEN_VIDEO_CONTROL_FPS,
+                        max_dur_s,
+                    )?;
+                    let bytes = tokio::fs::read(&prep.path).await.map_err(|e| {
+                        Error::other(format!("read prepared mask {}: {e}", prep.path.display()))
+                    })?;
+                    if prep.is_temp {
+                        let _ = std::fs::remove_file(&prep.path);
+                    }
+                    Part::bytes(bytes)
+                        .file_name(prep.filename)
+                        .mime_str(&prep.mime_type)
+                        .map_err(|e| Error::other(format!("mask part mime: {e}")))?
+                }
+                other => {
+                    self.read_media_part(other, "mask_reference.png", "image/png")
+                        .await?
+                }
+            };
+            form = form.part("mask_reference", mask_part);
+        }
+        Ok(form)
+    }
+
+    async fn build_open_video_multipart_form(
+        &self,
+        model: ModelId,
+        req: &VideoGenerateRequest,
+        prompt: &str,
+    ) -> Result<Form> {
+        let model_name = self.resolve_model_name_for(model).await?;
+        let (width, height) = open_video_dimensions_for(
+            model,
+            req.resolution.as_deref(),
+            req.aspect_ratio.as_deref(),
+        );
+        let mut extra = serde_json::Map::new();
+
+        let mut form = Form::new()
+            .text("model", model_name)
+            .text("prompt", prompt.to_string())
+            .text("width", width.to_string())
+            .text("height", height.to_string())
+            .text("fps", "24");
+
+        match model {
+            ModelId::Ltx25 => {
+                let is_two_stage = req
+                    .resolution
+                    .as_deref()
+                    .map(|r| r.eq_ignore_ascii_case("1080p"))
+                    .unwrap_or(false);
+                // Omit num_frames when duration is None so LTX-2.5 duration_head sizes dynamically;
+                // snap to 8k+1 when explicitly requested.
+                if let Some(d) = req.duration {
+                    let nf = snap_frame_count(ModelId::Ltx25, d.clamp(2, 15) * 24 + 1);
+                    form = form.text("num_frames", nf.to_string());
+                }
+                form = form
+                    .text("num_inference_steps", "8")
+                    .text("guidance_scale", "1.0");
+                if is_two_stage {
+                    extra.insert("two_stage".into(), json!(true));
+                    extra.insert("stage2_steps".into(), json!(3));
+                }
+                if let Some(img) = &req.image {
+                    let p = self
+                        .read_media_part(img, "input_reference.png", "image/png")
+                        .await?;
+                    form = form.part("input_reference", p);
+                }
+            }
+            ModelId::Wan22Ti2v5b
+            | ModelId::Wan22T2vA14b
+            | ModelId::Wan22I2vA14b
+            | ModelId::WanVace14b => {
+                let dur = req.duration.unwrap_or(5).clamp(2, 10);
+                let nf = snap_frame_count(model, dur * 24 + 1);
+                let is_480p = req
+                    .resolution
+                    .as_deref()
+                    .map(|r| r.eq_ignore_ascii_case("480p"))
+                    .unwrap_or(false);
+                let flow_shift = if is_480p { 12.0 } else { 5.0 };
+                form = form
+                    .text("num_frames", nf.to_string())
+                    .text("guidance_scale", "4.5")
+                    .text("flow_shift", format!("{flow_shift:.1}"));
+                if matches!(model, ModelId::Wan22T2vA14b | ModelId::Wan22I2vA14b) {
+                    extra.insert("boundary_ratio".into(), json!(0.875));
+                }
+                if let Some(img) = &req.image {
+                    let p = self
+                        .read_media_part(img, "input_reference.png", "image/png")
+                        .await?;
+                    form = form.part("input_reference", p);
+                }
+                if let Some(last) = &req.last_frame {
+                    let p = self
+                        .read_media_part(last, "last_frame.png", "image/png")
+                        .await?;
+                    form = form.part("last_frame", p);
+                }
+                for (i, r) in req.reference_images.iter().enumerate() {
+                    let p = self
+                        .read_media_part(r, &format!("reference_{}.png", i + 1), "image/png")
+                        .await?;
+                    form = form.part("input_references", p);
+                }
+                if let Some(ctrl) = &req.control {
+                    extra.insert("control_type".into(), json!(ctrl.control_type.as_str()));
+                    extra.insert(
+                        "control_context_scale".into(),
+                        json!(ctrl.control_context_scale.unwrap_or(1.0)),
+                    );
+                    form = self
+                        .attach_control_parts(form, ctrl, width, height, Some(f64::from(dur)))
+                        .await?;
+                }
+            }
+            _ => {}
+        }
+
+        if let Some(seed) = req.seed {
+            form = form.text("seed", seed.to_string());
+        }
+        if !extra.is_empty() {
+            form = form.text("extra_params", Value::Object(extra).to_string());
+        }
+        Ok(form)
+    }
+
     async fn build_multipart_form(
         &self,
         req: &VideoGenerateRequest,
@@ -445,11 +685,16 @@ impl MinimaxOmniClient {
         let duration = req.duration.unwrap_or(8).clamp(4, 15);
         let (width, height) =
             h3_dimensions_for(req.resolution.as_deref(), req.aspect_ratio.as_deref());
-        let extra_params = json!({
+        let mut extra_params = json!({
             "task": task,
             "duration": f64::from(duration),
             "audio_flow_shift": self.default_audio_flow_shift,
         });
+        if let Some(ctrl) = &req.control {
+            extra_params["control_type"] = json!(ctrl.control_type.as_str());
+            extra_params["control_context_scale"] =
+                json!(ctrl.control_context_scale.unwrap_or(1.0));
+        }
 
         let steps = Self::effective_steps(&model_name, self.default_steps);
         if steps != self.default_steps {
@@ -473,6 +718,12 @@ impl MinimaxOmniClient {
 
         if let Some(seed) = req.seed {
             form = form.text("seed", seed.to_string());
+        }
+
+        if let Some(ctrl) = &req.control {
+            form = self
+                .attach_control_parts(form, ctrl, width, height, Some(f64::from(duration)))
+                .await?;
         }
 
         // Attach binary references in canonical <Picture N>, <Video N>, <Audio N> order.
@@ -703,7 +954,7 @@ impl MinimaxOmniClient {
 #[async_trait]
 impl MediaProvider for MinimaxOmniClient {
     fn id(&self) -> ProviderId {
-        ProviderId::MinimaxOmni
+        self.provider_id
     }
 
     async fn image_generate(
@@ -761,44 +1012,65 @@ impl MediaProvider for MinimaxOmniClient {
         })?;
 
         let raw_prompt = req.prompt.as_deref().unwrap_or("").trim();
-        if raw_prompt.is_empty() && req.image.is_none() && req.last_frame.is_none() {
-            return Err(Error::invalid_mode(
-                "minimax-h3-omni requires a non-empty prompt unless first/last frames are pinned",
-            ));
+        let is_h3 = model == ModelId::MinimaxH3Omni;
+        if let Some(ctrl) = &req.control {
+            if !model.supports_control_bridge() {
+                return Err(Error::invalid_mode(format!(
+                    "{} does not support ControlConditioning ({}); use wan-vace-14b (Apache 2.0) or minimax-h3-omni (ControlNet Union)",
+                    model.as_str(),
+                    ctrl.control_type.as_str()
+                )));
+            }
         }
-        let normalized_prompt = normalize_h3_prompt_tags(raw_prompt);
-        let img_count = req.reference_images.len()
-            + usize::from(req.image.is_some())
-            + usize::from(req.last_frame.is_some());
-        validate_h3_prompt_tags(
-            &normalized_prompt,
-            img_count,
-            req.reference_videos.len(),
-            req.reference_audios.len(),
-        )?;
+        if raw_prompt.is_empty()
+            && req.image.is_none()
+            && req.last_frame.is_none()
+            && req.control.is_none()
+        {
+            return Err(Error::invalid_mode(format!(
+                "{} requires a non-empty prompt unless first/last frames or control_reference are provided",
+                model.as_str()
+            )));
+        }
 
-        let task = Self::select_task(&req);
-        let duration_s = f64::from(req.duration.unwrap_or(8).clamp(4, 15));
-        for hint in Self::lint_h3_prompt(&H3PromptLintInput {
-            task,
-            has_image: req.image.is_some(),
-            has_last_frame: req.last_frame.is_some(),
-            image_count: img_count,
-            video_count: req.reference_videos.len(),
-            audio_count: req.reference_audios.len(),
-            duration_s,
-            normalized_prompt: &normalized_prompt,
-        }) {
-            warn!(
-                model = %self.model_name,
-                task = task,
-                image_refs = img_count,
-                video_refs = req.reference_videos.len(),
-                audio_refs = req.reference_audios.len(),
-                duration_s = duration_s,
-                "{hint}"
-            );
-        }
+        let (normalized_prompt, task) = if is_h3 {
+            let norm = normalize_h3_prompt_tags(raw_prompt);
+            let img_count = req.reference_images.len()
+                + usize::from(req.image.is_some())
+                + usize::from(req.last_frame.is_some());
+            validate_h3_prompt_tags(
+                &norm,
+                img_count,
+                req.reference_videos.len(),
+                req.reference_audios.len(),
+            )?;
+            let task = Self::select_task(&req);
+            let duration_s = f64::from(req.duration.unwrap_or(8).clamp(4, 15));
+            for hint in Self::lint_h3_prompt(&H3PromptLintInput {
+                task,
+                has_image: req.image.is_some(),
+                has_last_frame: req.last_frame.is_some(),
+                image_count: img_count,
+                video_count: req.reference_videos.len(),
+                audio_count: req.reference_audios.len(),
+                duration_s,
+                normalized_prompt: &norm,
+            }) {
+                warn!(
+                    model = %self.model_name,
+                    task = task,
+                    image_refs = img_count,
+                    video_refs = req.reference_videos.len(),
+                    audio_refs = req.reference_audios.len(),
+                    duration_s = duration_s,
+                    "{hint}"
+                );
+            }
+            (norm, task)
+        } else {
+            (raw_prompt.to_string(), "open_video")
+        };
+
         let mut job = jobs::pending_job(
             JobMode::VideoGenerate,
             model.as_str(),
@@ -813,10 +1085,13 @@ impl MediaProvider for MinimaxOmniClient {
             s.upsert_result(&job)?;
         }
 
-        let form = match self
-            .build_multipart_form(&req, &normalized_prompt, task)
-            .await
-        {
+        let form = match if is_h3 {
+            self.build_multipart_form(&req, &normalized_prompt, task)
+                .await
+        } else {
+            self.build_open_video_multipart_form(model, &req, &normalized_prompt)
+                .await
+        } {
             Ok(f) => f,
             Err(e) => return self.fail_job_err(job, store, e),
         };
@@ -888,14 +1163,51 @@ impl MediaProvider for MinimaxOmniClient {
 
     async fn video_edit(
         &self,
-        _req: VideoEditRequest,
-        _library: &Library,
-        _store: Option<&JobStore>,
-        _wait: bool,
+        req: VideoEditRequest,
+        library: &Library,
+        store: Option<&JobStore>,
+        wait: bool,
     ) -> Result<JobResult> {
-        Err(Error::invalid_mode(
-            "video_edit is not supported on minimax-h3-omni (pass reference_videos on video_generate for Ref2VA)",
-        ))
+        let model = req.model.unwrap_or(ModelId::WanVace14b);
+        if model != ModelId::WanVace14b {
+            return Err(Error::invalid_mode(format!(
+                "video_edit is supported on wan-vace-14b (Apache 2.0 VACE) on vLLM-Omni, not {} (pass reference_videos / control on video_generate)",
+                model.as_str()
+            )));
+        }
+        let ctrl = match req.control {
+            Some(mut c) => {
+                if c.source_reference.is_none() {
+                    c.source_reference = Some(req.video.clone());
+                }
+                c
+            }
+            None => ControlConditioning {
+                control_type: crate::types::ControlType::Edges,
+                control_reference: req.video.clone(),
+                source_reference: Some(req.video.clone()),
+                mask_reference: None,
+                control_context_scale: Some(1.0),
+            },
+        };
+        let gen_req = VideoGenerateRequest {
+            prompt: Some(req.prompt),
+            model: Some(ModelId::WanVace14b),
+            explicit_model: true,
+            image: None,
+            last_frame: None,
+            keyframes: Vec::new(),
+            reference_images: Vec::new(),
+            reference_videos: Vec::new(),
+            reference_audios: Vec::new(),
+            duration: Some(5),
+            aspect_ratio: Some("16:9".into()),
+            resolution: Some("720p".into()),
+            seed: None,
+            enable_transcription: None,
+            control: Some(ctrl),
+        };
+        self.video_generate(gen_req, library, store, wait).await
     }
 
     async fn video_extend(
@@ -1355,6 +1667,7 @@ mod tests {
                     resolution: Some("768p".into()),
                     seed: Some(77),
                     enable_transcription: None,
+                    control: None,
                 },
                 &lib,
                 Some(&store),
@@ -1472,6 +1785,7 @@ mod tests {
                     resolution: Some("768p".into()),
                     seed: Some(7),
                     enable_transcription: None,
+                    control: None,
                 },
                 &lib,
                 None,
@@ -1526,6 +1840,7 @@ mod tests {
                     resolution: Some("768p".into()),
                     seed: None,
                     enable_transcription: None,
+                    control: None,
                 },
                 &lib,
                 None,
@@ -1560,6 +1875,7 @@ mod tests {
                     resolution: Some("768p".into()),
                     seed: None,
                     enable_transcription: None,
+                    control: None,
                 },
                 &lib,
                 None,

@@ -165,17 +165,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let copper_mix = clamp(param(2u), 0.0, 1.0);
     let fb = clamp(param(3u), 0.0, 0.80);
 
-    let uv = (in.uv * 2.0 - 1.0) * vec2<f32>(aspect, 1.0);
+    // wgpu uv.y = 0 is top of screen -> flip Y so sky sits above and ocean sits below
+    let uv = vec2<f32>((in.uv.x * 2.0 - 1.0) * aspect, -(in.uv.y * 2.0 - 1.0));
     let t = u_time() * spd;
 
-    // Camera gliding over infinite liquid obsidian wave field
-    let ro = vec3<f32>(sin(t * 0.25) * 1.2, 1.65 - 0.3 * u_drop_urgency(), t * 1.3);
-    let rd = normalize(vec3<f32>(uv.x, uv.y - 0.28, 1.55));
+    // Wide-angle camera gliding smoothly above an expansive liquid obsidian wave horizon
+    let ro = vec3<f32>(sin(t * 0.25) * 1.4, 2.35 - 0.28 * u_drop_urgency(), t * 1.3);
+    let rd = normalize(vec3<f32>(uv.x, uv.y - 0.22, 1.35));
 
     var dist = 0.0;
     var hit = false;
     var pos = ro;
-    for (var i = 0; i < 40; i = i + 1) {
+    for (var i = 0; i < 44; i = i + 1) {
         pos = ro + rd * dist;
         let h = pos.y - wave_height(pos.xz, t, amp);
         if (h < 0.025) {
@@ -183,14 +184,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             break;
         }
         dist += h * 0.62;
-        if (dist > 28.0) {
+        if (dist > 34.0) {
             break;
         }
     }
 
     let sky_bot = vec3<f32>(0.05, 0.09, 0.16);
     let sky_top = vec3<f32>(0.015, 0.022, 0.042);
-    var col = mix(sky_bot, sky_top, clamp(in.uv.y, 0.0, 1.0));
+    var col = mix(sky_bot, sky_top, clamp(1.0 - in.uv.y, 0.0, 1.0));
 
     // Distant meridian horizon sun-glow
     let sun_dir = normalize(vec3<f32>(0.15 * sin(t * 0.3), 0.16, 1.0));

@@ -35,7 +35,9 @@ pub mod svg_render;
 pub mod tokens;
 pub mod types;
 pub mod video_qa;
+pub mod visual_bridge;
 pub mod visual_forge;
+pub mod wan_animate;
 
 pub use audio_forge::{
     analyze_audio_source_to_library, analyze_project_to_library, audition_track_to_library,
@@ -63,14 +65,16 @@ pub use error::{Error, Result};
 pub use fal::FalClient;
 pub use google::GoogleClient;
 pub use minimax_omni::MinimaxOmniClient;
+pub use minimax_omni::MinimaxOmniClient as VllmOmniClient;
 pub use models::{
-    catalog, default_video_model_for, h3_dimensions_for, normalize_h3_prompt_tags,
-    parse_optional_image_background, parse_optional_image_output_format,
-    parse_optional_image_quality, parse_optional_thinking_level, parse_reference_audios,
+    catalog, catalog_for_license_tier, default_video_model_for, h3_dimensions_for,
+    normalize_h3_prompt_tags, open_video_dimensions_for, parse_optional_image_background,
+    parse_optional_image_output_format, parse_optional_image_quality,
+    parse_optional_thinking_level, parse_reference_audios, snap_frame_count,
     validate_h3_prompt_tags, validate_image, validate_image_extras, validate_image_power_options,
-    validate_image_quality, validate_video, validate_video_generate, ImageBackground,
-    ImageOutputFormat, ImageQuality, ModelId, ModelInfo, ProviderId, ThinkingLevel, VideoMode,
-    VideoValidation, MAX_VIDEO_KEYFRAMES,
+    validate_image_quality, validate_video, validate_video_generate, validate_wan_animate_prompt,
+    ImageBackground, ImageOutputFormat, ImageQuality, LicenseTier, ModelId, ModelInfo, ProviderId,
+    ThinkingLevel, VideoMode, VideoValidation, MAX_VIDEO_KEYFRAMES,
 };
 pub use provider::{MediaProvider, ProviderRouter, ProviderStatus};
 pub use rate_limit::{is_paid_upstream, RateLimiter};
@@ -88,6 +92,7 @@ pub use tokens::{
     TokenRecord, TokenScope, TokenStore,
 };
 pub use types::*;
+pub use types::{ControlConditioning, ControlType};
 pub use video_qa::{
     detect_video_qa_capability, resolve_local_or_library_video, run_video_qa, QaAction,
     VideoQaCapability, VideoQaReport, VideoQaRequest,
@@ -105,6 +110,7 @@ pub use visual_forge::{
     VisualEvolveLibraryResult, VisualLoadIsfResult, VisualPassExport, VisualRenderLibraryResult,
     VisualRenderRequest, VisualSyncLightsResult,
 };
+pub use wan_animate::WanAnimateClient;
 
 /// Crate / product version (workspace package version).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
