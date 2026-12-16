@@ -148,6 +148,13 @@ pub fn api_router(state: AppState) -> Router {
         )
         .route("/v1/audio-forge/clap/scan", get(forge_clap_scan))
         .route("/v1/audio-forge/clap/inspect", post(forge_clap_inspect))
+        .route("/v1/audio-forge/plugins/scan", get(forge_plugins_scan))
+        .route(
+            "/v1/audio-forge/plugins/inspect",
+            post(forge_plugins_inspect),
+        )
+        .route("/v1/audio-forge/plugins/load", post(forge_plugins_load))
+        .route("/v1/audio-forge/plugins/set", post(forge_plugins_set))
         .route("/v1/audio-forge/evolve", post(forge_evolve_instrument))
         .route("/v1/audio-forge/chimera", post(forge_chimera_breed))
         .route(
@@ -3026,6 +3033,154 @@ async fn forge_clap_inspect(Json(body): Json<ForgeClapInspectBody>) -> Response 
     .await;
     match res {
         Ok(Ok(info)) => Json(json!({ "ok": true, "plugin": info })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgePluginsScanQuery {
+    #[serde(default)]
+    dirs: Option<String>,
+    #[serde(default)]
+    format: Option<String>,
+}
+
+async fn forge_plugins_scan(Query(q): Query<ForgePluginsScanQuery>) -> Response {
+    let extra: Vec<std::path::PathBuf> = q
+        .dirs
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    let fmt_filter = match q.format.as_deref().map(str::to_ascii_lowercase).as_deref() {
+        Some("clap") => Some(imaginarium_core::audio_clap::PluginFormat::Clap),
+        Some("vst3") => Some(imaginarium_core::audio_clap::PluginFormat::Vst3),
+        _ => None,
+    };
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::plugin_scan_external(&extra, fmt_filter)
+    })
+    .await;
+    match res {
+        Ok(report) => Json(json!({ "ok": true, "scan": report })).into_response(),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgePluginsInspectBody {
+    plugin_path: String,
+    plugin_id: String,
+    #[serde(default)]
+    search: Option<String>,
+    #[serde(default)]
+    offset: usize,
+    #[serde(default = "default_plugin_inspect_limit")]
+    limit: usize,
+}
+
+fn default_plugin_inspect_limit() -> usize {
+    40
+}
+
+async fn forge_plugins_inspect(Json(body): Json<ForgePluginsInspectBody>) -> Response {
+    let path = std::path::PathBuf::from(body.plugin_path);
+    let pid = body.plugin_id;
+    let search = body.search;
+    let offset = body.offset;
+    let limit = body.limit;
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::plugin_inspect_external(&path, &pid, search.as_deref(), offset, limit)
+    })
+    .await;
+    match res {
+        Ok(Ok(info)) => Json(json!({ "ok": true, "plugin": info })).into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgePluginsLoadBody {
+    project_id: String,
+    track_id: String,
+    #[serde(default)]
+    name: Option<String>,
+    plugin_path: String,
+    plugin_id: String,
+    #[serde(default)]
+    state_b64: Option<String>,
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    bus_id: Option<String>,
+}
+
+async fn forge_plugins_load(
+    State(state): State<AppState>,
+    Json(body): Json<ForgePluginsLoadBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::plugin_load_track(
+            &cfg,
+            &body.project_id,
+            &body.track_id,
+            body.name.as_deref(),
+            &body.plugin_path,
+            &body.plugin_id,
+            body.state_b64,
+            body.params,
+            body.bus_id,
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(project)) => Json(json!({
+            "ok": true,
+            "project_id": project.id,
+            "asset_provenance": project.collect_asset_provenance(),
+        }))
+        .into_response(),
+        Ok(Err(e)) => client_err(e),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct ForgePluginsSetBody {
+    project_id: String,
+    track_id: String,
+    #[serde(default)]
+    params: std::collections::BTreeMap<String, f64>,
+    #[serde(default)]
+    state_b64: Option<String>,
+}
+
+async fn forge_plugins_set(
+    State(state): State<AppState>,
+    Json(body): Json<ForgePluginsSetBody>,
+) -> Response {
+    let cfg = state.cfg.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        imaginarium_core::plugin_set_params(
+            &cfg,
+            &body.project_id,
+            &body.track_id,
+            &body.params,
+            body.state_b64.as_deref(),
+        )
+    })
+    .await;
+    match res {
+        Ok(Ok(project)) => Json(json!({
+            "ok": true,
+            "project_id": project.id,
+        }))
+        .into_response(),
         Ok(Err(e)) => client_err(e),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }

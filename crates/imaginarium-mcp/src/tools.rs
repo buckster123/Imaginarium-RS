@@ -662,7 +662,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_forge_clap",
-            "Discover and introspect local CLAP audio plugins via pure-Rust clack-host: scan (~/.clap, /usr/lib/clap, /usr/local/lib/clap, CLAP_PATH, or custom dirs) or inspect_params to retrieve a CLAP plugin's full JSON parameter schema & auto-generated InstrumentManifest before mounting via SoundSource::ClapPlugin.",
+            "Backwards-compatible alias for CLAP plugin discovery/introspection (prefer imaginarium_forge_plugin_scan / imaginarium_forge_plugin_inspect for unified CLAP + MIT VST3 support).",
             json!({
                 "type": "object",
                 "properties": {
@@ -679,6 +679,64 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "plugin_id": { "type": "string", "description": "CLAP plugin ID string from scan output (action=inspect_params)" }
                 },
                 "required": ["action"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_plugin_scan",
+            "Crash-isolated scan of installed CLAP (.clap) and MIT VST3 (.vst3) audio plugins across OS directories or custom dirs. Each bundle is probed in an isolated worker subprocess so buggy plugins never crash Audio Forge.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "format": { "type": "string", "enum": ["all", "clap", "vst3"], "default": "all" },
+                    "dirs": { "type": "array", "items": { "type": "string" }, "description": "Optional custom directories to scan" }
+                }
+            }),
+        ),
+        tool(
+            "imaginarium_forge_plugin_load",
+            "Mount a discovered .clap or .vst3 instrument plugin onto an Audio Forge project track with optional state_b64 checkpoint blob and initial params.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "name": { "type": "string" },
+                    "plugin_path": { "type": "string", "description": "Path to .clap or .vst3 bundle" },
+                    "plugin_id": { "type": "string", "description": "Plugin ID (CLAP ID or 32-hex VST3 TUID from plugin_scan)" },
+                    "state_b64": { "type": "string", "description": "Optional base64 preset/state blob" },
+                    "params": { "type": "object", "additionalProperties": { "type": "number" } },
+                    "bus_id": { "type": "string" }
+                },
+                "required": ["project_id", "track_id", "plugin_path", "plugin_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_plugin_inspect",
+            "Crash-isolated, paginated parameter introspection for any .clap or .vst3 plugin. Supports pipe-separated search filter (e.g. search='cutoff|filter|reverb') so large plugins stay compact.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "plugin_path": { "type": "string" },
+                    "plugin_id": { "type": "string" },
+                    "search": { "type": "string", "description": "Case-insensitive pipe-separated filter e.g. 'cutoff|resonance|reverb'" },
+                    "offset": { "type": "integer", "default": 0 },
+                    "limit": { "type": "integer", "default": 40, "description": "Max params to return (1..250)" }
+                },
+                "required": ["plugin_path", "plugin_id"]
+            }),
+        ),
+        tool(
+            "imaginarium_forge_plugin_set",
+            "Set one or more parameter values and/or restore a base64 state_b64 blob on a mounted .clap or .vst3 plugin track.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "project_id": { "type": "string" },
+                    "track_id": { "type": "string" },
+                    "params": { "type": "object", "additionalProperties": { "type": "number" }, "description": "Map of param ID/name -> value" },
+                    "state_b64": { "type": "string", "description": "Optional base64 state blob to restore" }
+                },
+                "required": ["project_id", "track_id"]
             }),
         ),
         tool(
