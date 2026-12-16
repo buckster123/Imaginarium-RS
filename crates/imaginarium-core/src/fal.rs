@@ -959,6 +959,7 @@ mod tests {
                     resolution: Some("768p".into()),
                     seed: Some(42),
                     enable_transcription: Some(true),
+                    control: None,
                 },
                 &lib,
                 Some(&store),
