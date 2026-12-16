@@ -13,6 +13,8 @@ pub enum ProviderId {
     Local,
     Fal,
     MinimaxOmni,
+    VllmOmni,
+    WanAnimate,
     MinimaxMusic,
     AceMusicFlash,
     AceStep,
@@ -27,11 +29,75 @@ impl ProviderId {
             Self::Local => "local",
             Self::Fal => "fal",
             Self::MinimaxOmni => "minimax_omni",
+            Self::VllmOmni => "vllm_omni",
+            Self::WanAnimate => "wan_animate",
             Self::MinimaxMusic => "minimax_music",
             Self::AceMusicFlash => "ace_music_flash",
             Self::AceStep => "acestep",
             Self::StableAudio => "stable_audio",
         }
+    }
+}
+
+/// First-class commercial license firewall taxonomy for every model in the catalog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LicenseTier {
+    /// Unrestricted open Apache 2.0 / MIT weights (no geo exclusions, no revenue caps).
+    Apache2,
+    /// Indie-friendly open community licenses (free commercial use under revenue threshold, no EU ban).
+    IndieSafe,
+    /// Custom open community licenses with revenue caps, attribution, or territory clauses.
+    CustomRestricted,
+    /// Paid third-party cloud API governed by provider commercial terms.
+    CommercialApi,
+}
+
+impl LicenseTier {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Apache2 => "apache2",
+            Self::IndieSafe => "indie_safe",
+            Self::CustomRestricted => "custom_restricted",
+            Self::CommercialApi => "commercial_api",
+        }
+    }
+
+    pub fn parse(s: &str) -> Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "apache2" | "apache-2" | "apache-2.0" | "apache" | "mit" | "open" => Ok(Self::Apache2),
+            "indie-safe" | "indie_safe" | "indie" => Ok(Self::IndieSafe),
+            "custom-restricted" | "custom_restricted" | "restricted" | "custom" => {
+                Ok(Self::CustomRestricted)
+            }
+            "commercial-api" | "commercial_api" | "commercial" | "cloud" | "api" | "paid" => {
+                Ok(Self::CommercialApi)
+            }
+            other => Err(Error::invalid_mode(format!(
+                "unknown license_tier '{other}' (expected apache2, indie-safe, custom-restricted, or commercial-api)"
+            ))),
+        }
+    }
+
+    /// True if a model in `self` satisfies a caller's `--license-tier` policy filter.
+    ///
+    /// - `Apache2` strictly requires `Apache2` only.
+    /// - `IndieSafe` permits both `Apache2` and `IndieSafe` (unrestricted + indie-safe open weights).
+    /// - `CustomRestricted` matches `CustomRestricted`.
+    /// - `CommercialApi` matches `CommercialApi`.
+    pub fn matches_filter(self, filter: Self) -> bool {
+        match filter {
+            Self::Apache2 => self == Self::Apache2,
+            Self::IndieSafe => matches!(self, Self::Apache2 | Self::IndieSafe),
+            Self::CustomRestricted => self == Self::CustomRestricted,
+            Self::CommercialApi => self == Self::CommercialApi,
+        }
+    }
+}
+
+impl std::fmt::Display for LicenseTier {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
     }
 }
 
@@ -98,6 +164,18 @@ pub enum ModelId {
     StableAudio3SmallSfx,
     #[serde(rename = "lyria-4")]
     GoogleLyria4,
+    #[serde(rename = "wan22-ti2v-5b")]
+    Wan22Ti2v5b,
+    #[serde(rename = "wan22-t2v-a14b")]
+    Wan22T2vA14b,
+    #[serde(rename = "wan22-i2v-a14b")]
+    Wan22I2vA14b,
+    #[serde(rename = "wan-vace-14b")]
+    WanVace14b,
+    #[serde(rename = "ltx-2.5")]
+    Ltx25,
+    #[serde(rename = "wan-animate-2")]
+    WanAnimate2,
 }
 
 impl ModelId {
@@ -130,6 +208,12 @@ impl ModelId {
             Self::StableAudio3SmallMusic => "stable-audio-3-small-music",
             Self::StableAudio3SmallSfx => "stable-audio-3-small-sfx",
             Self::GoogleLyria4 => "lyria-4",
+            Self::Wan22Ti2v5b => "wan22-ti2v-5b",
+            Self::Wan22T2vA14b => "wan22-t2v-a14b",
+            Self::Wan22I2vA14b => "wan22-i2v-a14b",
+            Self::WanVace14b => "wan-vace-14b",
+            Self::Ltx25 => "ltx-2.5",
+            Self::WanAnimate2 => "wan-animate-2",
         }
     }
 
@@ -153,6 +237,12 @@ impl ModelId {
             Self::LocalTts => ProviderId::Local,
             Self::MinimaxH3Max | Self::MinimaxH3Lipsync | Self::MinimaxH3Turbo => ProviderId::Fal,
             Self::MinimaxH3Omni => ProviderId::MinimaxOmni,
+            Self::Wan22Ti2v5b
+            | Self::Wan22T2vA14b
+            | Self::Wan22I2vA14b
+            | Self::WanVace14b
+            | Self::Ltx25 => ProviderId::VllmOmni,
+            Self::WanAnimate2 => ProviderId::WanAnimate,
             Self::MinimaxMusic3 => ProviderId::MinimaxMusic,
             Self::AceMusicV1Flash => ProviderId::AceMusicFlash,
             Self::AceStep15Xl | Self::AceStep15 => ProviderId::AceStep,
@@ -239,6 +329,20 @@ impl ModelId {
             "lyria-4" | "lyria4" | "lyria" | "google-lyria-4" | "google-music" | "gemini-music" => {
                 Ok(Self::GoogleLyria4)
             }
+            "wan22-ti2v-5b" | "wan2.2-ti2v-5b" | "wan22-5b" | "wan-ti2v" | "wan-5b" => {
+                Ok(Self::Wan22Ti2v5b)
+            }
+            "wan22-t2v-a14b" | "wan2.2-t2v-a14b" | "wan22-t2v" | "wan-t2v" => {
+                Ok(Self::Wan22T2vA14b)
+            }
+            "wan22-i2v-a14b" | "wan2.2-i2v-a14b" | "wan22-i2v" | "wan-i2v" => {
+                Ok(Self::Wan22I2vA14b)
+            }
+            "wan-vace-14b" | "wan21-vace-14b" | "wan2.1-vace-14b" | "wan-vace" | "vace"
+            | "wan-vace-1.3b" => Ok(Self::WanVace14b),
+            "ltx-2.5" | "ltx2.5" | "ltx25" | "ltx" | "ltx-2.5-distilled" => Ok(Self::Ltx25),
+            "wan-animate-2" | "wan22-animate-2" | "wan2.2-animate-2" | "wan-animate"
+            | "animate2" | "animate-2" => Ok(Self::WanAnimate2),
             other => Err(Error::invalid_mode(format!("unknown model: {other}"))),
         }
     }
@@ -251,6 +355,52 @@ impl ModelId {
                 | Self::MinimaxH3Turbo
                 | Self::MinimaxH3Omni
         )
+    }
+
+    /// True for self-hosted open-weight video models (`vLLM-Omni` + `Wan2.2-Animate-2`).
+    pub fn is_open_video(self) -> bool {
+        matches!(
+            self,
+            Self::MinimaxH3Omni
+                | Self::Wan22Ti2v5b
+                | Self::Wan22T2vA14b
+                | Self::Wan22I2vA14b
+                | Self::WanVace14b
+                | Self::Ltx25
+                | Self::WanAnimate2
+        )
+    }
+
+    /// True for models served over `vLLM-Omni` OpenAI-compatible `/v1/videos` multipart API.
+    pub fn is_vllm_omni_video(self) -> bool {
+        matches!(
+            self,
+            Self::MinimaxH3Omni
+                | Self::Wan22Ti2v5b
+                | Self::Wan22T2vA14b
+                | Self::Wan22I2vA14b
+                | Self::WanVace14b
+                | Self::Ltx25
+        )
+    }
+
+    /// True when this video model supports Visual Forge Mk2 5-pass `ControlConditioning`.
+    pub fn supports_control_bridge(self) -> bool {
+        matches!(self, Self::WanVace14b | Self::MinimaxH3Omni)
+    }
+
+    /// Canonical upstream Hugging Face repo identifier for self-hosted open video models.
+    pub fn default_upstream_repo(self) -> Option<&'static str> {
+        match self {
+            Self::MinimaxH3Omni => Some("MiniMaxAI/MiniMax-H3"),
+            Self::Wan22Ti2v5b => Some("Wan-AI/Wan2.2-TI2V-5B-Diffusers"),
+            Self::Wan22T2vA14b => Some("Wan-AI/Wan2.2-T2V-A14B-Diffusers"),
+            Self::Wan22I2vA14b => Some("Wan-AI/Wan2.2-I2V-A14B-Diffusers"),
+            Self::WanVace14b => Some("Wan-AI/Wan2.1-VACE-14B-diffusers"),
+            Self::Ltx25 => Some("Lightricks/LTX-2.5-Diffusers"),
+            Self::WanAnimate2 => Some("Wan-AI/Wan2.2-Animate-2-14B"),
+            _ => None,
+        }
     }
 
     pub fn is_speech(self) -> bool {
@@ -349,6 +499,7 @@ pub struct ModelCapabilities {
 pub struct ModelInfo {
     pub id: &'static str,
     pub provider: ProviderId,
+    pub license_tier: LicenseTier,
     pub display: &'static str,
     pub kind: &'static str,
     pub notes: &'static str,
@@ -363,6 +514,14 @@ pub fn catalog() -> &'static [ModelInfo] {
     &CATALOG
 }
 
+/// Filter the static catalog by commercial license firewall tier.
+pub fn catalog_for_license_tier(tier: LicenseTier) -> Vec<&'static ModelInfo> {
+    CATALOG
+        .iter()
+        .filter(|m| m.license_tier.matches_filter(tier))
+        .collect()
+}
+
 pub fn get(id: ModelId) -> &'static ModelInfo {
     CATALOG
         .iter()
@@ -370,10 +529,11 @@ pub fn get(id: ModelId) -> &'static ModelInfo {
         .expect("catalog must contain all ModelId variants")
 }
 
-static CATALOG: [ModelInfo; 27] = [
+static CATALOG: [ModelInfo; 33] = [
     ModelInfo {
         id: "grok-imagine-image",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "Grok Imagine Image",
         kind: "image",
         notes: "Fast text-to-image and edits; cheaper tier.",
@@ -413,6 +573,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-imagine-image-quality",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "Grok Imagine Image Quality",
         kind: "image",
         notes: "Retired Nov 2, 2026 (xAI redirects to grok-imagine-image-2.0 with quality=low). Prefer 2.0.",
@@ -452,6 +613,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-imagine-image-2.0",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "Grok Imagine Image 2.0",
         kind: "image",
         notes: "Image 2.0: up to 5 edit source images, 1k/1.5k/2k, cinema 21:9 & 5:2, optional quality=low|medium (default medium).",
@@ -491,6 +653,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-imagine-video",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "Grok Imagine Video",
         kind: "video",
         notes: "Legacy T2V/I2V/R2V (max 7 refs, 10s R2V) plus edit/extend. Max 720p. No voices or pinned frames.",
@@ -530,6 +693,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-imagine-video-1.5",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "Grok Imagine Video 1.5",
         kind: "video",
         notes: "T2V, I2V, R2V, pinned first/last/key frames (max 4 keyframes). Up to 14 reference_images + 3 preset voices, combinable with image/last_frame/keyframes. Native 1080p on solo T2V/I2V; refs/voices/pinned frames cap 720p. Output ~$0.08/0.14/0.25 per s at 480/720/1080p.",
@@ -569,6 +733,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-imagine-video-1.5-lite",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "Grok Imagine Video 1.5 Lite",
         kind: "video",
         notes: "Budget T2V and I2V with native lip-synced speech. 1–15s, 480p/720p/1080p (upscaled from 720p). No references, voices, pinned frames, edit, or extend. Output ~$0.02/0.03/0.14 per s at 480/720/1080p.",
@@ -608,6 +773,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-nano-banana-3",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Nano Banana 3 (Flagship Gemini Image)",
         kind: "image",
         notes: "Flagship Google Interactions image model (Dec 2026, paid tier): 1k/2k/4k/8k, ultra-wide 1:4–8:1 & 21:9, native alpha transparency, layer decomposition, editable layered SVG, hard binary mask editing, direct upscale, multi-turn refinement, thinking_level, and Google Search grounding. Requires GEMINI_API_KEY.",
@@ -647,6 +813,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-nano-banana-2.1",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Nano Banana 2.1 (Gemini Image)",
         kind: "image",
         notes: "Google Interactions API workhorse image generation & editing (up to 14 source images, 1k/2k/4k, multi-turn, Google Search grounding). Requires GEMINI_API_KEY.",
@@ -686,6 +853,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-3.1-flash-lite-image",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Nano Banana 2 Lite (Gemini 3.1 Flash Lite Image)",
         kind: "image",
         notes: "Fast, low-cost Google image generation & single-image edit (1k/2k). Requires GEMINI_API_KEY.",
@@ -725,6 +893,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-3-pro-image",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Nano Banana Pro (Gemini 3 Pro Image)",
         kind: "image",
         notes: "Premium Google image generation & high-fidelity multi-reference editing (up to 14 source images, 1k/2k/4k, multi-turn, Google Search grounding). Requires GEMINI_API_KEY.",
@@ -764,6 +933,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-omni-1.2-flash",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Gemini Omni 1.2 Flash (Video)",
         kind: "video",
         notes: "Google Interactions API video (successor to Veo 3.1 Preview): T2V, I2V, first+last frame (3–10s), up to 6 reference images, video edit & extend, native audio. 3–15s, 360p/720p/1080p/4k. Requires GEMINI_API_KEY.",
@@ -803,6 +973,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-3.8-flash-tts",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Gemini 3.8 Flash TTS",
         kind: "audio",
         notes: "Expressive acting-directed speech synthesis (30 voices: Kore, Aoede, Zephyr, Leda, Despina, Charon, … + natural-language style direction). Requires GEMINI_API_KEY.",
@@ -842,6 +1013,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "gemini-3.8-flash-lite-tts",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Gemini 3.8 Flash-Lite TTS",
         kind: "audio",
         notes: "Fast, low-cost Google expressive speech synthesis. Requires GEMINI_API_KEY.",
@@ -881,6 +1053,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "grok-tts",
         provider: ProviderId::Xai,
+        license_tier: LicenseTier::CommercialApi,
         display: "xAI Grok Voice TTS",
         kind: "audio",
         notes: "xAI POST /v1/tts ($0.015/1k chars). Voices: eve, ara, rex, sal, leo + custom cloned voices; inline tags like [pause], [whisper], [sigh]. Requires XAI_API_KEY.",
@@ -920,6 +1093,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "local-tts",
         provider: ProviderId::Local,
+        license_tier: LicenseTier::Apache2,
         display: "Local TTS Sidecar (Kokoro / Pocket-TTS)",
         kind: "audio",
         notes: "Zero-cost local HTTP TTS (default http://127.0.0.1:8770/synth for ApexOS Kokoro-82M, or set IMAGINARIUM_LOCAL_TTS_URL to an OpenAI-compatible /v1/audio/speech server such as Kyutai Pocket-TTS).",
@@ -959,6 +1133,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "minimax-h3-max",
         provider: ProviderId::Fal,
+        license_tier: LicenseTier::CommercialApi,
         display: "MiniMax H3 Max (fal.ai)",
         kind: "video",
         notes: "Serverless MiniMax H3 Max on fal.ai: T2VA, I2VA, and Ref2VA (up to 9 images, 3 reference videos, 3 reference audio clips), native 32 kHz stereo audio & lip-sync, 5–15s, 480p/768p/1080p/2k. ~$0.05/$0.08/$0.16 per s. Requires FAL_KEY.",
@@ -998,6 +1173,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "minimax-h3-lipsync",
         provider: ProviderId::Fal,
+        license_tier: LicenseTier::CommercialApi,
         display: "MiniMax H3 Max Lip-Sync (fal.ai)",
         kind: "video",
         notes: "Dedicated portrait + audio lip-sync on fal.ai (minimax/h3-max/lip-sync/image-to-video): animates 1 portrait image to match exact speech or singing vocal stem (5s up to 15 minutes!), 480p/768p/1080p/2k, optional transcription guidance. Requires FAL_KEY.",
@@ -1037,6 +1213,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "minimax-h3-turbo",
         provider: ProviderId::Fal,
+        license_tier: LicenseTier::CommercialApi,
         display: "MiniMax H3 Max Turbo (fal.ai)",
         kind: "video",
         notes: "Fast budget MiniMax H3 Max Turbo on fal.ai: T2VA & I2VA with native 32 kHz stereo audio, 5–15s, 480p ($0.025/s) & 768p ($0.04/s). Requires FAL_KEY.",
@@ -1076,6 +1253,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "minimax-h3-omni",
         provider: ProviderId::MinimaxOmni,
+        license_tier: LicenseTier::CustomRestricted,
         display: "MiniMax H3 Self-Hosted (vLLM-Omni / Vast.ai)",
         kind: "video",
         notes: "Zero-ComfyUI open-weight MiniMaxAI/MiniMax-H3 over vLLM-Omni multipart /v1/videos (default http://127.0.0.1:8813 via ApexRouter studio-h3 tunnel, or any local/LAN GPU). Auto-selects t2va / fl2va / ref2va (up to 9 images, 3 videos, 3 audio clips), 4–15s, 480p/768p/1080p/2k, native 32 kHz stereo audio & lip-sync. $0 marginal API spend.",
@@ -1115,6 +1293,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "lyria-4",
         provider: ProviderId::Google,
+        license_tier: LicenseTier::CommercialApi,
         display: "Google Lyria 4 (48 kHz Music Co-Production · Interactions API)",
         kind: "music",
         notes: "Google DeepMind studio music generation & iterative co-production model on /v1beta/interactions (uses GEMINI_API_KEY). Generates 48 kHz stereo tracks up to 5 min (45s–300s) with upfront timestamped Song Planning (lyrics + structure returned alongside audio), audio-to-music conditioning (seed from Audio Forge / WAV / MP3 via reference_audio), and stateful multi-turn stem/section editing via continue_job (previous_interaction_id). Flat ~$0.10/request on paid tier; outputs include SynthID watermarking.",
@@ -1154,6 +1333,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "minimax-music-3",
         provider: ProviderId::MinimaxMusic,
+        license_tier: LicenseTier::CustomRestricted,
         display: "MiniMax Music 3 (SGLang-Omni / Self-Hosted)",
         kind: "music",
         notes: "Open-weight full-song vocal & instrumental music generator (MiniMax Community License, free commercial <$20M/yr) via SGLang-Omni POST /v1/audio/speech (default http://127.0.0.1:8814). 32 kHz stereo WAV, up to 6 min (9,000 frames @ 25 Hz), Structured Captions (Global Metadata / Vocal Details / Arrangement) + tagged lyrics, deterministic seed, multi-take parallel sweep. $0 marginal API spend.",
@@ -1193,6 +1373,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "ace-music-v1-flash",
         provider: ProviderId::AceMusicFlash,
+        license_tier: LicenseTier::IndieSafe,
         display: "ACE Music v1 Flash (48 kHz · Looped 2B LM + DiT · Self-Hosted)",
         kind: "music",
         notes: "Next-gen ACE Music (https://acemusic.ai) open-weight looped Qwen3.5-2B LM + DiT + ear-VAE2 via local `acemusic` HTTP service (default http://127.0.0.1:23765). Generates up to 10 min of 48 kHz stereo WAV/FLAC (-16 LUFS) in 30 languages or structured instrumentals using `[Section - Arrangement Note]` tags, ABC notation score planning (`abc: true`), BPM/key/time-sig control, and fast ~48s/song BF16 inference on 24 GB GPUs (down to 8 GB VRAM / Apple Silicon MLX / Vulkan / CPU). Commercial community license (<$500k/yr; $0 marginal API spend).",
@@ -1232,6 +1413,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "acestep-1.5-xl",
         provider: ProviderId::AceStep,
+        license_tier: LicenseTier::Apache2,
         display: "ACE-Step 1.5 XL (MIT / Self-Hosted)",
         kind: "music",
         notes: "MIT-licensed 4B LM + 4B/5B DiT music foundation model via ACE-Step Python FastAPI (/release_task) or zero-Python acestep.cpp (/lm + /synth) at default http://127.0.0.1:8815. Up to 10 min stereo (48 kHz on acestep.cpp), 50+ languages, BPM/key/time-sig control, covers, repainting, continuation & LoRA adapters. $0 marginal API spend.",
@@ -1271,6 +1453,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "acestep-1.5",
         provider: ProviderId::AceStep,
+        license_tier: LicenseTier::Apache2,
         display: "ACE-Step 1.5 Standard (MIT / Local Consumer GPU & CPU)",
         kind: "music",
         notes: "MIT-licensed lightweight 2B ACE-Step 1.5 (runs locally in <4 GB VRAM or ~7.7 GB GGUF Q8 via acestep.cpp on CPU/CUDA/Vulkan/Metal, default http://127.0.0.1:8815). Up to 10 min stereo, 8-step turbo, covers, repainting & LoRAs. $0 marginal API spend.",
@@ -1310,6 +1493,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "stable-audio-3-medium",
         provider: ProviderId::StableAudio,
+        license_tier: LicenseTier::IndieSafe,
         display: "Stable Audio 3.0 Medium (Licensed-Data Scores & SFX)",
         kind: "music",
         notes: "Stability AI 1.4B licensed-data (Freesound/AudioSparx) music, isolated stems & SFX engine (free commercial <$1M/yr, default http://127.0.0.1:8816). 44.1 kHz stereo SAME-Large, up to 380s (~6.3 min) in ~1.3s on GPU (~6.5 GB VRAM, requires flash-attn), 8 steps, Audio-to-Audio, multi-region inpainting & stackable LoRAs. $0 marginal API spend.",
@@ -1349,6 +1533,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "stable-audio-3-small-music",
         provider: ProviderId::StableAudio,
+        license_tier: LicenseTier::IndieSafe,
         display: "Stable Audio 3.0 Small-Music (CPU-Capable Scores)",
         kind: "music",
         notes: "433M CPU-capable instrumental & ambient score generator (~1.7–2.4 GB RAM, up to 120s, 44.1 kHz stereo, licensed Freesound/AudioSparx data, default http://127.0.0.1:8816). $0 marginal API spend.",
@@ -1388,6 +1573,7 @@ static CATALOG: [ModelInfo; 27] = [
     ModelInfo {
         id: "stable-audio-3-small-sfx",
         provider: ProviderId::StableAudio,
+        license_tier: LicenseTier::IndieSafe,
         display: "Stable Audio 3.0 Small-SFX (CPU-Capable Foley & SFX)",
         kind: "sfx",
         notes: "433M CPU-capable sound effects, risers, impacts & foley generator (~1.7–2.4 GB RAM, 5s SFX in ~0.7s on CPU, up to 120s, 44.1 kHz stereo, licensed Freesound/AudioSparx data, default http://127.0.0.1:8816). $0 marginal API spend.",
@@ -1409,6 +1595,246 @@ static CATALOG: [ModelInfo; 27] = [
             max_reference_videos: None,
             max_reference_audios: Some(1),
             reference_audio_media: true,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "wan22-ti2v-5b",
+        provider: ProviderId::VllmOmni,
+        license_tier: LicenseTier::Apache2,
+        display: "Wan 2.2 TI2V-5B (Apache 2.0 Workhorse T2V/I2V)",
+        kind: "video",
+        notes: "Pure Apache-2.0 Wan-AI/Wan2.2-TI2V-5B-Diffusers over vLLM-Omni /v1/videos (~21 GiB VRAM loaded, ~30 GiB peak BF16; runs on local 32–48 GB or single 96 GB Blackwell). 16px-aligned 1280x704 / 704x1280 @ 24 fps, 4k+1 frame cadence, flow_shift=5.0 @ 720p. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("720p"),
+            max_duration_s: Some(10),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "wan22-t2v-a14b",
+        provider: ProviderId::VllmOmni,
+        license_tier: LicenseTier::Apache2,
+        display: "Wan 2.2 T2V-A14B MoE (Apache 2.0 Flagship T2V)",
+        kind: "video",
+        notes: "Pure Apache-2.0 Wan-AI/Wan2.2-T2V-A14B-Diffusers (28B total / 14B active MoE, boundary_ratio=0.875) over vLLM-Omni /v1/videos. 16px-aligned 720p (1280x704), 4k+1 frames @ 24 fps, high-motion cinema. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: false,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("720p"),
+            max_duration_s: Some(10),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "wan22-i2v-a14b",
+        provider: ProviderId::VllmOmni,
+        license_tier: LicenseTier::Apache2,
+        display: "Wan 2.2 I2V-A14B MoE (Apache 2.0 Flagship I2V)",
+        kind: "video",
+        notes: "Pure Apache-2.0 Wan-AI/Wan2.2-I2V-A14B-Diffusers (28B total / 14B active MoE, boundary_ratio=0.875) over vLLM-Omni /v1/videos. 16px-aligned 720p (1280x704), 4k+1 frames @ 24 fps, flagship Apache-2.0 hero cinema I2V. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: true,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("720p"),
+            max_duration_s: Some(10),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: true,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "wan-vace-14b",
+        provider: ProviderId::VllmOmni,
+        license_tier: LicenseTier::Apache2,
+        display: "Wan 2.1 VACE-14B (Apache 2.0 Visual Forge 5-Pass Bridge)",
+        kind: "video",
+        notes: "Pure Apache-2.0 Wan-AI/Wan2.1-VACE-14B-diffusers (Wan22VACEPipeline in vLLM-Omni; 1.3B also works on 16–24 GB cards). Native Visual Forge Mk2 5-Pass ControlBridge target: depth/edges/flow/mask V2V, FLF2V, and reference editing at 16px alignment and 4k+1 cadence. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: true,
+            video_edit: true,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("720p"),
+            max_duration_s: Some(10),
+            max_source_images: None,
+            max_reference_images: Some(4),
+            max_reference_videos: Some(2),
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: true,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: true,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "ltx-2.5",
+        provider: ProviderId::VllmOmni,
+        license_tier: LicenseTier::IndieSafe,
+        display: "Lightricks LTX-2.5 Distilled (Indie-Safe Native 48 kHz A/V)",
+        kind: "video",
+        notes: "Lightricks/LTX-2.5-Diffusers (free commercial use <$10M/yr, no EU ban; gated HF download --exclude transformer_full/* = 72 GB) over vLLM-Omni. Native 48 kHz stereo audio + video, 8k+1 frame cadence (or omit num_frames for dynamic duration_head), 32px 1-stage (960x544, 8 steps) / 64px 2-stage (1920x1088, 8+3 steps), CFG=1.0. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: true,
+            image_to_video: true,
+            reference_to_video: false,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("1080p"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: None,
+            max_reference_videos: None,
+            max_reference_audios: None,
+            reference_audio_media: false,
+            native_audio_lipsync: false,
+            supports_seed: true,
+            pinned_frames: false,
+            max_keyframes: None,
+            quality_param: false,
+            transparent_background: false,
+            layer_decomposition: false,
+            svg_layering: false,
+            hard_mask: false,
+            upscale: false,
+            multi_turn: false,
+            thinking_level: false,
+            google_search: false,
+        },
+    },
+    ModelInfo {
+        id: "wan-animate-2",
+        provider: ProviderId::WanAnimate,
+        license_tier: LicenseTier::Apache2,
+        display: "Wan 2.2 Animate-2-14B (Apache 2.0 Dance & Character Transfer)",
+        kind: "video",
+        notes: "Pure Apache-2.0 Wan-AI/Wan2.2-Animate-2-14B via thin :8817 diffusers FastAPI sidecar (10-step distilled, CFG=1.0). Takes reference_image (hero_fullbody A-pose or character plate) + driving_video (Blender dance guide or reference clip) with decoupled objective 'Character appearance description: ... Background description: ...' prompt. $0 marginal API spend.",
+        approx_usd_unit: 0.0,
+        unit: "second",
+        capabilities: ModelCapabilities {
+            text_to_image: false,
+            image_edit: false,
+            text_to_video: false,
+            image_to_video: true,
+            reference_to_video: true,
+            video_edit: false,
+            video_extend: false,
+            max_image_resolution: None,
+            max_video_resolution: Some("720p"),
+            max_duration_s: Some(15),
+            max_source_images: None,
+            max_reference_images: Some(1),
+            max_reference_videos: Some(1),
+            max_reference_audios: None,
+            reference_audio_media: false,
             native_audio_lipsync: false,
             supports_seed: true,
             pinned_frames: false,
@@ -1855,6 +2281,8 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
                 | ModelId::MinimaxH3Max
                 | ModelId::MinimaxH3Lipsync
                 | ModelId::MinimaxH3Omni
+                | ModelId::WanVace14b
+                | ModelId::WanAnimate2
         )
     {
         return Err(Error::invalid_mode(format!(
@@ -1891,6 +2319,19 @@ pub fn validate_video(v: &VideoValidation<'_>) -> Result<()> {
         if v.audio_count != 1 || !v.has_media_audio {
             return Err(Error::invalid_mode(
                 "minimax-h3-lipsync requires exactly 1 audio clip in reference_audios (library:{job_id}, URL, or file path)",
+            ));
+        }
+    }
+
+    if v.model == ModelId::WanAnimate2 {
+        if !v.has_image && v.reference_count == 0 {
+            return Err(Error::invalid_mode(
+                "wan-animate-2 requires a character reference image (image= or reference_images[0])",
+            ));
+        }
+        if v.reference_video_count != 1 {
+            return Err(Error::invalid_mode(
+                "wan-animate-2 requires exactly 1 driving_video in reference_videos (Blender motion guide or choreography clip)",
             ));
         }
     }
@@ -2320,6 +2761,158 @@ pub fn h3_dimensions_for(resolution: Option<&str>, aspect_ratio: Option<&str>) -
     (round32(raw_w), round32(raw_h))
 }
 
+/// Snap an output frame count to the exact latent temporal cadence required by an open video model.
+///
+/// - **Wan 2.2 / Wan-VACE / Wan-Animate-2:** `4k + 1` (minimum 5, e.g., `81`, `121` @ 24 fps)
+/// - **Lightricks LTX-2.5:** `8k + 1` (minimum 9, e.g., `97`, `121`, `161`)
+/// - **MiniMax H3 Omni:** `17k + 5` (minimum 90 = 4s @ 24 fps, max 362 ≈ 15s)
+pub fn snap_frame_count(model: ModelId, target_frames: u32) -> u32 {
+    match model {
+        ModelId::Wan22Ti2v5b
+        | ModelId::Wan22T2vA14b
+        | ModelId::Wan22I2vA14b
+        | ModelId::WanVace14b
+        | ModelId::WanAnimate2 => {
+            if target_frames <= 5 {
+                return 5;
+            }
+            let k = ((f64::from(target_frames) - 1.0) / 4.0).round().max(1.0) as u32;
+            k * 4 + 1
+        }
+        ModelId::Ltx25 => {
+            if target_frames <= 9 {
+                return 9;
+            }
+            let k = ((f64::from(target_frames) - 1.0) / 8.0).round().max(1.0) as u32;
+            k * 8 + 1
+        }
+        ModelId::MinimaxH3Omni => {
+            let clamped = target_frames.clamp(90, 362);
+            let k = ((f64::from(clamped) - 5.0) / 17.0).round().clamp(5.0, 21.0) as u32;
+            k * 17 + 5
+        }
+        _ => target_frames.max(1),
+    }
+}
+
+/// Resolve `(width, height)` pixel dimensions aligned to each open video model's VAE/DiT grid.
+///
+/// - **`minimax-h3-omni`:** 32 px grid (`h3_dimensions_for`)
+/// - **`wan22-*` / `wan-vace-14b` / `wan-animate-2`:** 16 px grid (`1280x704` @ 720p 16:9, `704x1280` @ 9:16, `832x480` @ 480p)
+/// - **`ltx-2.5`:** 32 px grid for 1-stage (`960x544` default / `480p`–`720p`) and 64 px grid for 2-stage `1080p` (`1920x1088`)
+pub fn open_video_dimensions_for(
+    model: ModelId,
+    resolution: Option<&str>,
+    aspect_ratio: Option<&str>,
+) -> (u32, u32) {
+    if model == ModelId::MinimaxH3Omni {
+        return h3_dimensions_for(resolution, aspect_ratio);
+    }
+    let res = resolution
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    let ar = aspect_ratio
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "16:9".into());
+    let (rw, rh): (f64, f64) = match ar.as_str() {
+        "9:16" => (9.0, 16.0),
+        "1:1" => (1.0, 1.0),
+        "4:3" => (4.0, 3.0),
+        "3:4" => (3.0, 4.0),
+        "3:2" => (3.0, 2.0),
+        "2:3" => (2.0, 3.0),
+        "21:9" => (21.0, 9.0),
+        "5:2" => (5.0, 2.0),
+        _ => (16.0, 9.0),
+    };
+
+    if model == ModelId::Ltx25 {
+        // Two-stage 1080p uses 64px alignment (1920x1088 for 16:9); 1-stage uses 32px (960x544 for 16:9).
+        if res == "1080p" {
+            let short = 1088.0;
+            let (raw_w, raw_h) = if rw >= rh {
+                (short * (rw / rh), short)
+            } else {
+                (short, short * (rh / rw))
+            };
+            let round64 = |v: f64| (((v / 64.0).round() as u32).max(4)) * 64;
+            return (round64(raw_w), round64(raw_h));
+        }
+        let short = match res.as_str() {
+            "720p" | "768p" => 704.0,
+            _ => 544.0, // default 1-stage 960x544
+        };
+        let (raw_w, raw_h) = if rw >= rh {
+            (short * (rw / rh), short)
+        } else {
+            (short, short * (rh / rw))
+        };
+        let round32 = |v: f64| (((v / 32.0).round() as u32).max(8)) * 32;
+        return (round32(raw_w), round32(raw_h));
+    }
+
+    // Wan 2.2 / Wan-VACE / Wan-Animate-2: 16px grid (1280x704 @ 720p 16:9, 832x480 @ 480p 16:9)
+    let short = match res.as_str() {
+        "480p" => 480.0,
+        _ => 704.0, // canonical Wan 2.2 720p short side -> 1280x704 for 16:9
+    };
+    let (raw_w, raw_h) = if rw >= rh {
+        (short * (rw / rh), short)
+    } else {
+        (short, short * (rh / rw))
+    };
+    let round16 = |v: f64| (((v / 16.0).round() as u32).max(16)) * 16;
+    (round16(raw_w), round16(raw_h))
+}
+
+/// Lint a `Wan2.2-Animate-2` prompt against the decoupled zero-action two-part schema.
+///
+/// Returns non-fatal advisory warnings when the prompt omits `Character appearance description:` /
+/// `Background description:` or contains conflicting motion/camera verbs that fight the driving video.
+pub fn validate_wan_animate_prompt(prompt: &str) -> Vec<String> {
+    let lower = prompt.to_ascii_lowercase();
+    let mut warnings = Vec::new();
+    if !lower.contains("character appearance description") {
+        warnings.push(
+            "wan-animate-2 works best with an explicit 'Character appearance description: ...' section (face, hair, outfit/footwear — no motion verbs)".into(),
+        );
+    }
+    if !lower.contains("background description") {
+        warnings.push(
+            "wan-animate-2 works best with an explicit 'Background description: ...' section (lighting, color palette, environment — no camera verbs)".into(),
+        );
+    }
+    const CONFLICT_VERBS: &[&str] = &[
+        "dances",
+        "dancing",
+        "spins",
+        "spinning",
+        "jumps",
+        "jumping",
+        "runs",
+        "running",
+        "walks",
+        "walking",
+        "panning",
+        "dolly",
+        "zoom in",
+        "zoom out",
+        "camera orbits",
+    ];
+    let hit: Vec<&str> = CONFLICT_VERBS
+        .iter()
+        .copied()
+        .filter(|kw| lower.contains(kw))
+        .collect();
+    if !hit.is_empty() {
+        warnings.push(format!(
+            "wan-animate-2 prompt contains motion/camera words ({}) that may fight the driving video; keep text strictly objective appearance + static background",
+            hit.join(", ")
+        ));
+    }
+    warnings
+}
+
 /// Validate a video generation request against the capability matrix (legacy
 /// positional signature; prefer [`validate_video`] for pinned-frame checks).
 pub fn validate_video_generate(
@@ -2544,11 +3137,17 @@ mod tests {
             ModelId::StableAudio3SmallMusic,
             ModelId::StableAudio3SmallSfx,
             ModelId::GoogleLyria4,
+            ModelId::Wan22Ti2v5b,
+            ModelId::Wan22T2vA14b,
+            ModelId::Wan22I2vA14b,
+            ModelId::WanVace14b,
+            ModelId::Ltx25,
+            ModelId::WanAnimate2,
         ] {
             assert_eq!(get(id).id, id.as_str());
             assert_eq!(get(id).provider, id.provider());
         }
-        assert_eq!(catalog().len(), 27);
+        assert_eq!(catalog().len(), 33);
         assert!(ModelId::GoogleLyria4.is_music());
         assert_eq!(ModelId::GoogleLyria4.provider(), ProviderId::Google);
         assert_eq!(ModelId::parse("lyria").unwrap(), ModelId::GoogleLyria4);
@@ -3212,5 +3811,110 @@ mod tests {
         assert_eq!(h3_dimensions_for(Some("768p"), Some("4:3")), (1024, 768));
         assert_eq!(h3_dimensions_for(Some("768p"), Some("1:1")), (768, 768));
         assert_eq!(h3_dimensions_for(Some("480p"), Some("16:9")), (864, 480));
+    }
+
+    #[test]
+    fn open_video_license_tier_filtering_and_aliases() {
+        assert_eq!(catalog().len(), 33);
+        assert_eq!(ModelId::parse("wan22-5b").unwrap(), ModelId::Wan22Ti2v5b);
+        assert_eq!(ModelId::parse("vace").unwrap(), ModelId::WanVace14b);
+        assert_eq!(ModelId::parse("ltx25").unwrap(), ModelId::Ltx25);
+        assert_eq!(ModelId::parse("animate2").unwrap(), ModelId::WanAnimate2);
+
+        let apache_only = catalog_for_license_tier(LicenseTier::Apache2);
+        assert!(apache_only
+            .iter()
+            .all(|m| m.license_tier == LicenseTier::Apache2));
+        assert!(apache_only.iter().any(|m| m.id == "wan-vace-14b"));
+        assert!(apache_only.iter().any(|m| m.id == "wan-animate-2"));
+        assert!(!apache_only.iter().any(|m| m.id == "ltx-2.5"));
+        assert!(!apache_only.iter().any(|m| m.id == "minimax-h3-omni"));
+
+        let indie_safe = catalog_for_license_tier(LicenseTier::IndieSafe);
+        assert!(indie_safe.iter().any(|m| m.id == "wan22-ti2v-5b"));
+        assert!(indie_safe.iter().any(|m| m.id == "ltx-2.5"));
+        assert!(!indie_safe.iter().any(|m| m.id == "minimax-h3-omni"));
+        assert!(!indie_safe.iter().any(|m| m.id == "grok-imagine-video-1.5"));
+    }
+
+    #[test]
+    fn open_video_frame_cadence_and_canvas_alignment() {
+        // Wan2.2 / VACE / Animate-2: 4k + 1 frames, 16px canvas
+        assert_eq!(snap_frame_count(ModelId::Wan22Ti2v5b, 80), 81);
+        assert_eq!(snap_frame_count(ModelId::WanVace14b, 121), 121);
+        assert_eq!(snap_frame_count(ModelId::WanAnimate2, 122), 121);
+        assert_eq!(
+            open_video_dimensions_for(ModelId::Wan22Ti2v5b, Some("720p"), Some("16:9")),
+            (1248, 704)
+        );
+        assert_eq!(
+            open_video_dimensions_for(ModelId::Wan22Ti2v5b, Some("480p"), Some("16:9")),
+            (848, 480)
+        );
+        let (ww, wh) = open_video_dimensions_for(ModelId::WanVace14b, Some("720p"), Some("9:16"));
+        assert_eq!(ww % 16, 0);
+        assert_eq!(wh % 16, 0);
+
+        // LTX-2.5: 8k + 1 frames, 32px 1-stage & 64px 2-stage
+        assert_eq!(snap_frame_count(ModelId::Ltx25, 96), 97);
+        assert_eq!(snap_frame_count(ModelId::Ltx25, 120), 121);
+        assert_eq!(
+            open_video_dimensions_for(ModelId::Ltx25, None, Some("16:9")),
+            (960, 544)
+        );
+        assert_eq!(
+            open_video_dimensions_for(ModelId::Ltx25, Some("1080p"), Some("16:9")),
+            (1920, 1088)
+        );
+        let (lw, lh) = open_video_dimensions_for(ModelId::Ltx25, Some("1080p"), Some("16:9"));
+        assert_eq!(lw % 64, 0);
+        assert_eq!(lh % 64, 0);
+
+        // MiniMax H3: 17k + 5 frames, 32px canvas
+        assert_eq!(snap_frame_count(ModelId::MinimaxH3Omni, 192), 192);
+        assert_eq!((snap_frame_count(ModelId::MinimaxH3Omni, 200) - 5) % 17, 0);
+    }
+
+    #[test]
+    fn wan_animate_2_validation_and_prompt_linter() {
+        // Requires character image + driving video
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::WanAnimate2,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 1,
+            audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
+            aspect_ratio: Some("16:9"),
+            resolution: Some("720p"),
+            duration: Some(5),
+        })
+        .is_ok());
+        assert!(validate_video(&VideoValidation {
+            model: ModelId::WanAnimate2,
+            has_image: true,
+            has_last_frame: false,
+            keyframe_timestamps: &[],
+            reference_count: 0,
+            reference_video_count: 0,
+            audio_count: 0,
+            has_voice_id_audio: false,
+            has_media_audio: false,
+            aspect_ratio: Some("16:9"),
+            resolution: Some("720p"),
+            duration: Some(5),
+        })
+        .is_err());
+
+        let clean = validate_wan_animate_prompt(
+            "Character appearance description: Nordic woman with silver hair, matte obsidian jacket, leather boots. Background description: Minimalist concrete observatory lit by cyan rim lights.",
+        );
+        assert!(clean.is_empty(), "expected zero warnings, got {clean:?}");
+
+        let noisy = validate_wan_animate_prompt("She dances and spins while the camera orbits.");
+        assert_eq!(noisy.len(), 3);
     }
 }

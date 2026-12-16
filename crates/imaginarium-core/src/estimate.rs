@@ -105,9 +105,11 @@ pub fn estimate_video(model: ModelId, duration_s: u32, resolution: Option<&str>)
     let units = f64::from(duration_s.max(1));
     let (res, assumed) = normalize_video_res(model, resolution);
     let per_sec = video_usd_per_sec(model, res);
-    let note = if model == ModelId::MinimaxH3Omni {
+    let note = if model.is_open_video() {
         format!(
-            "self-hosted vLLM-Omni at {res} — $0.00 marginal API spend (GPU rental amortized separately)"
+            "self-hosted open video ({}, {}) at {res} — $0.00 marginal API spend (GPU rental amortized separately)",
+            info.provider.as_str(),
+            info.license_tier.as_str()
         )
     } else {
         let assumed_note = if assumed {

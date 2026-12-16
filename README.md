@@ -167,7 +167,7 @@ ln -s "$(pwd)/.agents/skills/imaginarium-short-film" ~/.agents/skills/imaginariu
 Expand any section below for exact models, pricing, CLI recipes, all 48 MCP tools, Audio Forge &amp; Visual Forge specs, HTTP/WS routes, and security architecture.
 
 <details>
-<summary><strong>📊 Full 27-Model Capability &amp; Cost Matrix</strong> (xAI · Google Gemini &amp; Lyria 4 · MiniMax H3 · Open Audio · Local TTS)</summary>
+<summary><strong>📊 Full 33-Model Capability, Cost &amp; License Firewall Matrix</strong> (xAI · Google Gemini &amp; Lyria 4 · Apache-2.0 Wan2.2/VACE/Animate-2 · Indie-Safe LTX-2.5 · MiniMax H3 · Open Audio · Local TTS)</summary>
 
 The capability matrix lives once in `crates/imaginarium-core/src/models.rs` and drives CLI, HTTP API, MCP, and Vue Studio+ validation. Providers initialize lazily on first use — configure only what you need.
 
@@ -196,6 +196,15 @@ The capability matrix lives once in `crates/imaginarium-core/src/models.rs` and 
 | `gemini-3.8-flash-lite-tts` | `tts-lite` | Fast/budget acting-directed TTS | audio | ~$0.010 / 1k chars |
 | `lyria-4` | `lyria`, `google-music` | **Studio music co-production** · 48 kHz stereo (45s–5m) · upfront Song Plan (`song_plan.txt`) · `reference_audio` seed (Audio Forge!) · stateful stem/section edits (`continue_job`) | 48 kHz audio | $0.10 / track |
 | *Audio Director (`--semantic`)* | `gemini-4-neon` (default), `gemini-3.8-flash` | Stage-2 Native-Audio Musical Director (`MM:SS.t` sections, lyrics, emotional peaks, facial acting cues) | audio | ~$0.02–$0.15 / song |
+
+#### Artist-Safe Open Video &amp; Visual Forge 5-Pass Bridge (Self-Hosted `$0` API · Filterable via `--license-tier`)
+| Model | Aliases | Default Port | `LicenseTier` | Highlights |
+|---|---|---|---|---|
+| `wan22-ti2v-5b` | `wan22-5b`, `wan-ti2v` | `:8813` (`vLLM-Omni`) | **`apache2`** | Unrestricted Apache 2.0 T2V/I2V workhorse (`~21 GiB` VRAM, 16px grid, `4k+1` frames) |
+| `wan22-t2v-a14b` / `wan22-i2v-a14b` | `wan22-t2v`, `wan22-i2v` | `:8813` (`vLLM-Omni`) | **`apache2`** | Unrestricted Apache 2.0 28B/14B MoE flagship T2V &amp; I2V (`boundary_ratio=0.875`) |
+| `wan-vace-14b` | `vace`, `wan-vace` | `:8813` (`vLLM-Omni`) | **`apache2`** | **Apache-2.0 Visual Forge Mk2 5-Pass Bridge** (`edges`/`depth`/`flow`/`beauty_alpha` via `control_type` + `control_reference`) |
+| `ltx-2.5` | `ltx25`, `ltx` | `:8813` (`vLLM-Omni`) | **`indie_safe`** | Free <$10M/yr, no EU ban · **native 48 kHz stereo A/V**, `8k+1` frames, 32px 1-stage (`960×544`) / 64px 2-stage (`1920×1088`), `CFG=1.0` |
+| `wan-animate-2` | `animate2` | `:8817` (`diffusers`) | **`apache2`** | Unrestricted Apache 2.0 full-body dance &amp; character transfer (10-step distilled `CFG=1.0`, `scripts/wan_animate2_server.py`) |
 
 #### MiniMax H3 (`FAL_KEY` Cloud OR Self-Hosted `vLLM-Omni`) &amp; Local TTS
 | Model | Aliases | Provider | Highlights | Max Res | ~Cost |

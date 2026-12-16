@@ -155,6 +155,8 @@ pub struct VideoGenerateRequest {
     pub seed: Option<u64>,
     /// Optional transcription-guided alignment (`minimax-h3-lipsync`, default `true`).
     pub enable_transcription: Option<bool>,
+    /// Optional Visual Forge Mk2 5-pass ControlBridge conditioning (`wan-vace-14b`, `minimax-h3-omni` ControlNet).
+    pub control: Option<crate::types::ControlConditioning>,
 }
 
 #[derive(Debug, Clone)]
@@ -162,6 +164,8 @@ pub struct VideoEditRequest {
     pub prompt: String,
     pub video: MediaRef,
     pub model: Option<ModelId>,
+    /// Optional Visual Forge Mk2 5-pass ControlBridge conditioning (`wan-vace-14b`).
+    pub control: Option<crate::types::ControlConditioning>,
 }
 
 #[derive(Debug, Clone)]
@@ -1482,10 +1486,21 @@ struct ImageUsage {
 
 /// Print-friendly catalog for CLI.
 pub fn models_table_json() -> Value {
+    models_table_json_filtered(None)
+}
+
+pub fn models_table_json_filtered(license_tier: Option<models::LicenseTier>) -> Value {
+    let models_json = match license_tier {
+        Some(tier) => serde_json::to_value(models::catalog_for_license_tier(tier))
+            .unwrap_or(Value::Array(vec![])),
+        None => serde_json::to_value(models::catalog()).unwrap_or(Value::Array(vec![])),
+    };
     json!({
         "product": crate::PRODUCT,
         "version": crate::VERSION,
-        "models": models::catalog(),
+        "license_tier_filter": license_tier.map(|t| t.as_str()),
+        "license_tiers": ["apache2", "indie_safe", "custom_restricted", "commercial_api"],
+        "models": models_json,
         "image_aspect_ratios": models::IMAGE_ASPECT_RATIOS,
         "video_aspect_ratios": models::VIDEO_ASPECT_RATIOS,
         "image_resolutions": models::IMAGE_RESOLUTIONS,
@@ -1623,6 +1638,7 @@ mod tests {
             resolution: Some("720p".into()),
             seed: None,
             enable_transcription: None,
+            control: None,
         };
 
         let payload = client

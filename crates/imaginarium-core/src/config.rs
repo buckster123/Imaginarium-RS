@@ -15,6 +15,10 @@ pub const DEFAULT_FAL_BASE_URL: &str = "https://queue.fal.run";
 pub const DEFAULT_FAL_STORAGE_URL: &str = "https://rest.alpha.fal.ai/storage/upload/initiate";
 /// Default local tunnel port for ApexRouter-RS `studio-h3-*` (`STUDIO_H3_PORT = 8813`).
 pub const DEFAULT_MINIMAX_OMNI_URL: &str = "http://127.0.0.1:8813";
+/// Default local tunnel port for unified `vLLM-Omni` open video models (Wan2.2 / Wan-VACE / LTX-2.5).
+pub const DEFAULT_VLLM_OMNI_URL: &str = "http://127.0.0.1:8813";
+/// Default local tunnel/sidecar port for `Wan2.2-Animate-2-14B` (`diffusers` FastAPI worker).
+pub const DEFAULT_WAN_ANIMATE_URL: &str = "http://127.0.0.1:8817";
 /// Default local tunnel/sidecar port for self-hosted MiniMax-Music3 (`SGLang-Omni`).
 pub const DEFAULT_MINIMAX_MUSIC_URL: &str = "http://127.0.0.1:8814";
 /// Default local service/tunnel port for ACE Music v1 Flash (`acemusic service start`, https://acemusic.ai).
@@ -35,6 +39,10 @@ pub struct Config {
     pub fal: FalConfig,
     #[serde(default)]
     pub minimax_omni: MinimaxOmniConfig,
+    #[serde(default)]
+    pub vllm_omni: VllmOmniConfig,
+    #[serde(default)]
+    pub wan_animate: WanAnimateConfig,
     #[serde(default)]
     pub minimax_music: MinimaxMusicConfig,
     #[serde(default)]
@@ -186,6 +194,71 @@ impl Default for MinimaxOmniConfig {
             default_flow_shift: default_minimax_omni_flow_shift(),
             default_audio_flow_shift: default_minimax_omni_audio_flow_shift(),
             hourly_usd_hint: None,
+        }
+    }
+}
+
+/// Self-hosted `vLLM-Omni` open video server (Wan2.2, Wan2.1-VACE, LTX-2.5).
+///
+/// Defaults to the same `:8813` tunnel port as `[minimax_omni]`, or override via
+/// `IMAGINARIUM_VLLM_OMNI_URL` / `[vllm_omni] base_url`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VllmOmniConfig {
+    #[serde(default = "default_vllm_omni_url")]
+    pub base_url: String,
+    #[serde(default = "default_vllm_omni_token_env")]
+    pub api_key_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Optional explicit upstream model override (default auto-discovers `/v1/models` or uses canonical HF repo ID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// HTTP timeout in seconds (default 900s for 14B/LTX 2-stage video diffusion).
+    #[serde(default = "default_minimax_omni_timeout_s")]
+    pub timeout_s: u64,
+}
+
+impl Default for VllmOmniConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_vllm_omni_url(),
+            api_key_env: default_vllm_omni_token_env(),
+            api_key: None,
+            model: None,
+            timeout_s: default_minimax_omni_timeout_s(),
+        }
+    }
+}
+
+/// Self-hosted `Wan-AI/Wan2.2-Animate-2-14B` FastAPI sidecar (`:8817`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WanAnimateConfig {
+    #[serde(default = "default_wan_animate_url")]
+    pub base_url: String,
+    #[serde(default = "default_wan_animate_token_env")]
+    pub api_key_env: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// HTTP timeout in seconds (default 900s).
+    #[serde(default = "default_minimax_omni_timeout_s")]
+    pub timeout_s: u64,
+    /// Distilled denoising steps (official 10-step distillation default = 10).
+    #[serde(default = "default_wan_animate_steps")]
+    pub default_steps: u32,
+    /// Guidance scale (official 10-step distilled default = 1.0).
+    #[serde(default = "default_wan_animate_guidance")]
+    pub default_guidance_scale: f32,
+}
+
+impl Default for WanAnimateConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_wan_animate_url(),
+            api_key_env: default_wan_animate_token_env(),
+            api_key: None,
+            timeout_s: default_minimax_omni_timeout_s(),
+            default_steps: default_wan_animate_steps(),
+            default_guidance_scale: default_wan_animate_guidance(),
         }
     }
 }
@@ -647,6 +720,8 @@ impl Default for Config {
             google: GoogleConfig::default(),
             fal: FalConfig::default(),
             minimax_omni: MinimaxOmniConfig::default(),
+            vllm_omni: VllmOmniConfig::default(),
+            wan_animate: WanAnimateConfig::default(),
             minimax_music: MinimaxMusicConfig::default(),
             ace_music_flash: AceMusicFlashConfig::default(),
             acestep: AceStepConfig::default(),
@@ -690,6 +765,24 @@ fn default_fal_storage_url() -> String {
 }
 fn default_minimax_omni_url() -> String {
     DEFAULT_MINIMAX_OMNI_URL.into()
+}
+fn default_vllm_omni_url() -> String {
+    DEFAULT_VLLM_OMNI_URL.into()
+}
+fn default_vllm_omni_token_env() -> String {
+    "VLLM_OMNI_TOKEN".into()
+}
+fn default_wan_animate_url() -> String {
+    DEFAULT_WAN_ANIMATE_URL.into()
+}
+fn default_wan_animate_token_env() -> String {
+    "WAN_ANIMATE_TOKEN".into()
+}
+fn default_wan_animate_steps() -> u32 {
+    10
+}
+fn default_wan_animate_guidance() -> f32 {
+    1.0
 }
 fn default_minimax_omni_token_env() -> String {
     "MINIMAX_OMNI_TOKEN".into()
@@ -876,6 +969,8 @@ impl Config {
             google: self.google.clone(),
             fal: self.fal.clone(),
             minimax_omni: self.minimax_omni.clone(),
+            vllm_omni: self.vllm_omni.clone(),
+            wan_animate: self.wan_animate.clone(),
             minimax_music: self.minimax_music.clone(),
             ace_music_flash: self.ace_music_flash.clone(),
             acestep: self.acestep.clone(),
@@ -1040,6 +1135,68 @@ impl Config {
             return Some(k);
         }
         std::env::var(&self.minimax_omni.api_key_env)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Resolve self-hosted `vLLM-Omni` open video base URL (`IMAGINARIUM_VLLM_OMNI_URL` ->
+    /// `[vllm_omni] base_url` -> falls back to `resolve_minimax_omni_url()`).
+    pub fn resolve_vllm_omni_url(&self) -> String {
+        if let Ok(env_url) = std::env::var("IMAGINARIUM_VLLM_OMNI_URL") {
+            let trimmed = env_url.trim().trim_end_matches('/');
+            if !trimmed.is_empty() {
+                return trimmed.to_string();
+            }
+        }
+        let cfg_url = self.vllm_omni.base_url.trim().trim_end_matches('/');
+        if !cfg_url.is_empty() && cfg_url != DEFAULT_VLLM_OMNI_URL {
+            return cfg_url.to_string();
+        }
+        self.resolve_minimax_omni_url()
+    }
+
+    /// Optional bearer token for `vLLM-Omni` open video server (falls back to `resolve_minimax_omni_token`).
+    pub fn resolve_vllm_omni_token(&self) -> Option<String> {
+        if let Some(k) = self
+            .vllm_omni
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(k);
+        }
+        if let Ok(k) = std::env::var(&self.vllm_omni.api_key_env) {
+            let t = k.trim();
+            if !t.is_empty() {
+                return Some(t.to_string());
+            }
+        }
+        self.resolve_minimax_omni_token()
+    }
+
+    /// Resolve self-hosted `Wan2.2-Animate-2-14B` sidecar base URL (`IMAGINARIUM_WAN_ANIMATE_URL` overrides).
+    pub fn resolve_wan_animate_url(&self) -> String {
+        std::env::var("IMAGINARIUM_WAN_ANIMATE_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| self.wan_animate.base_url.trim_end_matches('/').to_string())
+    }
+
+    /// Optional bearer token for `Wan2.2-Animate-2-14B` sidecar.
+    pub fn resolve_wan_animate_token(&self) -> Option<String> {
+        if let Some(k) = self
+            .wan_animate
+            .api_key
+            .as_ref()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            return Some(k);
+        }
+        std::env::var(&self.wan_animate.api_key_env)
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -1222,6 +1379,10 @@ pub struct ConfigFile {
     pub fal: FalConfig,
     #[serde(default)]
     pub minimax_omni: MinimaxOmniConfig,
+    #[serde(default)]
+    pub vllm_omni: VllmOmniConfig,
+    #[serde(default)]
+    pub wan_animate: WanAnimateConfig,
     #[serde(default)]
     pub minimax_music: MinimaxMusicConfig,
     #[serde(default)]

@@ -369,6 +369,79 @@ impl AudioReference {
     }
 }
 
+/// Visual Forge Mk2 / ControlNet conditioning modality for open video models
+/// (`wan-vace-14b` and `minimax-h3-omni` with `MiniMax-H3-Fun-Controlnet-Union`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlType {
+    Canny,
+    Edges,
+    Depth,
+    Flow,
+    Pose,
+    Inpaint,
+}
+
+impl ControlType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Canny => "canny",
+            Self::Edges => "edges",
+            Self::Depth => "depth",
+            Self::Flow => "flow",
+            Self::Pose => "pose",
+            Self::Inpaint => "inpaint",
+        }
+    }
+
+    pub fn parse(s: &str) -> crate::error::Result<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "canny" => Ok(Self::Canny),
+            "edges" | "edge" | "sobel" | "hed" => Ok(Self::Edges),
+            "depth" | "z" | "zdepth" | "z_depth" => Ok(Self::Depth),
+            "flow" | "optical_flow" | "motion" => Ok(Self::Flow),
+            "pose" | "openpose" | "skeleton" => Ok(Self::Pose),
+            "inpaint" | "mask" => Ok(Self::Inpaint),
+            other => Err(crate::error::Error::invalid_mode(format!(
+                "unknown control_type '{other}' (expected canny, edges, depth, flow, pose, or inpaint)"
+            ))),
+        }
+    }
+
+    /// True when nearest-neighbor spatial/temporal resampling is required so sharp
+    /// line contours or Z-depth silhouettes are never smeared by optical interpolation.
+    pub fn prefers_nearest_sampling(self) -> bool {
+        matches!(
+            self,
+            Self::Canny | Self::Edges | Self::Depth | Self::Inpaint
+        )
+    }
+}
+
+impl std::fmt::Display for ControlType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Unified Visual Forge Mk2 5-pass -> Open Video ControlBridge conditioning payload.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ControlConditioning {
+    /// Conditioning modality (`canny`, `edges`, `depth`, `flow`, `pose`, `inpaint`).
+    pub control_type: ControlType,
+    /// `library:{job_id}` or path/URL pointing to a Visual Forge Mk2 pass or Blender guide.
+    pub control_reference: MediaRef,
+    /// Optional source video (e.g., Visual Forge `beauty.mp4`) for V2V restyle/inpaint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_reference: Option<MediaRef>,
+    /// Optional static PNG or temporal mask video (supports `beauty_alpha.webm` auto-conversion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_reference: Option<MediaRef>,
+    /// Conditioning strength (`0.0` bypasses; default `1.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_context_scale: Option<f32>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,9 +3,8 @@
 use anyhow::{anyhow, Context, Result};
 use async_trait::async_trait;
 use imaginarium_core::client::{
-    models_table_json, ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest,
-    ImageUpscaleRequest, ResponseFormat, VideoEditRequest, VideoExtendRequest,
-    VideoGenerateRequest, VideoKeyframe,
+    ImageDecomposeRequest, ImageEditRequest, ImageGenerateRequest, ImageUpscaleRequest,
+    ResponseFormat, VideoEditRequest, VideoExtendRequest, VideoGenerateRequest, VideoKeyframe,
 };
 use imaginarium_core::config::Config;
 use imaginarium_core::estimate;
@@ -16,13 +15,13 @@ use imaginarium_core::models::{
     parse_optional_image_quality, parse_optional_thinking_level, ModelId,
 };
 use imaginarium_core::provider::ProviderRouter;
-use imaginarium_core::types::{JobId, JobResult};
+use imaginarium_core::types::{JobId, JobResult, MediaRef};
 use reqwest::Client;
 use serde_json::{json, Value};
 
 #[async_trait]
 pub trait Backend: Send + Sync {
-    async fn models(&self) -> Result<Value>;
+    async fn models(&self, license_tier: Option<&str>) -> Result<Value>;
     async fn estimate(
         &self,
         kind: &str,
@@ -147,6 +146,76 @@ fn optional_model(s: Option<&str>) -> Result<Option<ModelId>> {
     parse_model_selector(s).map_err(|e| anyhow!(e))
 }
 
+fn parse_mcp_control(
+    args: &Value,
+    lib_root: &std::path::Path,
+    default_source: Option<&MediaRef>,
+) -> Result<Option<imaginarium_core::ControlConditioning>> {
+    let ct = args["control_type"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let cr = args["control_reference"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (ct, cr) {
+        (Some(ct_s), Some(cr_s)) => {
+            let control_type =
+                imaginarium_core::ControlType::parse(ct_s).map_err(|e| anyhow!(e))?;
+            let control_reference =
+                media_from_node_input(cr_s, lib_root).map_err(|e| anyhow!(e))?;
+            let source_reference = match args["source_reference"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(s) => Some(media_from_node_input(s, lib_root).map_err(|e| anyhow!(e))?),
+                None => default_source.cloned(),
+            };
+            let mask_reference = args["mask_reference"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| media_from_node_input(s, lib_root))
+                .transpose()
+                .map_err(|e| anyhow!(e))?;
+            let control_context_scale = args["control_context_scale"].as_f64().map(|v| v as f32);
+            Ok(Some(imaginarium_core::ControlConditioning {
+                control_type,
+                control_reference,
+                source_reference,
+                mask_reference,
+                control_context_scale,
+            }))
+        }
+        (Some(ct_s), None) if default_source.is_some() => {
+            let control_type =
+                imaginarium_core::ControlType::parse(ct_s).map_err(|e| anyhow!(e))?;
+            let src = default_source.unwrap().clone();
+            let mask_reference = args["mask_reference"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| media_from_node_input(s, lib_root))
+                .transpose()
+                .map_err(|e| anyhow!(e))?;
+            let control_context_scale = args["control_context_scale"].as_f64().map(|v| v as f32);
+            Ok(Some(imaginarium_core::ControlConditioning {
+                control_type,
+                control_reference: src.clone(),
+                source_reference: Some(src),
+                mask_reference,
+                control_context_scale,
+            }))
+        }
+        (None, None) => Ok(None),
+        _ => Err(anyhow!(
+            "control_type and control_reference must be provided together"
+        )),
+    }
+}
+
 fn parse_mcp_keyframes(args: &Value, lib_root: &std::path::Path) -> Result<Vec<VideoKeyframe>> {
     let Some(raw) = args.get("keyframes") else {
         return Ok(Vec::new());
@@ -221,8 +290,15 @@ fn job_json(r: JobResult) -> Value {
 
 #[async_trait]
 impl Backend for LocalBackend {
-    async fn models(&self) -> Result<Value> {
-        let mut doc = models_table_json();
+    async fn models(&self, license_tier: Option<&str>) -> Result<Value> {
+        let tier = match license_tier
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        {
+            Some(s) => Some(imaginarium_core::LicenseTier::parse(s).map_err(|e| anyhow!(e))?),
+            None => None,
+        };
+        let mut doc = imaginarium_core::client::models_table_json_filtered(tier);
         if let Some(obj) = doc.as_object_mut() {
             obj.insert("providers".into(), json!(self.router.provider_statuses()));
             obj.insert(
@@ -458,6 +534,7 @@ impl Backend for LocalBackend {
             .map_err(|e| anyhow!(e))?;
         let seed = args["seed"].as_u64();
         let enable_transcription = crate::args::optional_bool(args, "enable_transcription")?;
+        let control = parse_mcp_control(args, &self.library.root, None)?;
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
         let r = self
@@ -478,6 +555,7 @@ impl Backend for LocalBackend {
                     resolution: args["resolution"].as_str().map(str::to_string),
                     seed,
                     enable_transcription,
+                    control,
                 },
                 &self.library,
                 Some(&jobs),
@@ -499,14 +577,16 @@ impl Backend for LocalBackend {
         let model = optional_model(args["model"].as_str())?;
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
+        let video_ref = media_from_node_input(video, &self.library.root).map_err(|e| anyhow!(e))?;
+        let control = parse_mcp_control(args, &self.library.root, Some(&video_ref))?;
         let r = self
             .router
             .video_edit(
                 VideoEditRequest {
                     prompt,
-                    video: media_from_node_input(video, &self.library.root)
-                        .map_err(|e| anyhow!(e))?,
+                    video: video_ref,
                     model,
+                    control,
                 },
                 &self.library,
                 Some(&jobs),
@@ -2000,8 +2080,14 @@ impl ProxyBackend {
 
 #[async_trait]
 impl Backend for ProxyBackend {
-    async fn models(&self) -> Result<Value> {
-        self.get("/v1/models").await
+    async fn models(&self, license_tier: Option<&str>) -> Result<Value> {
+        match license_tier
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        {
+            Some(t) => self.get(&format!("/v1/models?license_tier={t}")).await,
+            None => self.get("/v1/models").await,
+        }
     }
 
     async fn estimate(

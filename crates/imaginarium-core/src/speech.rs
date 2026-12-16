@@ -409,6 +409,8 @@ pub async fn speech_generate(
         }
         ProviderId::Fal
         | ProviderId::MinimaxOmni
+        | ProviderId::VllmOmni
+        | ProviderId::WanAnimate
         | ProviderId::MinimaxMusic
         | ProviderId::AceMusicFlash
         | ProviderId::AceStep

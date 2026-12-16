@@ -22,6 +22,7 @@ use crate::library::Library;
 use crate::minimax_omni::MinimaxOmniClient;
 use crate::models::{self, ModelId, ProviderId, VideoMode};
 use crate::types::{JobId, JobResult};
+use crate::wan_animate::WanAnimateClient;
 
 #[async_trait]
 pub trait MediaProvider: Send + Sync {
@@ -172,6 +173,8 @@ pub struct ProviderRouter {
     google: OnceLock<GoogleClient>,
     fal: OnceLock<FalClient>,
     minimax_omni: OnceLock<MinimaxOmniClient>,
+    vllm_omni: OnceLock<MinimaxOmniClient>,
+    wan_animate: OnceLock<WanAnimateClient>,
 }
 
 impl ProviderRouter {
@@ -183,6 +186,8 @@ impl ProviderRouter {
             google: OnceLock::new(),
             fal: OnceLock::new(),
             minimax_omni: OnceLock::new(),
+            vllm_omni: OnceLock::new(),
+            wan_animate: OnceLock::new(),
         }
     }
 
@@ -214,6 +219,22 @@ impl ProviderRouter {
                 env_hint: format!(
                     "IMAGINARIUM_MINIMAX_OMNI_URL ({})",
                     self.cfg.resolve_minimax_omni_url()
+                ),
+            },
+            ProviderStatus {
+                id: ProviderId::VllmOmni,
+                configured: !self.cfg.resolve_vllm_omni_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_VLLM_OMNI_URL ({})",
+                    self.cfg.resolve_vllm_omni_url()
+                ),
+            },
+            ProviderStatus {
+                id: ProviderId::WanAnimate,
+                configured: !self.cfg.resolve_wan_animate_url().is_empty(),
+                env_hint: format!(
+                    "IMAGINARIUM_WAN_ANIMATE_URL ({})",
+                    self.cfg.resolve_wan_animate_url()
                 ),
             },
             ProviderStatus {
@@ -314,12 +335,34 @@ impl ProviderRouter {
             .ok_or_else(|| Error::config("MiniMax Omni client failed to initialize"))
     }
 
+    fn vllm_omni(&self) -> Result<&MinimaxOmniClient> {
+        if self.vllm_omni.get().is_none() {
+            let c = MinimaxOmniClient::from_vllm_omni_config(&self.cfg)?;
+            let _ = self.vllm_omni.set(c);
+        }
+        self.vllm_omni
+            .get()
+            .ok_or_else(|| Error::config("vLLM-Omni open video client failed to initialize"))
+    }
+
+    fn wan_animate(&self) -> Result<&WanAnimateClient> {
+        if self.wan_animate.get().is_none() {
+            let c = WanAnimateClient::from_config(&self.cfg)?;
+            let _ = self.wan_animate.set(c);
+        }
+        self.wan_animate
+            .get()
+            .ok_or_else(|| Error::config("Wan2.2-Animate-2 client failed to initialize"))
+    }
+
     fn provider_for(&self, id: ProviderId) -> Result<&dyn MediaProvider> {
         match id {
             ProviderId::Xai => Ok(self.xai()?),
             ProviderId::Google => Ok(self.google()?),
             ProviderId::Fal => Ok(self.fal()?),
             ProviderId::MinimaxOmni => Ok(self.minimax_omni()?),
+            ProviderId::VllmOmni => Ok(self.vllm_omni()?),
+            ProviderId::WanAnimate => Ok(self.wan_animate()?),
             ProviderId::Local => Err(Error::invalid_mode(
                 "local provider supports speech/TTS models only",
             )),
