@@ -2141,6 +2141,7 @@ mod tests {
             seed: None,
             enable_transcription: None,
             control: None,
+            timeline_guides: vec![],
         };
         let vp = g
             .build_video_generate_payload(&vid_req, ModelId::GeminiOmni12Flash, 8, true)

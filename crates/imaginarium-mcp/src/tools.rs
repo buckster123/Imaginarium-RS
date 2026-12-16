@@ -143,6 +143,19 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "source_reference": { "type": "string", "description": "Optional source video (e.g. Visual Forge beauty.mp4) for V2V restyle/inpaint." },
                     "mask_reference": { "type": "string", "description": "Optional static PNG or Visual Forge beauty_alpha.webm temporal mask (auto-converted to binary luma mask MP4)." },
                     "control_context_scale": { "type": "number", "minimum": 0.0, "maximum": 2.0, "default": 1.0, "description": "Control conditioning strength (default 1.0)." },
+                    "timeline_guides": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "Optional beat-pinned keyframe anchors for self-hosted vLLM-Omni MiniMax H3 (up to 8 entries / 16 uploads, lossless quality).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "frame_index": { "type": "integer", "minimum": 0, "description": "Zero-based 24 fps target frame index" },
+                                "upload_index": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Zero-based index into attached input_references" }
+                            },
+                            "required": ["frame_index", "upload_index"]
+                        }
+                    },
                     "no_wait": { "type": "boolean", "default": false }
                 }
             }),

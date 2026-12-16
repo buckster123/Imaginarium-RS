@@ -442,6 +442,51 @@ pub struct ControlConditioning {
     pub control_context_scale: Option<f32>,
 }
 
+/// Maximum number of beat-pinned `timeline_guides` entries accepted by `vLLM-Omni` MiniMax H3.
+pub const MAX_H3_TIMELINE_GUIDES: usize = 8;
+/// Maximum zero-based `upload_index` for `vLLM-Omni` MiniMax H3 `timeline_guides` (16 uploads).
+pub const MAX_H3_TIMELINE_UPLOADS: u32 = 16;
+
+/// Beat-pinned keyframe anchor for self-hosted `vLLM-Omni` MiniMax H3 (`extra_params.timeline_guides`).
+///
+/// Maps a 24 fps target `frame_index` to a 0-based `upload_index` inside attached `input_references`
+/// (up to 8 entries / 16 uploads, compatible with `FastH3-Omni` 8-step `Ref2VA` with `quality=lossless`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimelineGuide {
+    /// Zero-based target video frame index at 24 fps.
+    pub frame_index: u32,
+    /// Zero-based index into attached `input_references` uploads (`0..16`).
+    pub upload_index: u32,
+}
+
+impl TimelineGuide {
+    /// Parse CLI `frame_index:upload_index` (e.g. `48:1`).
+    pub fn parse_spec(s: &str) -> Result<Self> {
+        let (f_str, u_str) = s.trim().split_once(':').ok_or_else(|| {
+            Error::invalid_mode(format!(
+                "invalid timeline_guide '{s}' (expected 'frame_index:upload_index', e.g. '48:1')"
+            ))
+        })?;
+        let frame_index = f_str.trim().parse::<u32>().map_err(|_| {
+            Error::invalid_mode(format!("invalid timeline_guide frame_index in '{s}'"))
+        })?;
+        let upload_index = u_str.trim().parse::<u32>().map_err(|_| {
+            Error::invalid_mode(format!("invalid timeline_guide upload_index in '{s}'"))
+        })?;
+        if upload_index >= MAX_H3_TIMELINE_UPLOADS {
+            return Err(Error::invalid_mode(format!(
+                "timeline_guide upload_index {} exceeds max ({})",
+                upload_index,
+                MAX_H3_TIMELINE_UPLOADS - 1
+            )));
+        }
+        Ok(Self {
+            frame_index,
+            upload_index,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +539,14 @@ mod tests {
         ));
         assert!(AudioReference::from_remote_input("/etc/passwd").is_err());
         assert!(AudioReference::from_remote_input("chorus.wav").is_err());
+    }
+
+    #[test]
+    fn timeline_guide_parses_and_enforces_upload_bounds() {
+        let g = TimelineGuide::parse_spec("48:2").unwrap();
+        assert_eq!(g.frame_index, 48);
+        assert_eq!(g.upload_index, 2);
+        assert!(TimelineGuide::parse_spec("48:16").is_err());
+        assert!(TimelineGuide::parse_spec("bad").is_err());
     }
 }

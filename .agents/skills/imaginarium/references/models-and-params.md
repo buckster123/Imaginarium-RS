@@ -1,6 +1,6 @@
 # Imaginarium-RS Reference: Models, MCP Tools & Timeline v1.1
 
-## 1. Full Model Catalog (27 Models)
+## 1. Full Model Catalog (33 Models · 4-Tier `LicenseTier` Firewall)
 
 ### Image Models (7)
 
@@ -14,18 +14,24 @@
 | `grok-imagine-image` | `image` | xAI | 1–3 | `1k`, `2k` | Default xAI image model |
 | `grok-imagine-image-quality` | `quality`, `image-quality` | xAI | 1–3 | `1k`, `2k` | Legacy retired alias; upstream redirects to Image 2.0 `quality=low` |
 
-### Video Models (8)
+### Video Models (14 — Cloud + Artist-Safe `$0` Open Weights)
 
-| Canonical ID | Aliases | Provider | Duration | Resolutions | Refs / Anchors | Pricing / Notes |
+| Canonical ID | Aliases | Provider (`LicenseTier`) | Duration / Cadence | Resolutions / Grid | Refs / Conditioning | Pricing / Notes |
 |---|---|---|---|---|---|---|
-| `grok-imagine-video-1.5` | `1.5`, `video-1.5`, `i2v` | xAI | 1–15s | `480p`, `720p`, `1080p`* | `image` + `last_frame` + 4 `keyframes` + 14 `reference_images` + 3 `reference_audios` (combinable) | `$0.08`/`$0.14`/`$0.25`/s; supports `21:9`, `5:2` |
-| `grok-imagine-video-1.5-lite` | `1.5-lite`, `video-1.5-lite`, `lite` | xAI | 1–15s | `480p`, `720p`, `1080p`* | Same combinable inputs as `1.5` | `$0.02`/`$0.03`/`$0.14`/s; ideal for B-roll |
-| `grok-imagine-video` | `video` | xAI | 1–15s | `480p`, `720p` | Legacy; **required for `video_edit` (≤8.4s input!) & `video_extend` (2–10s)** | `$0.05`/`$0.07`/s; cannot mix `image` + `reference_images` |
-| `gemini-omni-1.2-flash` | `omni`, `omni-1.2`, `gemini-video`, `google-video` | Google | 3–15s | `360p`, `720p`, `1080p`, `4k` | ≤6 `reference_images`; `image`+`last_frame` interpolation (3–10s) | `$0.05`–`$0.25`/s; rich native ambient foley |
-| `minimax-h3-lipsync` | `h3-lipsync`, `lipsync` | `fal.ai` | **5–900s** | `480p`, `768p`, `1080p` | 1 portrait `image` (AR `0.4–2.5`, incl. native `21:9`!) + 1 audio slice | `$0.05`/`$0.08`/`$0.16`/s; `enable_transcription: true` default; 1-frame exact sync |
-| `minimax-h3-max` | `h3-max` | `fal.ai` | 5–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 `reference_images`, ≤3 `reference_videos`, ≤3 `reference_audios` (`Ref2VA`, **max 12 combined**) | `$0.05`/`$0.08`/`$0.16`/s; audio refs free; native 32 kHz stereo |
-| `minimax-h3-turbo` | `h3-turbo` | `fal.ai` | 5–15s | `480p`, `768p` | Budget `T2VA` / `I2VA` | `$0.025`/`$0.04`/s |
-| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | Self-hosted (`vLLM-Omni`) | 4–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 images, ≤3 videos, ≤3 audios (**max 12 combined**); auto-selects `t2va`/`fl2va`/`ref2va` | **`$0.00` marginal API spend** (`http://127.0.0.1:8813` via `ApexRouter-RS` Vast.ai tunnel) |
+| `grok-imagine-video-1.5` | `1.5`, `video-1.5`, `i2v` | xAI (`commercial_api`) | 1–15s | `480p`, `720p`, `1080p`* | `image` + `last_frame` + 4 `keyframes` + 14 `reference_images` + 3 `reference_audios` (combinable) | `$0.08`/`$0.14`/`$0.25`/s; supports `21:9`, `5:2` |
+| `grok-imagine-video-1.5-lite` | `1.5-lite`, `video-1.5-lite`, `lite` | xAI (`commercial_api`) | 1–15s | `480p`, `720p`, `1080p`* | Same combinable inputs as `1.5` | `$0.02`/`$0.03`/`$0.14`/s; ideal for B-roll |
+| `grok-imagine-video` | `video` | xAI (`commercial_api`) | 1–15s | `480p`, `720p` | Legacy; **required for cloud `video_edit` (≤8.4s!) & `video_extend` (2–10s)** | `$0.05`/`$0.07`/s; cannot mix `image` + `reference_images` |
+| `gemini-omni-1.2-flash` | `omni`, `omni-1.2`, `gemini-video`, `google-video` | Google (`commercial_api`) | 3–15s | `360p`, `720p`, `1080p`, `4k` | ≤6 `reference_images`; `image`+`last_frame` interpolation (3–10s) | `$0.05`–`$0.25`/s; rich native ambient foley |
+| `minimax-h3-lipsync` | `h3-lipsync`, `lipsync` | `fal.ai` (`commercial_api`) | **5–900s** | `480p`, `768p`, `1080p` | 1 portrait `image` (AR `0.4–2.5`, incl. native `21:9`!) + 1 audio slice | `$0.05`/`$0.08`/`$0.16`/s; `enable_transcription: true` default; 1-frame exact sync |
+| `minimax-h3-max` | `h3-max` | `fal.ai` (`commercial_api`) | 5–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 `reference_images`, ≤3 `reference_videos`, ≤3 `reference_audios` (`Ref2VA`, **max 12 combined**) | `$0.05`/`$0.08`/`$0.16`/s; audio refs free; native 32 kHz stereo |
+| `minimax-h3-turbo` | `h3-turbo` | `fal.ai` (`commercial_api`) | 5–15s | `480p`, `768p` | Budget `T2VA` / `I2VA` | `$0.025`/`$0.04`/s |
+| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | `vLLM-Omni` (`custom_restricted`) | 4–15s (`17k+5`) | `480p`, `768p`, `1080p`, `2k` (`32px`) | ≤9 images, ≤3 videos, ≤3 audios (max 12), optional ControlNet + `timeline_guides` (≤8 beat-pinned frames) | **`$0.00` marginal API spend** (`:8813`); native 32 kHz stereo |
+| `wan22-ti2v-5b` | `wan22-5b`, `wan-ti2v`, `wan-5b` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px` · `1280×704`) | T2V + I2V (`image`, `last_frame`) | **`$0.00` Apache-2.0** workhorse (~21–30 GiB BF16, `flow_shift=5.0` @ 720p) |
+| `wan22-t2v-a14b` | `wan22-t2v`, `wan-t2v` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px`) | T2V (`boundary_ratio=0.875`) | **`$0.00` Apache-2.0** 28B/14B MoE high-motion cinema |
+| `wan22-i2v-a14b` | `wan22-i2v`, `wan-i2v` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px`) | I2V (`image`, `last_frame`, `boundary_ratio=0.875`) | **`$0.00` Apache-2.0** flagship hero I2V cinema |
+| `wan-vace-14b` | `vace`, `wan-vace` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px`) | **Visual Forge 5-Pass Bridge** (`control_type`, `control_reference`, `source_reference`, `mask_reference`, `control_context_scale`) | **`$0.00` Apache-2.0** audio-reactive shader → photoreal V2V & inpaint |
+| `ltx-2.5` | `ltx25`, `ltx` | `vLLM-Omni` (`indie_safe`) | 2–15s (`8k+1` or omit!) | `720p` (`32px` 1-stage `960×544`) / `1080p` (`64px` 2-stage `1920×1088`) | T2V + I2V (`image`); `CFG=1.0`, `8` / `8+3` steps | **`$0.00` Indie-Safe (<$10M/yr)** with **native 48 kHz stereo audio** |
+| `wan-animate-2` | `animate2`, `wan-animate` | Sidecar `:8817` (`apache2`) | `4k+1` | `16px` | `image` (character plate) + `reference_videos[0]` (driving dance video); decoupled prompt linted in Rust | **`$0.00` Apache-2.0** full-body dance & character transfer (10-step distilled `CFG=1.0`) |
 
 *\*On xAI `1.5` and `1.5-lite`, `1080p` is solo T2V/I2V only. Any call using `reference_images`, `reference_audios`/`voice_id`, `last_frame`, or `keyframes` must use `720p` or `480p`.*
 

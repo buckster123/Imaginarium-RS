@@ -10,7 +10,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -19,7 +19,7 @@ use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, USER_AGENT};
 use reqwest::multipart::{Form, Part};
 use reqwest::Client;
 use serde_json::{json, Value};
-use tokio::sync::OnceCell;
+use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use crate::client::{
@@ -37,7 +37,7 @@ use crate::models::{
 use crate::provider::MediaProvider;
 use crate::types::{
     Asset, AssetId, AssetKind, AudioReference, ControlConditioning, JobId, JobMode, JobResult,
-    JobStatus, MediaRef, UsageInfo,
+    JobStatus, MediaRef, TimelineGuide, UsageInfo, MAX_H3_TIMELINE_GUIDES, MAX_H3_TIMELINE_UPLOADS,
 };
 use crate::visual_bridge;
 
@@ -47,6 +47,11 @@ const VLLM_OMNI_MIN_AUDIO_S: f64 = 2.0;
 const VLLM_OMNI_MAX_AUDIO_S: f64 = 15.05;
 const VLLM_OMNI_PAD_TARGET_S: f64 = 2.5;
 
+/// Short TTL for `/v1/models` auto-discovery so hot-swapping models on a single multi-model
+/// GPU rig (`scripts/vast_open_video.sh switch <recipe>`) takes effect immediately without
+/// restarting `imaginarium serve`.
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(2);
+
 #[derive(Clone)]
 pub struct MinimaxOmniClient {
     provider_id: ProviderId,
@@ -54,7 +59,7 @@ pub struct MinimaxOmniClient {
     base_url: String,
     api_key: Option<String>,
     model_name: String,
-    discovered_model: Arc<OnceCell<String>>,
+    discovered_model: Arc<RwLock<Option<(Instant, String)>>>,
     default_steps: u32,
     default_flow_shift: f32,
     default_audio_flow_shift: f32,
@@ -77,7 +82,7 @@ impl MinimaxOmniClient {
             base_url: cfg.resolve_minimax_omni_url(),
             api_key: cfg.resolve_minimax_omni_token(),
             model_name: cfg.minimax_omni.model.clone(),
-            discovered_model: Arc::new(OnceCell::new()),
+            discovered_model: Arc::new(RwLock::new(None)),
             default_steps: cfg.minimax_omni.default_steps.max(1),
             default_flow_shift: cfg.minimax_omni.default_flow_shift,
             default_audio_flow_shift: cfg.minimax_omni.default_audio_flow_shift,
@@ -101,7 +106,7 @@ impl MinimaxOmniClient {
             base_url: cfg.resolve_vllm_omni_url(),
             api_key: cfg.resolve_vllm_omni_token(),
             model_name: cfg.vllm_omni.model.clone().unwrap_or_default(),
-            discovered_model: Arc::new(OnceCell::new()),
+            discovered_model: Arc::new(RwLock::new(None)),
             default_steps: 30,
             default_flow_shift: 5.0,
             default_audio_flow_shift: 3.0,
@@ -130,54 +135,80 @@ impl MinimaxOmniClient {
     }
 
     /// Resolve the active upstream model identifier. When `[minimax_omni] model`
-    /// is `"auto"` or empty, queries `GET {base_url}/v1/models` once and caches
-    /// the first served model ID so switching between Full H3 and `FastH3` never
-    /// triggers an HTTP 400 model-name mismatch.
+    /// is `"auto"` or empty, queries `GET {base_url}/v1/models` with a short TTL cache
+    /// so hot-swapping models on a single multi-model Vast.ai rig (`vast_open_video.sh switch`)
+    /// never triggers a stale model-name mismatch.
     pub async fn resolve_model_name(&self) -> Result<String> {
         let trimmed = self.model_name.trim();
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
             return Ok(trimmed.to_string());
         }
-        let resolved = self
-            .discovered_model
-            .get_or_try_init(|| async {
-                let url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
-                let headers = self.auth_headers()?;
-                let resp = self
-                    .http
-                    .get(&url)
-                    .headers(headers)
-                    .timeout(Duration::from_secs(10))
-                    .send()
-                    .await?;
-                let status = resp.status();
-                let body = resp.text().await.unwrap_or_default();
-                if !status.is_success() {
-                    return Err(Error::Upstream {
-                        status: status.as_u16(),
-                        body: format!(
-                            "auto-discover H3 model via GET {url} failed: {}",
-                            body.trim()
-                        ),
-                    });
+        {
+            let guard = self.discovered_model.read().await;
+            if let Some((at, ref id)) = *guard {
+                if at.elapsed() < DISCOVERY_CACHE_TTL {
+                    return Ok(id.clone());
                 }
-                let doc: Value = serde_json::from_str(&body).map_err(|e| {
-                    Error::other(format!("parse /v1/models JSON from {url}: {e}"))
-                })?;
-                let model_id = parse_first_model_id(&doc).ok_or_else(|| {
-                    Error::other(format!(
-                        "GET {url} returned no model entries in `data[0].id` (set [minimax_omni] model explicitly)"
-                    ))
-                })?;
-                info!(
-                    base_url = %self.base_url,
-                    model = %model_id,
-                    "auto-discovered self-hosted H3 model from /v1/models"
-                );
-                Ok(model_id)
-            })
+            }
+        }
+        let url = format!("{}/v1/models", self.base_url.trim_end_matches('/'));
+        let headers = self.auth_headers()?;
+        let resp = self
+            .http
+            .get(&url)
+            .headers(headers)
+            .timeout(Duration::from_secs(10))
+            .send()
             .await?;
-        Ok(resolved.clone())
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(Error::Upstream {
+                status: status.as_u16(),
+                body: format!(
+                    "auto-discover vLLM-Omni model via GET {url} failed: {}",
+                    body.trim()
+                ),
+            });
+        }
+        let doc: Value = serde_json::from_str(&body)
+            .map_err(|e| Error::other(format!("parse /v1/models JSON from {url}: {e}")))?;
+        let model_id = parse_first_model_id(&doc).ok_or_else(|| {
+            Error::other(format!(
+                "GET {url} returned no model entries in `data[0].id` (set [minimax_omni] model explicitly)"
+            ))
+        })?;
+        info!(
+            base_url = %self.base_url,
+            model = %model_id,
+            "auto-discovered self-hosted vLLM-Omni model from /v1/models"
+        );
+        let mut guard = self.discovered_model.write().await;
+        *guard = Some((Instant::now(), model_id.clone()));
+        Ok(model_id)
+    }
+
+    /// Validate and normalize `timeline_guides` for `vLLM-Omni` MiniMax H3 beat-pinned keyframes
+    /// (max 8 entries, `upload_index < 16`, sorted ascending by `frame_index`).
+    pub fn validate_timeline_guides(guides: &[TimelineGuide]) -> Result<Vec<TimelineGuide>> {
+        if guides.len() > MAX_H3_TIMELINE_GUIDES {
+            return Err(Error::invalid_mode(format!(
+                "vLLM-Omni H3 supports at most {MAX_H3_TIMELINE_GUIDES} timeline_guides entries (got {})",
+                guides.len()
+            )));
+        }
+        for g in guides {
+            if g.upload_index >= MAX_H3_TIMELINE_UPLOADS {
+                return Err(Error::invalid_mode(format!(
+                    "timeline_guide upload_index {} exceeds vLLM-Omni H3 limit ({})",
+                    g.upload_index,
+                    MAX_H3_TIMELINE_UPLOADS - 1
+                )));
+            }
+        }
+        let mut sorted = guides.to_vec();
+        sorted.sort_by_key(|g| (g.frame_index, g.upload_index));
+        Ok(sorted)
     }
 
     fn auth_headers(&self) -> Result<HeaderMap> {
@@ -695,6 +726,11 @@ impl MinimaxOmniClient {
             extra_params["control_context_scale"] =
                 json!(ctrl.control_context_scale.unwrap_or(1.0));
         }
+        if !req.timeline_guides.is_empty() {
+            let guides = Self::validate_timeline_guides(&req.timeline_guides)?;
+            extra_params["timeline_guides"] = json!(guides);
+            extra_params["timeline_guide_quality"] = json!("lossless");
+        }
 
         let steps = Self::effective_steps(&model_name, self.default_steps);
         if steps != self.default_steps {
@@ -1206,6 +1242,7 @@ impl MediaProvider for MinimaxOmniClient {
             seed: None,
             enable_transcription: None,
             control: Some(ctrl),
+            timeline_guides: Vec::new(),
         };
         self.video_generate(gen_req, library, store, wait).await
     }
@@ -1668,6 +1705,7 @@ mod tests {
                     seed: Some(77),
                     enable_transcription: None,
                     control: None,
+                    timeline_guides: vec![],
                 },
                 &lib,
                 Some(&store),
@@ -1786,6 +1824,7 @@ mod tests {
                     seed: Some(7),
                     enable_transcription: None,
                     control: None,
+                    timeline_guides: vec![],
                 },
                 &lib,
                 None,
@@ -1841,6 +1880,7 @@ mod tests {
                     seed: None,
                     enable_transcription: None,
                     control: None,
+                    timeline_guides: vec![],
                 },
                 &lib,
                 None,
@@ -1876,6 +1916,7 @@ mod tests {
                     seed: None,
                     enable_transcription: None,
                     control: None,
+                    timeline_guides: vec![],
                 },
                 &lib,
                 None,
@@ -1888,6 +1929,41 @@ mod tests {
         assert!(
             post_body.contains("short_padded.wav"),
             "expected auto-padded WAV filename in multipart form"
+        );
+    }
+
+    #[test]
+    fn timeline_guides_validate_sort_and_enforce_limits() {
+        let sorted = MinimaxOmniClient::validate_timeline_guides(&[
+            TimelineGuide {
+                frame_index: 96,
+                upload_index: 2,
+            },
+            TimelineGuide {
+                frame_index: 24,
+                upload_index: 0,
+            },
+        ])
+        .unwrap();
+        assert_eq!(sorted[0].frame_index, 24);
+        assert_eq!(sorted[1].frame_index, 96);
+
+        // > 8 guides rejected
+        let too_many: Vec<TimelineGuide> = (0..9)
+            .map(|i| TimelineGuide {
+                frame_index: i * 12,
+                upload_index: i,
+            })
+            .collect();
+        assert!(MinimaxOmniClient::validate_timeline_guides(&too_many).is_err());
+
+        // upload_index >= 16 rejected
+        assert!(
+            MinimaxOmniClient::validate_timeline_guides(&[TimelineGuide {
+                frame_index: 0,
+                upload_index: 16,
+            }])
+            .is_err()
         );
     }
 

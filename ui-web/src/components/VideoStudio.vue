@@ -28,28 +28,38 @@
         </div>
 
         <div class="field">
-          <label>Model</label>
+          <div class="field-head">
+            <label>Model</label>
+            <div class="tier-pills">
+              <button
+                v-for="t in licenseTiers"
+                :key="t.id"
+                type="button"
+                class="tier-pill"
+                :class="{ active: licenseFilter === t.id }"
+                @click="setLicenseFilter(t.id)"
+              >
+                {{ t.label }}
+              </button>
+            </div>
+          </div>
           <select v-model="model">
-            <option value="">auto (1.5 generate / video edit+extend)</option>
-            <option value="1.5">grok-imagine-video-1.5 (xAI flagship)</option>
-            <option value="1.5-lite">grok-imagine-video-1.5-lite (xAI fast/budget)</option>
-            <option value="video">grok-imagine-video (xAI legacy / edit / extend)</option>
-            <option value="omni">gemini-omni-1.2-flash (Google AV · up to 4K)</option>
-            <option value="h3-omni">minimax-h3-omni (Self-Hosted vLLM-Omni · Ref2VA / 32kHz)</option>
-            <option value="h3-max">minimax-h3-max (fal.ai · Ref2VA / 32kHz / up to 2K)</option>
-            <option value="h3-lipsync">minimax-h3-lipsync (fal.ai · Portrait + Audio Lip-Sync)</option>
-            <option value="h3-turbo">minimax-h3-turbo (fal.ai · Fast Budget AV)</option>
+            <option v-if="licenseFilter === 'all'" value="">auto (1.5 generate / video edit+extend)</option>
+            <option v-for="m in filteredVideoModels" :key="m.id" :value="m.id">
+              {{ m.label }}
+            </option>
           </select>
         </div>
 
         <div class="grid-2">
           <div class="field" v-if="mode === 't2v' || mode === 'i2v' || mode === 'r2v'">
-            <label>Duration (s)</label>
+            <label>{{ isLtxModel ? 'Duration (s · blank=auto)' : 'Duration (s)' }}</label>
             <input
-              v-model.number="duration"
+              v-model="duration"
               type="number"
-              :min="isH3Model ? 4 : 1"
-              :max="isH3Lipsync ? 900 : 15"
+              :min="isH3Model ? 4 : isOpenVideoModel ? 2 : 1"
+              :max="isH3Lipsync ? 900 : isWanModel ? 10 : 15"
+              :placeholder="isLtxModel ? 'auto (duration_head)' : '6'"
             />
           </div>
           <div class="field" v-if="mode === 'extend'">
@@ -70,22 +80,76 @@
           <div class="field">
             <label>Resolution</label>
             <select v-model="resolution">
-              <option v-if="!isH3Model" value="720p">720p</option>
+              <option v-if="!isH3Model" value="720p">{{ isLtxModel ? '720p (1-stage 960×544)' : '720p' }}</option>
               <option v-if="isH3Model" value="768p">768p (H3 native)</option>
               <option value="480p">480p</option>
-              <option value="1080p" :disabled="!isH3Model && isR2vLike">
-                {{ isH3Model ? '1080p' : '1080p (solo T2V/I2V)' }}
+              <option value="1080p" :disabled="!isH3Model && !isLtxModel && isR2vLike">
+                {{ isLtxModel ? '1080p (2-stage 1920×1088)' : isH3Model ? '1080p' : '1080p (solo T2V/I2V)' }}
               </option>
               <option v-if="isH3Model && model !== 'h3-turbo'" value="2k">2K</option>
             </select>
           </div>
-          <div class="field" v-if="isH3Model">
+          <div class="field" v-if="isH3Model || isOpenVideoModel">
             <label>Seed (optional)</label>
             <input v-model="seed" type="number" min="0" placeholder="random" />
           </div>
         </div>
 
-        <div class="voices-box" v-if="!isH3Model && (mode === 't2v' || mode === 'r2v')">
+        <!-- Visual Forge Mk2 5-Pass ControlBridge Panel (wan-vace-14b & h3-omni) -->
+        <div class="voices-box control-box" v-if="supportsControlBridge && mode !== 'extend'">
+          <div class="voices-title">Visual Forge Mk2 · 5-Pass ControlBridge</div>
+          <div class="grid-2">
+            <div class="field">
+              <label>Control Pass</label>
+              <select v-model="controlType">
+                <option value="">none (unconditioned)</option>
+                <option value="edges">edges (Sobel · nearest 24fps)</option>
+                <option value="depth">depth (Z-map · nearest 24fps)</option>
+                <option value="flow">flow (Lucas-Kanade HSV)</option>
+                <option value="canny">canny</option>
+                <option value="pose">pose</option>
+                <option value="inpaint">inpaint (mask)</option>
+              </select>
+            </div>
+            <div class="field" v-if="controlType">
+              <label>Strength ({{ Number(controlScale).toFixed(2) }})</label>
+              <input v-model.number="controlScale" type="range" min="0" max="2" step="0.05" />
+            </div>
+          </div>
+          <div class="field" v-if="controlType">
+            <label>Control Reference (library:{job_id} pass)</label>
+            <input v-model="controlRef" placeholder="library:<visual_forge_edges_or_depth_id>" />
+          </div>
+          <div class="grid-2" v-if="controlType">
+            <div class="field">
+              <label>Source Video (optional beauty.mp4)</label>
+              <input v-model="sourceRef" placeholder="library:<beauty_id>" />
+            </div>
+            <div class="field">
+              <label>Mask (PNG or beauty_alpha.webm)</label>
+              <input v-model="maskRef" placeholder="library:<beauty_alpha_id>" />
+            </div>
+          </div>
+        </div>
+
+        <!-- Wan2.2-Animate-2 Dance Transfer Helper -->
+        <div class="voices-box control-box" v-if="isWanAnimate">
+          <div class="field-head" style="margin-bottom: 0.4rem">
+            <span class="voices-title" style="margin: 0">Wan2.2-Animate-2 · Apache-2.0 Dance Transfer</span>
+            <button type="button" class="btn btn-sm btn-ghost" @click="insertAnimateTemplate">
+              Template
+            </button>
+          </div>
+          <div class="field">
+            <label>Driving Video (Blender dance guide or clip)</label>
+            <input v-model="refVideoText" placeholder="library:<blender_dance_guide_id>" />
+          </div>
+          <p class="muted" style="font-size: 0.74rem; margin: 0 0 0.45rem">
+            Keep prompt strictly objective (no motion/camera verbs): use <code>Character appearance description:</code> + <code>Background description:</code>.
+          </p>
+        </div>
+
+        <div class="voices-box" v-if="!isH3Model && !isOpenVideoModel && (mode === 't2v' || mode === 'r2v')">
           <div class="voices-title">Preset Voices (Video 1.5 · &lt;AUDIO_0..2&gt;)</div>
           <div class="grid-3">
             <div class="field" v-for="i in 3" :key="'v' + i">
@@ -283,6 +347,7 @@ const modes = [
 ]
 const mode = ref('t2v')
 const prompt = ref('')
+const licenseFilter = ref('all')
 const model = ref('')
 const duration = ref(6)
 const extDuration = ref(6)
@@ -294,7 +359,59 @@ const refVideoText = ref('')
 const refAudioText = ref('')
 const refAudioFiles = ref([])
 const seed = ref('')
+const controlType = ref('')
+const controlRef = ref('')
+const sourceRef = ref('')
+const maskRef = ref('')
+const controlScale = ref(1.0)
 const enableTranscription = ref(true)
+
+const licenseTiers = [
+  { id: 'all', label: 'All' },
+  { id: 'apache2', label: 'Apache 2.0' },
+  { id: 'indie_safe', label: 'Indie-Safe' },
+  { id: 'custom_restricted', label: 'Custom' },
+  { id: 'commercial_api', label: 'Cloud' },
+]
+
+const videoModelCatalog = [
+  { id: 'wan22-ti2v-5b', tier: 'apache2', label: 'wan22-ti2v-5b [Apache 2.0 · Workhorse T2V/I2V · $0]' },
+  { id: 'wan22-t2v-a14b', tier: 'apache2', label: 'wan22-t2v-a14b [Apache 2.0 · 28B/14B MoE T2V · $0]' },
+  { id: 'wan22-i2v-a14b', tier: 'apache2', label: 'wan22-i2v-a14b [Apache 2.0 · 28B/14B MoE Hero I2V · $0]' },
+  { id: 'wan-vace-14b', tier: 'apache2', label: 'wan-vace-14b [Apache 2.0 · Visual Forge 5-Pass Bridge · $0]' },
+  { id: 'wan-animate-2', tier: 'apache2', label: 'wan-animate-2 [Apache 2.0 · :8817 Dance Transfer · $0]' },
+  { id: 'ltx-2.5', tier: 'indie_safe', label: 'ltx-2.5 [Indie-Safe <$10M · Native 48kHz A/V · $0]' },
+  { id: 'h3-omni', tier: 'custom_restricted', label: 'minimax-h3-omni [Custom · vLLM-Omni Ref2VA / 32kHz]' },
+  { id: '1.5', tier: 'commercial_api', label: 'grok-imagine-video-1.5 [Cloud · xAI flagship]' },
+  { id: '1.5-lite', tier: 'commercial_api', label: 'grok-imagine-video-1.5-lite [Cloud · xAI fast/budget]' },
+  { id: 'video', tier: 'commercial_api', label: 'grok-imagine-video [Cloud · xAI edit/extend]' },
+  { id: 'omni', tier: 'commercial_api', label: 'gemini-omni-1.2-flash [Cloud · Google AV up to 4K]' },
+  { id: 'h3-max', tier: 'commercial_api', label: 'minimax-h3-max [Cloud · fal.ai Ref2VA / 2K]' },
+  { id: 'h3-lipsync', tier: 'commercial_api', label: 'minimax-h3-lipsync [Cloud · fal.ai Portrait Lip-Sync]' },
+  { id: 'h3-turbo', tier: 'commercial_api', label: 'minimax-h3-turbo [Cloud · fal.ai Fast Budget AV]' },
+]
+
+const filteredVideoModels = computed(() => {
+  if (licenseFilter.value === 'all') return videoModelCatalog
+  if (licenseFilter.value === 'indie_safe') {
+    return videoModelCatalog.filter((m) => m.tier === 'apache2' || m.tier === 'indie_safe')
+  }
+  return videoModelCatalog.filter((m) => m.tier === licenseFilter.value)
+})
+
+function setLicenseFilter(tier) {
+  licenseFilter.value = tier
+  const allowed = filteredVideoModels.value
+  if (tier !== 'all' && !allowed.some((m) => m.id === model.value)) {
+    model.value = allowed[0]?.id || ''
+  }
+}
+
+function insertAnimateTemplate() {
+  prompt.value =
+    'Character appearance description: [exact face, hair, jacket, pants, footwear — NO motion verbs].\n' +
+    'Background description: [lighting, color palette, environment — NO camera verbs].'
+}
 const noWait = ref(false)
 const oneFile = ref(null)
 const oneRef = ref('')
@@ -322,6 +439,15 @@ const isH3Model = computed(() =>
   ['h3-omni', 'h3-max', 'h3-lipsync', 'h3-turbo'].includes(model.value)
 )
 const isH3Lipsync = computed(() => model.value === 'h3-lipsync')
+const isWanModel = computed(() =>
+  ['wan22-ti2v-5b', 'wan22-t2v-a14b', 'wan22-i2v-a14b', 'wan-vace-14b'].includes(model.value)
+)
+const isLtxModel = computed(() => model.value === 'ltx-2.5')
+const isWanAnimate = computed(() => model.value === 'wan-animate-2')
+const isOpenVideoModel = computed(() => isWanModel.value || isLtxModel.value || isWanAnimate.value)
+const supportsControlBridge = computed(() =>
+  model.value === 'wan-vace-14b' || model.value === 'h3-omni'
+)
 const parsedRefVideos = computed(() =>
   refVideoText.value
     .split(/[\s,]+/)
@@ -348,6 +474,9 @@ const canRun = computed(() => {
         (parsedRefAudioRefs.value.length > 0 || refAudioFiles.value.length > 0)
       )
     }
+    if (isWanAnimate.value) {
+      return (!!oneFile.value || !!oneRef.value) && parsedRefVideos.value.length > 0
+    }
     return !!oneFile.value || !!oneRef.value
   }
   if (mode.value === 'r2v') {
@@ -358,11 +487,15 @@ const canRun = computed(() => {
       refAudioFiles.value.length > 0
     return !!prompt.value.trim() && (hasVisual || (!isH3Model.value && hasAudio))
   }
-  return !!prompt.value.trim()
+  return !!prompt.value.trim() || (supportsControlBridge.value && !!controlType.value && !!controlRef.value.trim())
 })
 
 const runLabel = computed(() => {
   if (isH3Lipsync.value) return 'Render H3 Lip-Sync Video'
+  if (isWanAnimate.value) return 'Render Wan2.2-Animate-2 Dance'
+  if (supportsControlBridge.value && controlType.value && controlRef.value.trim()) {
+    return `Render 5-Pass ${controlType.value.toUpperCase()} Bridge`
+  }
   if (mode.value === 'i2v') return 'Animate Image → Video'
   if (mode.value === 'extend') return 'Extend Clip'
   if (mode.value === 'edit') return 'Edit Video'
@@ -385,6 +518,7 @@ watch([mode, duration, extDuration, model, aspect, resolution, selectedVoices], 
     resolution.value = '720p'
   }
   if (isH3Lipsync.value && mode.value !== 'i2v') mode.value = 'i2v'
+  if (isWanAnimate.value && mode.value !== 'i2v') mode.value = 'i2v'
   savePrefs()
   refreshEstimate()
 })
@@ -578,14 +712,27 @@ async function run() {
   if (!canRun.value) return
   setBusy(true, 'Working…')
   try {
+    const parsedDuration =
+      duration.value === '' || duration.value == null ? undefined : Number(duration.value)
+    const controlFields =
+      supportsControlBridge.value && controlType.value && controlRef.value.trim()
+        ? {
+            control_type: controlType.value,
+            control_reference: controlRef.value.trim(),
+            source_reference: sourceRef.value.trim() || undefined,
+            mask_reference: maskRef.value.trim() || undefined,
+            control_context_scale: Number(controlScale.value),
+          }
+        : {}
     const bodyBase = {
       prompt: prompt.value || undefined,
       model: model.value || undefined,
       no_wait: noWait.value,
       aspect_ratio: aspect.value || undefined,
       resolution: resolution.value || undefined,
-      seed: isH3Model.value && seed.value !== '' ? Number(seed.value) : undefined,
+      seed: (isH3Model.value || isOpenVideoModel.value) && seed.value !== '' ? Number(seed.value) : undefined,
       enable_transcription: isH3Lipsync.value ? enableTranscription.value : undefined,
+      ...controlFields,
     }
     const collectH3Audios = async () => {
       const list = [...parsedRefAudioRefs.value]
@@ -596,8 +743,11 @@ async function run() {
     if (mode.value === 't2v') {
       out = await api.videoGen({
         ...bodyBase,
-        duration: duration.value,
-        reference_audios: !isH3Model.value && selectedVoices.value.length ? selectedVoices.value : undefined,
+        duration: parsedDuration,
+        reference_audios:
+          !isH3Model.value && !isOpenVideoModel.value && selectedVoices.value.length
+            ? selectedVoices.value
+            : undefined,
       })
     } else if (mode.value === 'i2v') {
       const image = await oneMedia()
@@ -605,9 +755,12 @@ async function run() {
       out = await api.videoGen({
         ...bodyBase,
         image,
-        reference_videos: isH3Model.value && parsedRefVideos.value.length ? parsedRefVideos.value : undefined,
+        reference_videos:
+          (isH3Model.value || isWanAnimate.value) && parsedRefVideos.value.length
+            ? parsedRefVideos.value
+            : undefined,
         reference_audios: h3Audios.length ? h3Audios : undefined,
-        duration: duration.value,
+        duration: parsedDuration,
       })
     } else if (mode.value === 'r2v') {
       const reference_images = []
@@ -617,8 +770,8 @@ async function run() {
         ...bodyBase,
         reference_images: reference_images.length ? reference_images : undefined,
         reference_videos: isH3Model.value && parsedRefVideos.value.length ? parsedRefVideos.value : undefined,
-        reference_audios: audios.length ? audios : undefined,
-        duration: duration.value,
+        reference_audios: !isOpenVideoModel.value && audios.length ? audios : undefined,
+        duration: parsedDuration,
       })
     } else if (mode.value === 'edit') {
       const video = await oneMedia()
@@ -626,6 +779,7 @@ async function run() {
         prompt: prompt.value,
         video,
         model: model.value || undefined,
+        ...controlFields,
         no_wait: noWait.value,
       })
     } else {
@@ -682,6 +836,30 @@ onUnmounted(() => {
   padding: 0.6rem 0.7rem 0.2rem;
   margin-bottom: 0.75rem;
   background: rgba(255, 255, 255, 0.02);
+}
+.control-box {
+  border-color: rgba(115, 183, 255, 0.32);
+  background: rgba(86, 152, 245, 0.05);
+}
+.tier-pills {
+  display: flex;
+  gap: 0.22rem;
+  flex-wrap: wrap;
+}
+.tier-pill {
+  font-size: 0.66rem;
+  font-weight: 650;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--muted);
+  cursor: pointer;
+}
+.tier-pill.active {
+  color: var(--gold);
+  border-color: var(--gold);
+  background: var(--gold-soft);
 }
 .voices-title {
   font-size: 0.7rem;

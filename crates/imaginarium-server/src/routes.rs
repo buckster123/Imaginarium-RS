@@ -731,6 +731,9 @@ struct VideoGenBody {
     mask_reference: Option<String>,
     /// Optional conditioning strength (`0.0..=2.0`, default `1.0`).
     control_context_scale: Option<f32>,
+    /// Optional beat-pinned `timeline_guides` (`[{frame_index, upload_index}]`, max 8 entries, `vLLM-Omni` MiniMax H3).
+    #[serde(default)]
+    timeline_guides: Vec<imaginarium_core::TimelineGuide>,
     /// When true, return after submit without polling.
     no_wait: Option<bool>,
 }
@@ -883,6 +886,7 @@ async fn video_gen(State(state): State<AppState>, Json(body): Json<VideoGenBody>
                 seed: body.seed,
                 enable_transcription: body.enable_transcription,
                 control,
+                timeline_guides: body.timeline_guides,
             },
             &state.library,
             Some(&jobs),
