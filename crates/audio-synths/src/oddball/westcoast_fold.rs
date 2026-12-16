@@ -9,8 +9,8 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 use audio_core::{ControlSpec, ControlValue, InstrumentManifest, ProbeSpec, UniversalSynth};
 
 use crate::primitives::{
-    midi_note_to_hz, Dahdsr, DahdsrParams, DcBlocker, VactrolMode, WdfDiodeClipper,
-    WdfOpticalVactrol,
+    midi_note_to_hz, Adaa1Fold, Adaa1Tanh, AnalogDrift, Dahdsr, DahdsrParams, DcBlocker,
+    OversampleQuality, Oversampler2x, VactrolMode, WdfDiodeClipper, WdfOpticalVactrol,
 };
 
 const WC_VOICES: usize = 4;
@@ -25,10 +25,15 @@ struct WestCoastVoice {
     env: Dahdsr,
     vactrol: WdfOpticalVactrol,
     wdf_stage: WdfDiodeClipper,
+    os_fold: Oversampler2x,
+    fold_adaa1: Adaa1Fold,
+    fold_adaa2: Adaa1Fold,
+    drift: AnalogDrift,
+    seed: u64,
 }
 
 impl WestCoastVoice {
-    fn new() -> Self {
+    fn new(seed: u64) -> Self {
         Self {
             active_key: None,
             midi_pitch: 60.0,
@@ -39,6 +44,11 @@ impl WestCoastVoice {
             env: Dahdsr::new(),
             vactrol: WdfOpticalVactrol::new(),
             wdf_stage: WdfDiodeClipper::default(),
+            os_fold: Oversampler2x::new(),
+            fold_adaa1: Adaa1Fold::new(),
+            fold_adaa2: Adaa1Fold::new(),
+            drift: AnalogDrift::new(seed),
+            seed,
         }
     }
 
@@ -50,10 +60,14 @@ impl WestCoastVoice {
         self.env.reset();
         self.vactrol.reset();
         self.wdf_stage.reset();
+        self.os_fold.reset();
+        self.fold_adaa1.reset();
+        self.fold_adaa2.reset();
+        self.drift.reset(self.seed);
     }
 }
 
-/// 4-Voice West-Coast Complex Oscillator + Wavefolder + WDF Optical Vactrol LPG.
+/// 4-Voice West-Coast Complex Oscillator + Oversampled ADAA Wavefolder + WDF Optical Vactrol LPG.
 pub struct WestCoastFoldSynth {
     mod_ratio: f64,
     tzfm_index: f64,
@@ -65,11 +79,15 @@ pub struct WestCoastFoldSynth {
     wdf_warmth: f64,
     env_to_fold: f64,
     decay_s: f64,
+    analog_drift: f64,
+    quality: OversampleQuality,
     output_gain: f64,
     voices: Vec<WestCoastVoice>,
     age_counter: u64,
     dc_l: DcBlocker,
     dc_r: DcBlocker,
+    out_adaa_l: Adaa1Tanh,
+    out_adaa_r: Adaa1Tanh,
     last_cond: f32,
     last_headroom: f32,
 }
@@ -87,11 +105,17 @@ impl WestCoastFoldSynth {
             wdf_warmth: 0.32,
             env_to_fold: 0.55,
             decay_s: 0.22,
+            analog_drift: 0.0,
+            quality: OversampleQuality::Studio,
             output_gain: 0.86,
-            voices: (0..WC_VOICES).map(|_| WestCoastVoice::new()).collect(),
+            voices: (0..WC_VOICES)
+                .map(|i| WestCoastVoice::new(0x5743_0001u64.wrapping_add((i as u64 + 1) * 7919)))
+                .collect(),
             age_counter: 0,
             dc_l: DcBlocker::default(),
             dc_r: DcBlocker::default(),
+            out_adaa_l: Adaa1Tanh::new(),
+            out_adaa_r: Adaa1Tanh::new(),
             last_cond: 0.0,
             last_headroom: 0.0,
         }
@@ -135,13 +159,19 @@ impl Default for WestCoastFoldSynth {
     }
 }
 
-/// Smooth 2-stage trigonometric wavefolder (zero discontinuous folds -> rich woody harmonics!).
+/// Smooth 2-stage ADAA trigonometric wavefolder (zero discontinuous folds + antiderivative antialiasing).
 #[inline]
-fn smooth_wavefold(x: f64, fold: f64, sym: f64) -> f64 {
+fn smooth_wavefold_adaa(
+    x: f64,
+    fold: f64,
+    sym: f64,
+    f1: &mut Adaa1Fold,
+    f2: &mut Adaa1Fold,
+) -> f64 {
     let drive = 1.0 + fold.clamp(0.0, 1.0) * 5.2;
     let biased = x * drive + sym.clamp(-0.6, 0.6) * 0.65;
-    let s1 = (biased * FRAC_PI_2).sin();
-    let s2 = (s1 * (1.0 + fold * 1.45) * FRAC_PI_2).sin();
+    let s1 = f1.process(biased * FRAC_PI_2);
+    let s2 = f2.process(s1 * (1.0 + fold * 1.45) * FRAC_PI_2);
     0.55 * s1 + 0.45 * s2
 }
 
@@ -315,6 +345,8 @@ impl UniversalSynth for WestCoastFoldSynth {
             }
             "wdf_warmth" => self.wdf_warmth = v.clamp(0.0, 1.0),
             "decay_s" => self.decay_s = v.clamp(0.03, 1.5),
+            "analog_drift" => self.analog_drift = v.clamp(0.0, 1.0),
+            "quality" => self.quality = OversampleQuality::from_param(v),
             "output_gain" => self.output_gain = v.clamp(0.0, 2.0),
             _ => return false,
         }
@@ -343,7 +375,8 @@ impl UniversalSynth for WestCoastFoldSynth {
                     continue;
                 }
                 let env_amp = v.env.tick(&ep, sr);
-                let base_hz = midi_note_to_hz(v.midi_pitch).clamp(20.0, sr * 0.4);
+                let drift_mul = v.drift.tick_pitch_ratio(self.analog_drift);
+                let base_hz = (midi_note_to_hz(v.midi_pitch) * drift_mul).clamp(20.0, sr * 0.4);
                 let mod_hz = (base_hz * self.mod_ratio).clamp(5.0, sr * 0.42);
                 v.mod_phase = (v.mod_phase + mod_hz * dt).fract();
                 let mod_sig = (v.mod_phase * TAU).sin();
@@ -355,7 +388,23 @@ impl UniversalSynth for WestCoastFoldSynth {
 
                 let dyn_fold =
                     (self.fold_amount + env_amp * self.env_to_fold * 0.65).clamp(0.0, 1.0);
-                let folded = smooth_wavefold(pure_sine, dyn_fold, self.fold_symmetry);
+                let sym = self.fold_symmetry;
+                let folded = match self.quality {
+                    OversampleQuality::Studio => {
+                        let f1 = &mut v.fold_adaa1;
+                        let f2 = &mut v.fold_adaa2;
+                        v.os_fold.process_sample(pure_sine, |s| {
+                            smooth_wavefold_adaa(s, dyn_fold, sym, f1, f2)
+                        })
+                    }
+                    OversampleQuality::Draft => smooth_wavefold_adaa(
+                        pure_sine,
+                        dyn_fold,
+                        sym,
+                        &mut v.fold_adaa1,
+                        &mut v.fold_adaa2,
+                    ),
+                };
                 pk_fold = pk_fold.max(folded.abs() as f32);
 
                 // WDF diode warmth stage
@@ -387,10 +436,10 @@ impl UniversalSynth for WestCoastFoldSynth {
             }
             let l = self
                 .dc_l
-                .process((sum_l * self.output_gain * 0.78).tanh(), sr);
+                .process(self.out_adaa_l.process(sum_l * self.output_gain * 0.78), sr);
             let r = self
                 .dc_r
-                .process((sum_r * self.output_gain * 0.78).tanh(), sr);
+                .process(self.out_adaa_r.process(sum_r * self.output_gain * 0.78), sr);
             out_l[i] += l as f32;
             out_r[i] += r as f32;
         }
@@ -418,6 +467,8 @@ impl UniversalSynth for WestCoastFoldSynth {
         self.age_counter = 0;
         self.dc_l.reset();
         self.dc_r.reset();
+        self.out_adaa_l.reset();
+        self.out_adaa_r.reset();
         self.last_cond = 0.0;
         self.last_headroom = 0.0;
         for v in &mut self.voices {

@@ -138,3 +138,78 @@ impl Oversampler4x {
         self.down2.downsample(d0, d1)
     }
 }
+
+/// Zero-allocation 2x polyphase half-band IIR oversampler (48 kHz -> 96 kHz -> 48 kHz).
+///
+/// Uses the same 96 dB stopband elliptic allpass half-band stage as `Oversampler4x`
+/// at half the CPU cost — ideal paired with ADAA1/ADAA2 nonlinear waveshapers.
+#[derive(Debug, Clone)]
+pub struct Oversampler2x {
+    up: HalfBand2x,
+    down: HalfBand2x,
+}
+
+impl Default for Oversampler2x {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Oversampler2x {
+    pub fn new() -> Self {
+        Self {
+            up: HalfBand2x::new(),
+            down: HalfBand2x::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.up.reset();
+        self.down.reset();
+    }
+
+    /// Upsample `input` to 2x rate, evaluate `kernel` at both oversampled ticks,
+    /// and decimate cleanly back to 1x rate.
+    #[inline(always)]
+    pub fn process_sample(&mut self, input: f64, mut kernel: impl FnMut(f64) -> f64) -> f64 {
+        let hi = self.up.upsample(input);
+        let y0 = kernel(hi[0]);
+        let y1 = kernel(hi[1]);
+        self.down.downsample(y0, y1)
+    }
+
+    /// Decimate 2 already-generated 2x samples down to 1x.
+    #[inline(always)]
+    pub fn decimate_2(&mut self, y0: f64, y1: f64) -> f64 {
+        self.down.downsample(y0, y1)
+    }
+}
+
+/// Quality selector exposing 1x draft preview vs 2x/4x studio oversampling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OversampleQuality {
+    /// 1x rate (ultra-low-CPU live preview).
+    Draft,
+    /// Oversampled studio bounce quality (default).
+    #[default]
+    Studio,
+}
+
+impl OversampleQuality {
+    #[inline]
+    pub fn from_param(v: f64) -> Self {
+        if v < 0.5 {
+            Self::Draft
+        } else {
+            Self::Studio
+        }
+    }
+
+    #[inline]
+    pub fn as_param(self) -> f64 {
+        match self {
+            Self::Draft => 0.0,
+            Self::Studio => 1.0,
+        }
+    }
+}

@@ -78,6 +78,11 @@ pub fn build_fx_from_slot(slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn Tra
             Some(Box::new(AirExciterFx::new(slot, sample_rate)))
         }
         "master_bus" | "studio_master" => Some(Box::new(MasterBusFx::new(slot, sample_rate))),
+        "aw_console8_ch" | "aw_console8" | "console8_ch" | "console8" | "aw_console8_bus"
+        | "console8_bus" | "aw_totape" | "totape" | "totape6" | "totape9" | "aw_density"
+        | "density" | "aw_purest_drive" | "purest_drive" | "aw_galactic" | "galactic" => {
+            crate::fx::build_airwindows_fx(slot, sample_rate)
+        }
         "chorus" => {
             let mix = slot
                 .params
@@ -212,8 +217,8 @@ impl TrackFx for ValhallaReverbFx {
     }
 }
 
-/// Mk1.1 Analog Tape & Optical Bus Glue FX (`"tape_glue"` / `"bus_glue"`):
-/// subtle even/odd console saturation + gentle 2.2:1 program-dependent glue + silk HF polish.
+/// Mk1.1+ Analog Tape & Optical Bus Glue FX (`"tape_glue"` / `"bus_glue"`):
+/// 2x oversampled ADAA1 saturation + gentle 2.2:1 program-dependent glue + silk HF polish.
 struct TapeGlueFx {
     drive: f32,
     threshold: f32,
@@ -225,6 +230,11 @@ struct TapeGlueFx {
     env: f32,
     lp_l: f32,
     lp_r: f32,
+    quality: crate::primitives::OversampleQuality,
+    os_l: crate::primitives::Oversampler2x,
+    os_r: crate::primitives::Oversampler2x,
+    adaa_l: crate::primitives::Adaa1Tanh,
+    adaa_r: crate::primitives::Adaa1Tanh,
 }
 
 impl TapeGlueFx {
@@ -260,6 +270,12 @@ impl TapeGlueFx {
             .copied()
             .unwrap_or(11_500.0)
             .clamp(2500.0, 20_000.0) as f32;
+        let quality = slot
+            .params
+            .get("quality")
+            .copied()
+            .map(crate::primitives::OversampleQuality::from_param)
+            .unwrap_or(crate::primitives::OversampleQuality::Studio);
         Self {
             drive,
             threshold: 10.0f32.powf(thresh_db / 20.0),
@@ -272,6 +288,11 @@ impl TapeGlueFx {
             env: 0.0,
             lp_l: 0.0,
             lp_r: 0.0,
+            quality,
+            os_l: crate::primitives::Oversampler2x::new(),
+            os_r: crate::primitives::Oversampler2x::new(),
+            adaa_l: crate::primitives::Adaa1Tanh::new(),
+            adaa_r: crate::primitives::Adaa1Tanh::new(),
         }
     }
 }
@@ -283,9 +304,10 @@ impl TrackFx for TapeGlueFx {
         right: &mut [f32],
         _sidechain: Option<(&[f32], &[f32])>,
     ) {
-        let g_in = 1.0 + self.drive * 1.4;
-        let bias = 0.045 * self.drive; // gentle 2nd-harmonic console warmth
+        let g_in = f64::from(1.0 + self.drive * 1.4);
+        let bias = f64::from(0.045 * self.drive); // gentle 2nd-harmonic console warmth
         let bias_dc = bias.tanh();
+        let norm = g_in.powf(0.65);
         for i in 0..left.len().min(right.len()) {
             let l = left[i];
             let r = right[i];
@@ -302,10 +324,26 @@ impl TrackFx for TapeGlueFx {
             } else {
                 1.0
             };
-            let gl = l * gr * self.makeup;
-            let gr_r = r * gr * self.makeup;
-            let sl = ((gl * g_in + bias).tanh() - bias_dc) / g_in.powf(0.65);
-            let sr_s = ((gr_r * g_in + bias).tanh() - bias_dc) / g_in.powf(0.65);
+            let gl = f64::from(l * gr * self.makeup);
+            let gr_r = f64::from(r * gr * self.makeup);
+            let (sl, sr_s) = match self.quality {
+                crate::primitives::OversampleQuality::Studio => {
+                    let ad_l = &mut self.adaa_l;
+                    let ad_r = &mut self.adaa_r;
+                    (
+                        self.os_l
+                            .process_sample(gl * g_in + bias, |x| ad_l.process(x)),
+                        self.os_r
+                            .process_sample(gr_r * g_in + bias, |x| ad_r.process(x)),
+                    )
+                }
+                crate::primitives::OversampleQuality::Draft => (
+                    self.adaa_l.process(gl * g_in + bias),
+                    self.adaa_r.process(gr_r * g_in + bias),
+                ),
+            };
+            let sl = ((sl - bias_dc) / norm) as f32;
+            let sr_s = ((sr_s - bias_dc) / norm) as f32;
             self.lp_l += self.lp_a * (sl - self.lp_l);
             self.lp_r += self.lp_a * (sr_s - self.lp_r);
             left[i] = self.lp_l;
