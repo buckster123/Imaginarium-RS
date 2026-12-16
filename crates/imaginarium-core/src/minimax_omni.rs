@@ -511,18 +511,15 @@ impl MinimaxOmniClient {
             .map_err(|e| Error::other(format!("invalid MIME {mime}: {e}")))
     }
 
-    /// Attach Visual Forge Mk2 5-pass `ControlConditioning` multipart fields (`control_reference`,
-    /// optional `source_reference`, optional `mask_reference`) after resampling to 24 fps & aligning.
-    async fn attach_control_parts(
+    /// Prepare a `ControlConditioning` video via `visual_bridge` and return a multipart `Part`.
+    async fn prepare_control_video_part(
         &self,
-        mut form: Form,
         ctrl: &ControlConditioning,
         target_w: u32,
         target_h: u32,
         max_dur_s: Option<f64>,
-    ) -> Result<Form> {
-        // 1. Control pass (nearest-neighbor safe 60->24 fps prep for local files)
-        let ctrl_part = match &ctrl.control_reference {
+    ) -> Result<Part> {
+        match &ctrl.control_reference {
             MediaRef::Path { path } => {
                 let p = Path::new(path);
                 let prep = visual_bridge::prepare_control_video(
@@ -545,7 +542,7 @@ impl MinimaxOmniClient {
                 Part::bytes(bytes)
                     .file_name(prep.filename)
                     .mime_str(&prep.mime_type)
-                    .map_err(|e| Error::other(format!("control part mime: {e}")))?
+                    .map_err(|e| Error::other(format!("control part mime: {e}")))
             }
             other => {
                 self.read_media_part(
@@ -553,9 +550,25 @@ impl MinimaxOmniClient {
                     &format!("control_{}.mp4", ctrl.control_type.as_str()),
                     "video/mp4",
                 )
-                .await?
+                .await
             }
-        };
+        }
+    }
+
+    /// Attach Visual Forge Mk2 5-pass `ControlConditioning` multipart fields (`control_reference`,
+    /// optional `source_reference`, optional `mask_reference`) for `vLLM-Omni` H3 ControlNet Union.
+    async fn attach_control_parts(
+        &self,
+        mut form: Form,
+        ctrl: &ControlConditioning,
+        target_w: u32,
+        target_h: u32,
+        max_dur_s: Option<f64>,
+    ) -> Result<Form> {
+        // 1. Control pass (nearest-neighbor safe 60->24 fps prep for local files)
+        let ctrl_part = self
+            .prepare_control_video_part(ctrl, target_w, target_h, max_dur_s)
+            .await?;
         form = form.part("control_reference", ctrl_part);
 
         // 2. Optional source video (e.g., beauty.mp4 for V2V restyle/inpaint)
@@ -663,35 +676,38 @@ impl MinimaxOmniClient {
                     .text("guidance_scale", "4.5")
                     .text("flow_shift", format!("{flow_shift:.1}"));
                 if matches!(model, ModelId::Wan22T2vA14b | ModelId::Wan22I2vA14b) {
-                    extra.insert("boundary_ratio".into(), json!(0.875));
-                }
-                if let Some(img) = &req.image {
-                    let p = self
-                        .read_media_part(img, "input_reference.png", "image/png")
-                        .await?;
-                    form = form.part("input_reference", p);
-                }
-                if let Some(last) = &req.last_frame {
-                    let p = self
-                        .read_media_part(last, "last_frame.png", "image/png")
-                        .await?;
-                    form = form.part("last_frame", p);
-                }
-                for (i, r) in req.reference_images.iter().enumerate() {
-                    let p = self
-                        .read_media_part(r, &format!("reference_{}.png", i + 1), "image/png")
-                        .await?;
-                    form = form.part("input_references", p);
+                    form = form.text("boundary_ratio", "0.875");
                 }
                 if let Some(ctrl) = &req.control {
-                    extra.insert("control_type".into(), json!(ctrl.control_type.as_str()));
+                    // vLLM-Omni 0.34+ routes WanVACEPipeline V2V conditioning via `input_reference`
+                    // (video/mp4) + `extra_params.vace_context_scale`.
                     extra.insert(
-                        "control_context_scale".into(),
+                        "vace_context_scale".into(),
                         json!(ctrl.control_context_scale.unwrap_or(1.0)),
                     );
-                    form = self
-                        .attach_control_parts(form, ctrl, width, height, Some(f64::from(dur)))
+                    let vace_part = self
+                        .prepare_control_video_part(ctrl, width, height, Some(f64::from(dur)))
                         .await?;
+                    form = form.part("input_reference", vace_part);
+                } else {
+                    if let Some(img) = &req.image {
+                        let p = self
+                            .read_media_part(img, "input_reference.png", "image/png")
+                            .await?;
+                        form = form.part("input_reference", p);
+                    }
+                    if let Some(last) = &req.last_frame {
+                        let p = self
+                            .read_media_part(last, "last_frame.png", "image/png")
+                            .await?;
+                        form = form.part("last_frame", p);
+                    }
+                    for (i, r) in req.reference_images.iter().enumerate() {
+                        let p = self
+                            .read_media_part(r, &format!("reference_{}.png", i + 1), "image/png")
+                            .await?;
+                        form = form.part("input_references", p);
+                    }
                 }
             }
             _ => {}
@@ -721,16 +737,27 @@ impl MinimaxOmniClient {
             "duration": f64::from(duration),
             "audio_flow_shift": self.default_audio_flow_shift,
         });
-        if let Some(ctrl) = &req.control {
-            extra_params["control_type"] = json!(ctrl.control_type.as_str());
-            extra_params["control_context_scale"] =
-                json!(ctrl.control_context_scale.unwrap_or(1.0));
+        let h3_ctrl_type: Option<&'static str> = req.control.as_ref().map(|ctrl| {
+            // vLLM-Omni 0.34 H3 ControlNet modes: canny | depth | hed | mlsd | pose | inpaint
+            match ctrl.control_type {
+                crate::types::ControlType::Edges => "hed",
+                crate::types::ControlType::Canny => "canny",
+                crate::types::ControlType::Depth => "depth",
+                crate::types::ControlType::Pose => "pose",
+                crate::types::ControlType::Inpaint => "inpaint",
+                crate::types::ControlType::Flow => "hed",
+            }
+        });
+        if let (Some(ctrl), Some(wire_type)) = (&req.control, h3_ctrl_type) {
+            extra_params[wire_type] = json!({
+                "control_context_scale": ctrl.control_context_scale.unwrap_or(1.0),
+            });
         }
-        if !req.timeline_guides.is_empty() {
-            let guides = Self::validate_timeline_guides(&req.timeline_guides)?;
-            extra_params["timeline_guides"] = json!(guides);
-            extra_params["timeline_guide_quality"] = json!("lossless");
-        }
+        let validated_guides = if !req.timeline_guides.is_empty() {
+            Some(Self::validate_timeline_guides(&req.timeline_guides)?)
+        } else {
+            None
+        };
 
         let steps = Self::effective_steps(&model_name, self.default_steps);
         if steps != self.default_steps {
@@ -752,11 +779,18 @@ impl MinimaxOmniClient {
             .text("flow_shift", format!("{:.2}", self.default_flow_shift))
             .text("extra_params", extra_params.to_string());
 
+        if let Some(guides) = validated_guides {
+            form = form
+                .text("timeline_guides", serde_json::to_string(&guides)?)
+                .text("quality", "lossless");
+        }
+
         if let Some(seed) = req.seed {
             form = form.text("seed", seed.to_string());
         }
 
-        if let Some(ctrl) = &req.control {
+        if let (Some(ctrl), Some(wire_type)) = (&req.control, h3_ctrl_type) {
+            form = form.text("control_type", wire_type);
             form = self
                 .attach_control_parts(form, ctrl, width, height, Some(f64::from(duration)))
                 .await?;
