@@ -34,7 +34,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/buckster123/Imaginarium-RS"
 authors = ["Andre <buckster123>"]
-rust-version = "1.85"
+rust-version = "1.87"
 
 [workspace.dependencies]
 audio-core = { path = "crates/audio-core", version = "0.1.0" }
@@ -87,6 +87,8 @@ mi-plaits-dsp = { git = "https://github.com/sourcebox/mi-plaits-dsp-rs", rev = "
 clack-host = "0.2"
 clack-extensions = { version = "0.2", features = ["clack-host", "params", "state", "audio-ports", "note-ports"] }
 rayon = "1"
+nam-rs = "0.5.1"
+fft-convolver = "0.4.0"
 
 [profile.release]
 lto = "thin"

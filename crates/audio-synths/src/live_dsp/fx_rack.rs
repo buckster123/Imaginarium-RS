@@ -85,6 +85,8 @@ pub fn build_fx_from_slot(slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn Tra
         }
         "tp_limiter" | "true_peak_limiter" | "brickwall_limiter" | "dynamic_eq3"
         | "multiband_dyn_eq" | "dyn_eq" => crate::fx::build_mastering_fx(slot, sample_rate),
+        "nam_capture" | "nam" => crate::fx::build_nam_fx(slot, sample_rate),
+        "ir_convolver" | "convolver" | "ir" => crate::fx::build_convolver_fx(slot, sample_rate),
         "chorus" => {
             let mix = slot
                 .params

@@ -480,6 +480,7 @@ fn phase4_exit_gate_live_dsp_macro24_preset_morph_and_sidechain_ducking() {
                     kind: "sidechain_comp".into(),
                     bypassed: false,
                     sidechain_source: Some("kick".into()),
+                    asset_path: None,
                     params: [
                         ("threshold_db".into(), -28.0),
                         ("ratio".into(), 12.0),
@@ -1453,6 +1454,7 @@ fn mk1_1_intonation_mir_chimera_lock_valhalla_reverb_and_tape_glue() {
             kind: "reverb".into(),
             bypassed: false,
             sidechain_source: None,
+            asset_path: None,
             params: rev_params,
         },
         CANONICAL_SAMPLE_RATE,
@@ -1464,6 +1466,7 @@ fn mk1_1_intonation_mir_chimera_lock_valhalla_reverb_and_tape_glue() {
             kind: "tape_glue".into(),
             bypassed: false,
             sidechain_source: None,
+            asset_path: None,
             params: BTreeMap::new(),
         },
         CANONICAL_SAMPLE_RATE,
@@ -1513,6 +1516,7 @@ fn mk1_2_studio_mastering_eq3_air_exciter_and_reference_calibration() {
             kind: "master_bus".into(),
             bypassed: false,
             sidechain_source: None,
+            asset_path: None,
             params,
         },
         CANONICAL_SAMPLE_RATE,
@@ -1757,6 +1761,7 @@ fn milestone1_adaa_oversampling_zdf_svf_drift_and_airwindows_gate() {
         kind: kind.into(),
         bypassed: false,
         sidechain_source: None,
+        asset_path: None,
         params: BTreeMap::new(),
     };
     for kind in [
@@ -1866,6 +1871,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
         kind: "sidechain_comp".into(),
         bypassed: false,
         sidechain_source: None,
+        asset_path: None,
         params: sc_params,
     };
     let n_sc = 4800usize;
@@ -1899,6 +1905,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
             kind: "dynamic_eq3".into(),
             bypassed: false,
             sidechain_source: None,
+            asset_path: None,
             params: BTreeMap::from([
                 ("b1_hz".into(), 280.0),
                 ("b1_thresh_db".into(), -20.0),
@@ -1915,6 +1922,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
             kind: "dynamic_eq3".into(),
             bypassed: false,
             sidechain_source: None,
+            asset_path: None,
             params: BTreeMap::from([
                 ("b1_hz".into(), 280.0),
                 ("b1_thresh_db".into(), -20.0),
@@ -2064,6 +2072,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
                     kind: "aw_galactic".into(),
                     bypassed: false,
                     sidechain_source: None,
+                    asset_path: None,
                     params: BTreeMap::from([("mix".into(), 1.0), ("replace".into(), 0.6)]),
                 }],
             },
@@ -2080,6 +2089,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
                     kind: "delay".into(),
                     bypassed: false,
                     sidechain_source: None,
+                    asset_path: None,
                     params: BTreeMap::from([
                         ("bpm".into(), 128.0),
                         ("sync_beats".into(), 0.75),
@@ -2125,6 +2135,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
                 kind: "lowpass".into(),
                 bypassed: false,
                 sidechain_source: None,
+                asset_path: None,
                 params: BTreeMap::from([("cutoff_hz".into(), 600.0), ("q".into(), 1.2)]),
             },
         },
@@ -2153,6 +2164,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
                 kind: "dynamic_eq3".into(),
                 bypassed: false,
                 sidechain_source: None,
+                asset_path: None,
                 params: BTreeMap::new(),
             },
         },
@@ -2162,6 +2174,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
                 kind: "aw_totape".into(),
                 bypassed: false,
                 sidechain_source: None,
+                asset_path: None,
                 params: BTreeMap::from([("drive".into(), 0.25)]),
             },
         },
@@ -2171,6 +2184,7 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
                 kind: "tp_limiter".into(),
                 bypassed: false,
                 sidechain_source: None,
+                asset_path: None,
                 params: BTreeMap::from([
                     ("drive_db".into(), 8.0),
                     ("ceiling_dbtp".into(), -1.0),
@@ -2215,4 +2229,238 @@ fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
         CalibrationMetadata::default(),
     );
     assert!(cmp.deltas.lufs_delta_db > 2.0);
+}
+
+/// Milestone 3 Neural Hardware (`nam-rs`) + Zero-Latency IR Convolution (`fft-convolver`) +
+/// User Asset Firewall (`asset_provenance`) Gate:
+/// 1. Dual-mono `NamCaptureFx` at 48 kHz native AND automatic 48 kHz <-> 44.1 kHz resampling guard
+///    preserving sine frequency + 15 Hz DC blocker + `includes_cab()` / loudness metadata.
+/// 2. `IrConvolverFx` exact 0-sample impulse alignment on BOTH `FFTConvolver` (<16k) and
+///    `TwoStageFFTConvolver` (>=16k), `.wav` loading + 44.1->48 kHz IR resampling + Abbey Road HP/LP.
+/// 3. `AudioProject::collect_asset_provenance` & `is_pure_builtin()` User Asset Firewall audit.
+#[test]
+fn milestone3_nam_capture_ir_convolver_and_provenance_gate() {
+    use audio_core::{apply_command, Actor, AudioCommand, AudioProject, FxSlot, TrackFx};
+    use audio_synths::{
+        build_fx_from_slot, inspect_nam_model, ConvolverEngineKind, IrConvolverFx, NamCaptureFx,
+    };
+    use nam_rs::NamModel;
+    use std::collections::BTreeMap;
+
+    let sr = CANONICAL_SAMPLE_RATE; // 48_000
+
+    // 1. Native 48 kHz WaveNet NAM capture (with DC bias + amp-head metadata `includes_cab = false`)
+    let nam_48k_json = r#"{
+        "version": "0.5.4",
+        "architecture": "WaveNet",
+        "sample_rate": 48000.0,
+        "metadata": {
+            "gear_type": "amp",
+            "loudness": -18.0
+        },
+        "config": {
+            "layers": [{
+                "input_size": 1, "condition_size": 1, "channels": 1, "head_size": 1,
+                "kernel_size": 1, "dilations": [1], "activation": "Tanh",
+                "gated": false, "head_bias": false
+            }],
+            "head": null,
+            "head_scale": 1.0
+        },
+        "weights": [1.0, 2.0, 0.35, 0.0, 1.0, 0.25, 1.0, 1.0]
+    }"#;
+    let nam_48k = NamModel::from_json_str(nam_48k_json).expect("parse 48k NAM");
+    let meta_48k = inspect_nam_model(&nam_48k).expect("inspect 48k NAM");
+    assert_eq!(meta_48k.expected_sample_rate, 48_000.0);
+    assert_eq!(meta_48k.includes_cab, Some(false));
+    assert!(!meta_48k.is_slimmable);
+
+    let mut fx_48k = NamCaptureFx::from_nam_model(&nam_48k, sr, &BTreeMap::new()).unwrap();
+    assert!(!fx_48k.is_resampling());
+    let n = 4800usize;
+    let mut l48: Vec<f32> = (0..n)
+        .map(|i| (std::f64::consts::TAU * 440.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.4)
+        .collect();
+    let mut r48 = l48.clone();
+    fx_48k.process_in_place(&mut l48, &mut r48, None);
+    assert!(l48.iter().all(|x| x.is_finite()) && r48.iter().all(|x| x.is_finite()));
+    let dc_tail: f32 = l48[2400..].iter().sum::<f32>() / 2400.0;
+    assert!(
+        dc_tail.abs() < 0.02,
+        "15 Hz DC blocker should strip NAM bias offset (dc={dc_tail:.5})"
+    );
+    let rms_48 = (l48[2400..].iter().map(|x| x * x).sum::<f32>() / 2400.0).sqrt();
+    assert!(
+        rms_48 > 0.05,
+        "NAM output should carry audio energy (rms={rms_48:.4})"
+    );
+
+    // 2. 44.1 kHz NAM capture running in 48 kHz Audio Forge -> automatic sample-rate guard!
+    let nam_44k_json = r#"{
+        "version": "0.5.4",
+        "architecture": "WaveNet",
+        "sample_rate": 44100.0,
+        "metadata": {
+            "gear_type": "full_rig",
+            "loudness": -18.0
+        },
+        "config": {
+            "layers": [{
+                "input_size": 1, "condition_size": 1, "channels": 1, "head_size": 1,
+                "kernel_size": 1, "dilations": [1], "activation": "Tanh",
+                "gated": false, "head_bias": false
+            }],
+            "head": null,
+            "head_scale": 1.0
+        },
+        "weights": [1.0, 1.5, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+    }"#;
+    let nam_44k = NamModel::from_json_str(nam_44k_json).expect("parse 44.1k NAM");
+    assert_eq!(nam_44k.includes_cab(), Some(true));
+    let mut fx_44k = NamCaptureFx::from_nam_model(&nam_44k, sr, &BTreeMap::new()).unwrap();
+    assert!(
+        fx_44k.is_resampling(),
+        "44.1 kHz NAM in 48 kHz host must activate automatic resampling guard"
+    );
+    let mut l44: Vec<f32> = (0..9600)
+        .map(|i| (std::f64::consts::TAU * 880.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.35)
+        .collect();
+    let mut r44 = l44.clone();
+    fx_44k.process_in_place(&mut l44, &mut r44, None);
+    assert!(l44.iter().all(|x| x.is_finite()) && r44.iter().all(|x| x.is_finite()));
+    let rms_44 = (l44[2400..].iter().map(|x| x * x).sum::<f32>() / 7200.0).sqrt();
+    assert!(
+        rms_44 > 0.05,
+        "44.1k<->48k resampled NAM output must remain strong & clean (rms={rms_44:.4})"
+    );
+
+    // 3. IrConvolverFx: exact 0-sample impulse alignment on BOTH Uniform (<16k) & TwoStage (>=16k)
+    let short_dirac = vec![1.0f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let mut conv_short =
+        IrConvolverFx::from_ir_buffers(&short_dirac, &short_dirac, sr, sr, &BTreeMap::new())
+            .unwrap();
+    assert_eq!(conv_short.engine_kind(), ConvolverEngineKind::Uniform);
+    let mut imp_l = vec![0.0f32; 512];
+    imp_l[0] = 0.8;
+    let mut imp_r = imp_l.clone();
+    conv_short.process_in_place(&mut imp_l, &mut imp_r, None);
+    assert!(
+        (imp_l[0] - 0.8).abs() < 1e-4 && imp_l[1..].iter().all(|x| x.abs() < 1e-4),
+        "Uniform FFTConvolver must have exact 0-sample impulse alignment (out[0]={})",
+        imp_l[0]
+    );
+
+    let mut long_dirac = vec![0.0f32; 20_000];
+    long_dirac[0] = 1.0;
+    let mut conv_long =
+        IrConvolverFx::from_ir_buffers(&long_dirac, &long_dirac, sr, sr, &BTreeMap::new()).unwrap();
+    assert_eq!(conv_long.engine_kind(), ConvolverEngineKind::TwoStage);
+    let mut imp2_l = vec![0.0f32; 512];
+    imp2_l[0] = 0.75;
+    let mut imp2_r = imp2_l.clone();
+    conv_long.process_in_place(&mut imp2_l, &mut imp2_r, None);
+    assert!(
+        (imp2_l[0] - 0.75).abs() < 1e-4 && imp2_l[1..].iter().all(|x| x.abs() < 1e-4),
+        "TwoStageFFTConvolver must have exact 0-sample impulse alignment (out[0]={})",
+        imp2_l[0]
+    );
+
+    // 4. Write real 44.1 kHz WAV IR + .nam file to temp dir and test FxSlot loading + User Asset Firewall
+    let tmp_dir = std::env::temp_dir().join(format!("m3-nam-ir-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+    let ir_wav_path = tmp_dir.join("room_44k.wav");
+    {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&ir_wav_path, spec).unwrap();
+        for i in 0..4410usize {
+            let v = if i == 0 {
+                0.7f32
+            } else {
+                (-(i as f32) / 600.0).exp() * 0.05 * ((i as f32 * 0.37).sin())
+            };
+            w.write_sample(v).unwrap();
+            w.write_sample(v * 0.9).unwrap();
+        }
+        w.finalize().unwrap();
+    }
+    let nam_path = tmp_dir.join("amp.nam");
+    std::fs::write(&nam_path, nam_48k_json).unwrap();
+
+    let mut ir_fx = build_fx_from_slot(
+        &FxSlot {
+            id: "ir1".into(),
+            kind: "ir_convolver".into(),
+            bypassed: false,
+            sidechain_source: None,
+            asset_path: Some(ir_wav_path.to_string_lossy().into_owned()),
+            params: BTreeMap::from([
+                ("hp_hz".into(), 250.0),
+                ("lp_hz".into(), 6500.0),
+                ("decay_trim_ms".into(), 80.0),
+                ("stereo_width".into(), 1.3),
+                ("wet_dry".into(), 0.5),
+            ]),
+        },
+        sr,
+    )
+    .expect("load 44.1k IR wav via build_fx_from_slot");
+    let mut test_l = vec![0.0f32; 2048];
+    test_l[0] = 0.9;
+    let mut test_r = test_l.clone();
+    ir_fx.process_in_place(&mut test_l, &mut test_r, None);
+    assert!(test_l.iter().all(|x| x.is_finite()) && test_r.iter().all(|x| x.is_finite()));
+    let ir_tail_rms = (test_l[64..512].iter().map(|x| x * x).sum::<f32>() / 448.0).sqrt();
+    assert!(
+        ir_tail_rms > 0.002,
+        "resampled IR WAV should produce audible tail"
+    );
+
+    // 5. User Asset Firewall (`collect_asset_provenance` & `is_pure_builtin`)
+    let mut proj = AudioProject::new("m3_prov", "M3 Provenance", 124.0, 77);
+    apply_command(
+        &mut proj,
+        Actor::Agent,
+        AudioCommand::UpsertMasterFx {
+            slot: FxSlot {
+                id: "plate".into(),
+                kind: "ir_convolver".into(),
+                bypassed: false,
+                sidechain_source: None,
+                asset_path: Some("builtin:plate".into()),
+                params: BTreeMap::new(),
+            },
+        },
+    )
+    .unwrap();
+    assert!(
+        proj.is_pure_builtin(),
+        "builtin:plate IR should remain 100% Built-in Pure-Rust"
+    );
+
+    apply_command(
+        &mut proj,
+        Actor::Agent,
+        AudioCommand::UpsertMasterFx {
+            slot: FxSlot {
+                id: "ext_nam".into(),
+                kind: "nam_capture".into(),
+                bypassed: false,
+                sidechain_source: None,
+                asset_path: Some(nam_path.to_string_lossy().into_owned()),
+                params: BTreeMap::new(),
+            },
+        },
+    )
+    .unwrap();
+    assert!(!proj.is_pure_builtin());
+    let prov = proj.collect_asset_provenance();
+    assert_eq!(prov.len(), 1);
+    assert_eq!(prov[0].kind, "nam_capture");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
