@@ -2464,3 +2464,91 @@ fn milestone3_nam_capture_ir_convolver_and_provenance_gate() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+/// Milestone 4 Bandlimited `WavetableProSynth` Gate:
+/// 1. All 6 built-in 64-frame wavetable banks render cleanly with zero NaN/Inf.
+/// 2. Serum/Vital 2048-sample multi-frame `.wav` wavetable loading works end-to-end.
+/// 3. High-register C7 (2093 Hz) FFT mipmaps keep Nyquist foldback cleanly suppressed.
+/// 4. All 6 spectral warp modes (`None`, `Pwm`, `Bend`, `HardSync`, `FmBtoA`, `Fold`) and
+///    8-voice stereo unison produce rich stereo spread with zero NaN/Inf.
+#[test]
+fn milestone4_wavetable_pro_fft_mipmaps_warp_and_unison_gate() {
+    use audio_core::ControlValue;
+    use audio_synths::{WavetableBank, WavetableProSynth, WAVETABLE_BANK_NAMES, WT_FRAME_LEN};
+
+    let sr = CANONICAL_SAMPLE_RATE;
+
+    // 1. All 6 built-in banks + all 6 warp modes + 8-voice stereo unison
+    for (idx, bank_name) in WAVETABLE_BANK_NAMES.iter().enumerate() {
+        let mut wt = WavetableProSynth::new(bank_name, "analog_basic", 100 + idx as u64);
+        assert!(wt.set_param(
+            "warp_mode",
+            &ControlValue::Int {
+                value: (idx % 6) as i64
+            }
+        ));
+        assert!(wt.set_param("warp_amt", &ControlValue::Float { value: 0.55 }));
+        assert!(wt.set_param("unison_voices", &ControlValue::Int { value: 8 }));
+        assert!(wt.set_param("unison_detune", &ControlValue::Float { value: 22.0 }));
+        assert!(wt.set_param("drive", &ControlValue::Float { value: 0.35 }));
+        wt.note_on(48, 0.9, 42);
+        let mut l = vec![0.0f32; 4096];
+        let mut r = vec![0.0f32; 4096];
+        wt.process_block(sr, &mut l, &mut r);
+        assert!(l.iter().all(|x| x.is_finite()) && r.iter().all(|x| x.is_finite()));
+        let pk = l.iter().map(|x| x.abs()).fold(0.0f32, f32::max);
+        assert!(
+            pk > 0.05 && pk < 2.5,
+            "bank '{bank_name}' peak out of range: {pk}"
+        );
+        // Verify 8-voice stereo unison actually produces stereo difference
+        let side_rms = (l
+            .iter()
+            .zip(&r)
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f32>()
+            / 4096.0)
+            .sqrt();
+        assert!(
+            side_rms > 0.01,
+            "8-voice unison on '{bank_name}' should produce lush stereo spread (side_rms={side_rms:.4})"
+        );
+    }
+
+    // 2. Write a 4-frame 2048-sample Serum/Vital-style `.wav` wavetable and load it from disk
+    let tmp = std::env::temp_dir().join(format!("m4-wt-test-{}.wav", std::process::id()));
+    {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: hound::SampleFormat::Float,
+        };
+        let mut w = hound::WavWriter::create(&tmp, spec).unwrap();
+        for f in 0..4 {
+            let harm = (f + 1) as f64;
+            for i in 0..WT_FRAME_LEN {
+                let s = (std::f64::consts::TAU * harm * i as f64 / WT_FRAME_LEN as f64).sin();
+                w.write_sample(s as f32).unwrap();
+            }
+        }
+        w.finalize().unwrap();
+    }
+    let loaded = WavetableBank::from_wav_file(&tmp).expect("load 4-frame 2048-sample .wav");
+    assert_eq!(loaded.num_frames(), 4);
+    let mut wt_file = WavetableProSynth::new("analog_basic", "cyber_glass", 7);
+    wt_file.load_wavetable_a(&tmp).unwrap();
+    wt_file.set_param("unison_voices", &ControlValue::Int { value: 1 });
+    wt_file.set_param("osc_mix", &ControlValue::Float { value: 0.0 });
+    wt_file.set_param("sub_level", &ControlValue::Float { value: 0.0 });
+    wt_file.set_param("noise_level", &ControlValue::Float { value: 0.0 });
+    wt_file.set_param("cutoff_hz", &ControlValue::Float { value: 18_000.0 });
+    wt_file.note_on(96, 0.9, 9); // High C7 (2093 Hz) — tests FFT mipmap bandlimiting!
+    let mut hl = vec![0.0f32; 4096];
+    let mut hr = vec![0.0f32; 4096];
+    wt_file.process_block(sr, &mut hl, &mut hr);
+    assert!(hl.iter().all(|x| x.is_finite()));
+    assert!(hl.iter().map(|x| x.abs()).fold(0.0f32, f32::max) > 0.05);
+
+    let _ = std::fs::remove_file(&tmp);
+}

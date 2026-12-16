@@ -214,6 +214,14 @@ struct SamplerVoice {
     loop_enabled: bool,
     loop_start: usize,
     loop_end: usize,
+    cutoff_hz: f32,
+    slice_attack_s: f32,
+    slice_decay_s: f32,
+    elapsed_samples: usize,
+    lp_l1: f32,
+    lp_l2: f32,
+    lp_r1: f32,
+    lp_r2: f32,
     env: EnvState,
     age: u64,
 }
@@ -235,6 +243,14 @@ impl SamplerVoice {
             loop_enabled: false,
             loop_start: 0,
             loop_end: 0,
+            cutoff_hz: 0.0,
+            slice_attack_s: 0.0,
+            slice_decay_s: 0.0,
+            elapsed_samples: 0,
+            lp_l1: 0.0,
+            lp_l2: 0.0,
+            lp_r1: 0.0,
+            lp_r2: 0.0,
             env: EnvState::new(),
             age: 0,
         }
@@ -422,6 +438,14 @@ impl UniversalSynth for SamplerSynth {
                 loop_enabled: false,
                 loop_start: start,
                 loop_end: end,
+                cutoff_hz: pad.cutoff_hz,
+                slice_attack_s: pad.attack_s.max(0.0),
+                slice_decay_s: pad.decay_s.max(0.0),
+                elapsed_samples: 0,
+                lp_l1: 0.0,
+                lp_l2: 0.0,
+                lp_r1: 0.0,
+                lp_r2: 0.0,
                 env,
                 age,
             };
@@ -461,6 +485,14 @@ impl UniversalSynth for SamplerSynth {
                 loop_enabled,
                 loop_start,
                 loop_end,
+                cutoff_hz: 0.0,
+                slice_attack_s: 0.0,
+                slice_decay_s: 0.0,
+                elapsed_samples: 0,
+                lp_l1: 0.0,
+                lp_l2: 0.0,
+                lp_r1: 0.0,
+                lp_r2: 0.0,
                 env,
                 age,
             };
@@ -510,9 +542,34 @@ impl UniversalSynth for SamplerSynth {
                     v.active = false;
                     continue;
                 }
-                let sl = sample_cubic(&self.sample.left, v.pos);
-                let sr_s = sample_cubic(&self.sample.right, v.pos);
-                let amp = env_val * v.velocity * v.gain;
+                let mut sl = sample_cubic(&self.sample.left, v.pos);
+                let mut sr_s = sample_cubic(&self.sample.right, v.pos);
+                // Optional per-slice 2-pole warm low-pass filter
+                if v.cutoff_hz >= 40.0 && v.cutoff_hz < sr * 0.45 {
+                    let a = (1.0 - (-std::f32::consts::TAU * v.cutoff_hz / sr).exp())
+                        .clamp(0.005, 0.99);
+                    v.lp_l1 += a * (sl - v.lp_l1);
+                    v.lp_l2 += a * (v.lp_l1 - v.lp_l2);
+                    v.lp_r1 += a * (sr_s - v.lp_r1);
+                    v.lp_r2 += a * (v.lp_r1 - v.lp_r2);
+                    sl = v.lp_l2;
+                    sr_s = v.lp_r2;
+                }
+                // Optional per-slice attack / decay envelope shaping
+                let mut slice_env = 1.0f32;
+                let t_s = v.elapsed_samples as f32 / sr;
+                if v.slice_attack_s > 0.0002 && t_s < v.slice_attack_s {
+                    slice_env *= (t_s / v.slice_attack_s).clamp(0.0, 1.0);
+                }
+                if v.slice_decay_s > 0.002 {
+                    let dec = (-t_s / v.slice_decay_s).exp();
+                    slice_env *= dec;
+                    if dec < 1e-4 {
+                        v.active = false;
+                    }
+                }
+                v.elapsed_samples = v.elapsed_samples.saturating_add(1);
+                let amp = env_val * slice_env * v.velocity * v.gain;
                 let (pl, pr) = equal_power_pan(v.pan);
                 sum_l += sl * amp * pl;
                 sum_r += sr_s * amp * pr;

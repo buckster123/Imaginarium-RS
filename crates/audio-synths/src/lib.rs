@@ -20,7 +20,8 @@ use serde::{Deserialize, Serialize};
 pub use classic::{
     get_fm6op_preset, get_forge37_preset, list_forge37_presets, morph_forge37_presets,
     parse_syx_bank, AcidDiodeSynth, CircuitDrumsSynth, Fm6OpPatch, Fm6OpSynth, Forge37Params,
-    Forge37PresetInfo, Forge37Synth, JunoBbdSynth, PhaseWarpSynth, FM6OP_PRESET_NAMES,
+    Forge37PresetInfo, Forge37Synth, JunoBbdSynth, PhaseWarpSynth, WarpMode, WavetableBank,
+    WavetableProSynth, FM6OP_PRESET_NAMES, WAVETABLE_BANK_NAMES, WT_FRAME_LEN,
 };
 pub use fx::{
     build_airwindows_fx, build_convolver_fx, build_mastering_fx, build_nam_fx, inspect_nam_file,
@@ -110,6 +111,14 @@ pub fn list_synth_models() -> Vec<SynthModelInfo> {
             max_polyphony: 8,
             preset_count: 0,
             description: "8-voice polyphonic DCO (saw + PWM + sub-octave + noise) into HPF, 4-pole OTA LPF, and dual-LFO bucket-brigade stereo chorus.".into(),
+        },
+        SynthModelInfo {
+            model_id: "wavetable_pro".into(),
+            display_name: "Wavetable-Pro Dual Bandlimited Synth".into(),
+            category: "wavetable".into(),
+            max_polyphony: 8,
+            preset_count: WAVETABLE_BANK_NAMES.len(),
+            description: "8-voice dual-oscillator FFT-mipmapped wavetable synthesizer (loads 2048-sample Serum/Vital .wav tables + 6 built-in 64-frame banks, PWM/Bend/HardSync/FM/Fold warp, 8-voice stereo unison, Cytomic ZDF SVF, ADAA1 drive, 3x MSEG + 2x LFO).".into(),
         },
         SynthModelInfo {
             model_id: "macro24".into(),
@@ -235,6 +244,9 @@ pub fn inspect_synth_manifest(model_id: &str) -> Option<InstrumentManifest> {
         "fm_6op" => Some(Fm6OpSynth::new(Fm6OpPatch::default()).manifest()),
         "phase_warp" => Some(PhaseWarpSynth::new().manifest()),
         "juno_bbd" | "poly_bbd" => Some(JunoBbdSynth::new(42).manifest()),
+        "wavetable_pro" | "wt_pro" => {
+            Some(WavetableProSynth::new("analog_basic", "neuro_reese", 42).manifest())
+        }
         "macro24" => Some(MacroSynth24::new(0).manifest()),
         "hyper_matrix" => Some(HyperMatrixSynth::new(HyperMatrixGenome::default(), 42).manifest()),
         "partial_flock" => Some(PartialFlockSynth::new(42).manifest()),
@@ -322,6 +334,36 @@ impl AudioPluginFactory for BuiltinSynthFactory {
                             let _ = synth.set_param(k, &ControlValue::Float { value: v });
                         }
                         Ok(Box::new(synth))
+                    }
+                    "wavetable_pro" | "wt_pro" => {
+                        let bank_spec = preset.as_deref().unwrap_or("neuro_reese");
+                        let init: anyhow::Result<WavetableProSynth> =
+                            if bank_spec.to_ascii_lowercase().ends_with(".wav") {
+                                let p = PathBuf::from(bank_spec);
+                                let full = if p.is_absolute() {
+                                    p
+                                } else {
+                                    project_dir.join(p)
+                                };
+                                let mut s = WavetableProSynth::new(
+                                    "analog_basic",
+                                    "cyber_glass",
+                                    project.project_seed,
+                                );
+                                s.load_wavetable_a(&full).map(|()| s)
+                            } else {
+                                Ok(WavetableProSynth::new(
+                                    bank_spec,
+                                    "cyber_glass",
+                                    project.project_seed,
+                                ))
+                            };
+                        init.map(|mut synth| {
+                            for (k, &v) in params {
+                                let _ = synth.set_param(k, &ControlValue::Float { value: v });
+                            }
+                            Box::new(synth) as Box<dyn UniversalSynth>
+                        })
                     }
                     "macro24" => {
                         let eng = preset

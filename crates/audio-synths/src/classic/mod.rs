@@ -13,6 +13,7 @@ pub mod forge37;
 pub mod forge37_presets;
 pub mod juno_bbd;
 pub mod phase_warp;
+pub mod wavetable_pro;
 
 pub use acid_diode::AcidDiodeSynth;
 pub use circuit_drums::CircuitDrumsSynth;
@@ -23,3 +24,6 @@ pub use forge37_presets::{
 };
 pub use juno_bbd::JunoBbdSynth;
 pub use phase_warp::PhaseWarpSynth;
+pub use wavetable_pro::{
+    WarpMode, WavetableBank, WavetableProSynth, WAVETABLE_BANK_NAMES, WT_FRAME_LEN,
+};

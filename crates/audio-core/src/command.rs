@@ -598,6 +598,7 @@ fn apply_canonical_param(
                     SoundSource::NativeSynth { params, .. }
                     | SoundSource::LiveDsp { params, .. }
                     | SoundSource::SoundFont { params, .. }
+                    | SoundSource::SfzInstrument { params, .. }
                     | SoundSource::ClapPlugin { params, .. } => {
                         params.insert(key, value);
                         return Ok(());
