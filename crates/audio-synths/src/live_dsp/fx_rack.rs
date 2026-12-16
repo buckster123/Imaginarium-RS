@@ -83,6 +83,8 @@ pub fn build_fx_from_slot(slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn Tra
         | "density" | "aw_purest_drive" | "purest_drive" | "aw_galactic" | "galactic" => {
             crate::fx::build_airwindows_fx(slot, sample_rate)
         }
+        "tp_limiter" | "true_peak_limiter" | "brickwall_limiter" | "dynamic_eq3"
+        | "multiband_dyn_eq" | "dyn_eq" => crate::fx::build_mastering_fx(slot, sample_rate),
         "chorus" => {
             let mix = slot
                 .params
@@ -378,9 +380,8 @@ impl TrackFx for DualMonoFundspFx {
     }
 }
 
-/// Latency-aligned Sidechain / Bus Compressor with lookahead RMS/peak detector.
-/// When a `sidechain` key buffer (e.g. `"kick"`) is supplied by `audio-core`'s renderer,
-/// ducks the target track cleanly with exact attack/release envelope shaping!
+/// Latency-aligned Sidechain / Bus Compressor with lookahead RMS/peak detector
+/// and optional `sidechain_hp_hz` detector high-pass filter so sub-rumble doesn't falsely pump.
 struct SidechainCompressorFx {
     threshold_db: f32,
     ratio: f32,
@@ -388,6 +389,9 @@ struct SidechainCompressorFx {
     release_coeff: f32,
     max_duck_db: f32,
     lookahead_frames: usize,
+    sidechain_hp_hz: f64,
+    sc_hp_l: crate::primitives::ZdfSvf,
+    sc_hp_r: crate::primitives::ZdfSvf,
     env_lin: f32,
 }
 
@@ -430,6 +434,19 @@ impl SidechainCompressorFx {
             .copied()
             .unwrap_or(1.5)
             .clamp(0.0, 15.0) as f32;
+        let sidechain_hp_hz = slot
+            .params
+            .get("sidechain_hp_hz")
+            .copied()
+            .unwrap_or(0.0)
+            .clamp(0.0, 1200.0);
+
+        let mut sc_hp_l = crate::primitives::ZdfSvf::new(f64::from(sr));
+        let mut sc_hp_r = crate::primitives::ZdfSvf::new(f64::from(sr));
+        if sidechain_hp_hz >= 15.0 {
+            sc_hp_l.set_params(sidechain_hp_hz, 0.29);
+            sc_hp_r.set_params(sidechain_hp_hz, 0.29);
+        }
 
         Self {
             threshold_db,
@@ -438,6 +455,9 @@ impl SidechainCompressorFx {
             release_coeff: (-1.0 / (release_ms * 0.001 * sr)).exp(),
             max_duck_db,
             lookahead_frames: (lookahead_ms * 0.001 * sr).round() as usize,
+            sidechain_hp_hz,
+            sc_hp_l,
+            sc_hp_r,
             env_lin: 0.0,
         }
     }
@@ -452,18 +472,29 @@ impl TrackFx for SidechainCompressorFx {
     ) {
         let n = left.len().min(right.len());
         let sc_len = sidechain.map(|(l, r)| l.len().min(r.len())).unwrap_or(0);
+        let use_hp = self.sidechain_hp_hz >= 15.0;
 
         for i in 0..n {
             // Latency-aligned lookahead key lookup (zero phase lag on target track!)
-            let key = if let Some((sl, sr)) = sidechain {
+            let (raw_kl, raw_kr) = if let Some((sl, sr)) = sidechain {
                 if sc_len > 0 {
                     let idx = (i + self.lookahead_frames).min(sc_len - 1);
-                    sl[idx].abs().max(sr[idx].abs())
+                    (sl[idx], sr[idx])
                 } else {
-                    0.0
+                    (0.0, 0.0)
                 }
             } else {
-                left[i].abs().max(right[i].abs())
+                (left[i], right[i])
+            };
+
+            let key = if use_hp {
+                self.sc_hp_l.set_params(self.sidechain_hp_hz, 0.29);
+                self.sc_hp_r.set_params(self.sidechain_hp_hz, 0.29);
+                let hl = self.sc_hp_l.process_all(f64::from(raw_kl)).high as f32;
+                let hr = self.sc_hp_r.process_all(f64::from(raw_kr)).high as f32;
+                hl.abs().max(hr.abs())
+            } else {
+                raw_kl.abs().max(raw_kr.abs())
             };
 
             if key > self.env_lin {
@@ -488,6 +519,20 @@ impl TrackFx for SidechainCompressorFx {
             right[i] *= gain;
         }
     }
+
+    fn set_param(&mut self, param_id: &str, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match param_id {
+            "threshold_db" => self.threshold_db = value.clamp(-60.0, -1.0) as f32,
+            "ratio" => self.ratio = value.clamp(1.0, 20.0) as f32,
+            "max_duck_db" => self.max_duck_db = value.clamp(1.0, 48.0) as f32,
+            "sidechain_hp_hz" => self.sidechain_hp_hz = value.clamp(0.0, 1200.0),
+            _ => return false,
+        }
+        true
+    }
 }
 
 struct StereoDelayFx {
@@ -497,28 +542,70 @@ struct StereoDelayFx {
     pos_r: usize,
     feedback: f32,
     mix: f32,
+    hp_a: f32,
+    lp_a: f32,
+    hp_l: f32,
+    hp_r: f32,
+    lp_l: f32,
+    lp_r: f32,
+    use_dub_filter: bool,
 }
 
 impl StereoDelayFx {
     fn new(slot: &FxSlot, sample_rate: u32) -> Self {
+        let sr = f64::from(sample_rate.max(8_000));
+        let (default_l_ms, default_r_ms) = if let Some(sync_beats) = slot.params.get("sync_beats") {
+            let bpm = slot
+                .params
+                .get("bpm")
+                .copied()
+                .unwrap_or(128.0)
+                .clamp(30.0, 300.0);
+            let beat_ms = 60_000.0 / bpm;
+            let l_ms = (sync_beats.clamp(0.0625, 4.0) * beat_ms).clamp(10.0, 2000.0);
+            let r_beats = slot
+                .params
+                .get("sync_r_beats")
+                .copied()
+                .unwrap_or(*sync_beats * 0.6667);
+            let r_ms = (r_beats.clamp(0.0625, 4.0) * beat_ms).clamp(10.0, 2000.0);
+            (l_ms, r_ms)
+        } else {
+            (280.0, 350.0)
+        };
         let time_l_ms = slot
             .params
             .get("time_ms")
             .copied()
-            .unwrap_or(280.0)
-            .clamp(10.0, 1500.0);
+            .unwrap_or(default_l_ms)
+            .clamp(10.0, 2000.0);
         let time_r_ms = slot
             .params
             .get("time_r_ms")
             .copied()
-            .unwrap_or(time_l_ms * 1.25)
-            .clamp(10.0, 1500.0);
-        let len_l = ((time_l_ms * 0.001) * f64::from(sample_rate))
-            .round()
-            .max(16.0) as usize;
-        let len_r = ((time_r_ms * 0.001) * f64::from(sample_rate))
-            .round()
-            .max(16.0) as usize;
+            .unwrap_or(if slot.params.contains_key("time_ms") {
+                time_l_ms * 1.25
+            } else {
+                default_r_ms
+            })
+            .clamp(10.0, 2000.0);
+        let len_l = ((time_l_ms * 0.001) * sr).round().max(16.0) as usize;
+        let len_r = ((time_r_ms * 0.001) * sr).round().max(16.0) as usize;
+        let use_dub_filter = slot.params.contains_key("hp_hz") || slot.params.contains_key("lp_hz");
+        let hp_hz = slot
+            .params
+            .get("hp_hz")
+            .copied()
+            .unwrap_or(160.0)
+            .clamp(20.0, 2000.0);
+        let lp_hz = slot
+            .params
+            .get("lp_hz")
+            .copied()
+            .unwrap_or(5500.0)
+            .clamp(600.0, sr * 0.44);
+        let hp_a = (1.0 - (-std::f64::consts::TAU * hp_hz / sr).exp()).clamp(0.001, 0.8) as f32;
+        let lp_a = (1.0 - (-std::f64::consts::TAU * lp_hz / sr).exp()).clamp(0.01, 0.99) as f32;
         Self {
             buf_l: vec![0.0; len_l],
             buf_r: vec![0.0; len_r],
@@ -536,6 +623,13 @@ impl StereoDelayFx {
                 .copied()
                 .unwrap_or(0.25)
                 .clamp(0.0, 1.0) as f32,
+            hp_a,
+            lp_a,
+            hp_l: 0.0,
+            hp_r: 0.0,
+            lp_l: 0.0,
+            lp_r: 0.0,
+            use_dub_filter,
         }
     }
 }
@@ -548,8 +642,18 @@ impl TrackFx for StereoDelayFx {
         _sidechain: Option<(&[f32], &[f32])>,
     ) {
         for i in 0..left.len().min(right.len()) {
-            let dl = self.buf_l[self.pos_l];
-            let dr = self.buf_r[self.pos_r];
+            let mut dl = self.buf_l[self.pos_l];
+            let mut dr = self.buf_r[self.pos_r];
+            if self.use_dub_filter {
+                self.hp_l += self.hp_a * (dl - self.hp_l);
+                self.hp_r += self.hp_a * (dr - self.hp_r);
+                let hl = dl - self.hp_l;
+                let hr = dr - self.hp_r;
+                self.lp_l += self.lp_a * (hl - self.lp_l);
+                self.lp_r += self.lp_a * (hr - self.lp_r);
+                dl = self.lp_l;
+                dr = self.lp_r;
+            }
             // Ping-pong cross-feed
             self.buf_l[self.pos_l] = (left[i] + dr * self.feedback).clamp(-1.5, 1.5);
             self.buf_r[self.pos_r] = (right[i] + dl * self.feedback).clamp(-1.5, 1.5);
@@ -558,6 +662,18 @@ impl TrackFx for StereoDelayFx {
             left[i] = left[i] * (1.0 - self.mix) + dl * self.mix;
             right[i] = right[i] * (1.0 - self.mix) + dr * self.mix;
         }
+    }
+
+    fn set_param(&mut self, param_id: &str, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match param_id {
+            "feedback" => self.feedback = value.clamp(0.0, 0.92) as f32,
+            "mix" => self.mix = value.clamp(0.0, 1.0) as f32,
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -667,6 +783,18 @@ impl TrackFx for FilterFx {
                 *s = (if self.highpass { x - k * v1 - v2 } else { v2 }) as f32;
             }
         }
+    }
+
+    fn set_param(&mut self, param_id: &str, value: f64) -> bool {
+        if !value.is_finite() {
+            return false;
+        }
+        match param_id {
+            "cutoff_hz" | "cutoff" => self.cutoff_hz = value.clamp(20.0, self.sr * 0.42),
+            "q" | "resonance" => self.q = value.clamp(0.3, 12.0),
+            _ => return false,
+        }
+        true
     }
 }
 

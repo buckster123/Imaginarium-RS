@@ -1795,3 +1795,424 @@ fn blackman_harris(i: usize, n: usize) -> f32 {
     let x = 2.0 * std::f64::consts::PI * i as f64 / (n - 1) as f64;
     (0.35875 - 0.48829 * x.cos() + 0.14128 * (2.0 * x).cos() - 0.01168 * (3.0 * x).cos()) as f32
 }
+
+/// Milestone 2 Studio Mix Engine & Mastering v2 Gate:
+/// 1. `sidechain_comp` `sidechain_hp_hz` rejects 40 Hz sub-rumble while ducking cleanly on 400 Hz punch.
+/// 2. `DynamicEq3Fx` tames hot 280 Hz mud while leaving quiet 280 Hz untouched.
+/// 3. `TruePeakLimiterFx` enforces ITU-R BS.1770-4 `<= -1.0 dBTP` under +8 dB drive (measured by `ebur128-stream`).
+/// 4. Full offline render with Aux Sends/Returns (`aw_galactic` + tempo-synced dub `delay`),
+///    song-level multi-bar `AutomationLane`s (`Linear`/`Exp`/`SCurve`/`Step`), deterministic `GrooveConfig`,
+///    and `master_fx` (`dynamic_eq3` -> `aw_totape` -> `tp_limiter`) verified via `audio_analyze::compare_master_analyses`!
+#[test]
+fn milestone2_mix_engine_sends_automation_groove_and_mastering_gate() {
+    use audio_analyze::{analyze_render_buffers, compare_master_analyses, CalibrationMetadata};
+    use audio_core::{
+        apply_command, eval_automation_curve, render_project_with_buffers, Actor, AudioCommand,
+        AudioProject, AutomationCurve, AutomationLane, AutomationPoint, AuxSend, Bus, FxSlot,
+        GrooveConfig, NoteEvent, Pattern, RenderOptions, SoundSource,
+    };
+    use audio_synths::{build_fx_from_slot, BuiltinSynthFactory};
+    use std::collections::BTreeMap;
+
+    audio_core::register_plugin_factory(Box::new(BuiltinSynthFactory));
+    let sr = CANONICAL_SAMPLE_RATE;
+
+    // 1. Curve math sanity (`Linear`, `Exp`, `SCurve`, `Step`)
+    let pts = vec![
+        AutomationPoint {
+            beat: 0.0,
+            value: 100.0,
+            curve: AutomationCurve::Exp,
+        },
+        AutomationPoint {
+            beat: 4.0,
+            value: 1600.0,
+            curve: AutomationCurve::SCurve,
+        },
+        AutomationPoint {
+            beat: 8.0,
+            value: 400.0,
+            curve: AutomationCurve::Step,
+        },
+        AutomationPoint {
+            beat: 12.0,
+            value: 1200.0,
+            curve: AutomationCurve::Linear,
+        },
+    ];
+    let v_exp = eval_automation_curve(&pts, 2.0).unwrap();
+    assert!(
+        (v_exp - 400.0).abs() < 1.0,
+        "Exp midpoint 100->1600 should be ~400, got {v_exp}"
+    );
+    let v_scurve = eval_automation_curve(&pts, 6.0).unwrap();
+    assert!(
+        (v_scurve - 1000.0).abs() < 1.0,
+        "SCurve midpoint should be 1000, got {v_scurve}"
+    );
+    let v_step = eval_automation_curve(&pts, 11.9).unwrap();
+    assert!(
+        (v_step - 400.0).abs() < 1e-6,
+        "Step should hold 400 until beat 12, got {v_step}"
+    );
+
+    // 2. Sidechain detector HPF (`sidechain_hp_hz = 150.0`): 40 Hz sub key ignored, 400 Hz key ducks!
+    let mut sc_params = BTreeMap::new();
+    sc_params.insert("threshold_db".into(), -18.0);
+    sc_params.insert("ratio".into(), 10.0);
+    sc_params.insert("sidechain_hp_hz".into(), 150.0);
+    let sc_slot = FxSlot {
+        id: "sc".into(),
+        kind: "sidechain_comp".into(),
+        bypassed: false,
+        sidechain_source: None,
+        params: sc_params,
+    };
+    let n_sc = 4800usize;
+    let sub_key: Vec<f32> = (0..n_sc)
+        .map(|i| (std::f64::consts::TAU * 40.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.65)
+        .collect();
+    let mid_key: Vec<f32> = (0..n_sc)
+        .map(|i| (std::f64::consts::TAU * 400.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.65)
+        .collect();
+    let mut sig_sub_l = vec![0.5f32; n_sc];
+    let mut sig_sub_r = vec![0.5f32; n_sc];
+    let mut fx_sub = build_fx_from_slot(&sc_slot, sr).unwrap();
+    fx_sub.process_in_place(&mut sig_sub_l, &mut sig_sub_r, Some((&sub_key, &sub_key)));
+
+    let mut sig_mid_l = vec![0.5f32; n_sc];
+    let mut sig_mid_r = vec![0.5f32; n_sc];
+    let mut fx_mid = build_fx_from_slot(&sc_slot, sr).unwrap();
+    fx_mid.process_in_place(&mut sig_mid_l, &mut sig_mid_r, Some((&mid_key, &mid_key)));
+
+    let rms_sub = (sig_sub_l[2400..].iter().map(|x| x * x).sum::<f32>() / 2400.0).sqrt();
+    let rms_mid = (sig_mid_l[2400..].iter().map(|x| x * x).sum::<f32>() / 2400.0).sqrt();
+    assert!(
+        rms_sub > 0.40 && rms_mid < rms_sub * 0.55,
+        "sidechain_hp_hz should ignore 40Hz sub (rms_sub={rms_sub:.3}) and duck 400Hz punch (rms_mid={rms_mid:.3})"
+    );
+
+    // 3. DynamicEq3Fx tames hot 280 Hz mud while preserving quiet 280 Hz signal
+    let mut dyn_fx_hot = build_fx_from_slot(
+        &FxSlot {
+            id: "deq".into(),
+            kind: "dynamic_eq3".into(),
+            bypassed: false,
+            sidechain_source: None,
+            params: BTreeMap::from([
+                ("b1_hz".into(), 280.0),
+                ("b1_thresh_db".into(), -20.0),
+                ("b1_ratio".into(), 6.0),
+                ("b1_max_cut_db".into(), 10.0),
+            ]),
+        },
+        sr,
+    )
+    .unwrap();
+    let mut dyn_fx_quiet = build_fx_from_slot(
+        &FxSlot {
+            id: "deq2".into(),
+            kind: "dynamic_eq3".into(),
+            bypassed: false,
+            sidechain_source: None,
+            params: BTreeMap::from([
+                ("b1_hz".into(), 280.0),
+                ("b1_thresh_db".into(), -20.0),
+                ("b1_ratio".into(), 6.0),
+                ("b1_max_cut_db".into(), 10.0),
+            ]),
+        },
+        sr,
+    )
+    .unwrap();
+    let mut hot_l: Vec<f32> = (0..9600)
+        .map(|i| (std::f64::consts::TAU * 280.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.70)
+        .collect();
+    let mut hot_r = hot_l.clone();
+    let mut quiet_l: Vec<f32> = (0..9600)
+        .map(|i| (std::f64::consts::TAU * 280.0 * i as f64 / f64::from(sr)).sin() as f32 * 0.03)
+        .collect();
+    let mut quiet_r = quiet_l.clone();
+    let hot_in_rms = (hot_l[4800..].iter().map(|x| x * x).sum::<f32>() / 4800.0).sqrt();
+    let quiet_in_rms = (quiet_l[4800..].iter().map(|x| x * x).sum::<f32>() / 4800.0).sqrt();
+    dyn_fx_hot.process_in_place(&mut hot_l, &mut hot_r, None);
+    dyn_fx_quiet.process_in_place(&mut quiet_l, &mut quiet_r, None);
+    let hot_out_rms = (hot_l[4800..].iter().map(|x| x * x).sum::<f32>() / 4800.0).sqrt();
+    let quiet_out_rms = (quiet_l[4800..].iter().map(|x| x * x).sum::<f32>() / 4800.0).sqrt();
+    let hot_atten_db = 20.0 * (hot_out_rms / hot_in_rms).log10();
+    let quiet_atten_db = 20.0 * (quiet_out_rms / quiet_in_rms).log10();
+    assert!(
+        hot_atten_db < -3.0 && quiet_atten_db.abs() < 0.4,
+        "dynamic_eq3 should cut hot 280Hz ({hot_atten_db:.2} dB) while sparing quiet ({quiet_atten_db:.2} dB)"
+    );
+
+    // 4. Full End-to-End Closed-Loop Mix Engine Comparison: Raw Dry Mix vs Pro Mix (Returns + Groove + Automation + Mastering v2)
+    let mut proj = AudioProject::new("m2_mix_gate", "M2 Studio Mix Gate", 128.0, 2026);
+    let dir = std::env::temp_dir().join("m2-mix-gate-dummy");
+
+    for cmd in [
+        AudioCommand::CreateTrack {
+            track_id: "kick".into(),
+            name: "Kick".into(),
+            source: SoundSource::NativeSynth {
+                model_id: "circuit_drums".into(),
+                preset: None,
+                params: BTreeMap::new(),
+            },
+            bus_id: None,
+        },
+        AudioCommand::CreateTrack {
+            track_id: "lead".into(),
+            name: "Lead".into(),
+            source: SoundSource::NativeSynth {
+                model_id: "juno_bbd".into(),
+                preset: None,
+                params: BTreeMap::from([
+                    ("analog_drift".into(), 0.25),
+                    ("chorus_mode".into(), 2.0),
+                ]),
+            },
+            bus_id: None,
+        },
+        AudioCommand::UpsertPattern {
+            pattern: Pattern {
+                id: "p_kick".into(),
+                length_beats: 4.0,
+                steps_per_beat: 4,
+                events: (0..4)
+                    .map(|b| NoteEvent {
+                        beat: f64::from(b),
+                        duration_beats: 0.4,
+                        note: 36,
+                        velocity: 0.95,
+                        probability: 1.0,
+                        ratchet: 1,
+                        expression: None,
+                    })
+                    .collect(),
+                automation: BTreeMap::new(),
+            },
+        },
+        AudioCommand::UpsertPattern {
+            pattern: Pattern {
+                id: "p_lead".into(),
+                length_beats: 4.0,
+                steps_per_beat: 4,
+                events: [
+                    (0.0, 60),
+                    (0.75, 63),
+                    (1.5, 67),
+                    (2.25, 70),
+                    (3.0, 67),
+                    (3.5, 63),
+                ]
+                .into_iter()
+                .map(|(beat, note)| NoteEvent {
+                    beat,
+                    duration_beats: 0.55,
+                    note,
+                    velocity: 0.85,
+                    probability: 1.0,
+                    ratchet: 1,
+                    expression: None,
+                })
+                .collect(),
+                automation: BTreeMap::new(),
+            },
+        },
+        AudioCommand::PlaceClip {
+            track_id: "kick".into(),
+            pattern_id: "p_kick".into(),
+            start_beat: 0.0,
+            repeats: 2,
+        },
+        AudioCommand::PlaceClip {
+            track_id: "lead".into(),
+            pattern_id: "p_lead".into(),
+            start_beat: 0.0,
+            repeats: 2,
+        },
+    ] {
+        apply_command(&mut proj, Actor::Agent, cmd).unwrap();
+    }
+
+    let opts = RenderOptions {
+        start_beat: 0.0,
+        end_beat: 8.0,
+        render_stems: false,
+    };
+    let (raw_out, raw_bufs) = render_project_with_buffers(&proj, &opts, &dir, true).unwrap();
+    let (raw_report, _) = analyze_render_buffers(&proj, &opts, &raw_bufs, false).unwrap();
+
+    // Now apply Milestone 2 Pro Studio Mix:
+    // - Return A (`ret_space`): Galactic Hall (`aw_galactic`)
+    // - Return B (`ret_dub`): Tempo-Synced Ping-Pong Dub Delay (`sync_beats=0.75`, `bpm=128`)
+    // - Parallel Aux Sends from `lead` to both returns
+    // - Groove (`swing_pct=60`, `micro_jitter_ms=2.5`, `velocity_humanize=0.06`)
+    // - Track FX lowpass swept across all 8 beats via song-level `AutomationLane` (`SCurve`)
+    // - Master FX chain: `dynamic_eq3` -> `aw_totape` -> `tp_limiter` (`drive_db=8.0`, `ceiling_dbtp=-1.0`)
+    for cmd in [
+        AudioCommand::UpsertBus {
+            bus: Bus {
+                id: "ret_space".into(),
+                name: "Return Galactic".into(),
+                gain_db: -4.0,
+                pan: 0.0,
+                mute: false,
+                fx: vec![FxSlot {
+                    id: "gal".into(),
+                    kind: "aw_galactic".into(),
+                    bypassed: false,
+                    sidechain_source: None,
+                    params: BTreeMap::from([("mix".into(), 1.0), ("replace".into(), 0.6)]),
+                }],
+            },
+        },
+        AudioCommand::UpsertBus {
+            bus: Bus {
+                id: "ret_dub".into(),
+                name: "Return Dub Delay".into(),
+                gain_db: -6.0,
+                pan: 0.0,
+                mute: false,
+                fx: vec![FxSlot {
+                    id: "dub".into(),
+                    kind: "delay".into(),
+                    bypassed: false,
+                    sidechain_source: None,
+                    params: BTreeMap::from([
+                        ("bpm".into(), 128.0),
+                        ("sync_beats".into(), 0.75),
+                        ("feedback".into(), 0.45),
+                        ("mix".into(), 1.0),
+                        ("hp_hz".into(), 220.0),
+                        ("lp_hz".into(), 4200.0),
+                    ]),
+                }],
+            },
+        },
+        AudioCommand::SetTrackSends {
+            track_id: "lead".into(),
+            sends: vec![
+                AuxSend {
+                    bus_id: "ret_space".into(),
+                    gain_db: -6.0,
+                    pre_fader: false,
+                    bypassed: false,
+                },
+                AuxSend {
+                    bus_id: "ret_dub".into(),
+                    gain_db: -8.0,
+                    pre_fader: true,
+                    bypassed: false,
+                },
+            ],
+        },
+        AudioCommand::SetGroove {
+            track_id: Some("lead".into()),
+            groove: Some(GrooveConfig {
+                swing_pct: 60.0,
+                swing_grid_beats: 0.25,
+                micro_jitter_ms: 2.5,
+                velocity_humanize: 0.06,
+                push_pull_ms: 3.0,
+            }),
+        },
+        AudioCommand::UpsertTrackFx {
+            track_id: "lead".into(),
+            slot: FxSlot {
+                id: "lpf".into(),
+                kind: "lowpass".into(),
+                bypassed: false,
+                sidechain_source: None,
+                params: BTreeMap::from([("cutoff_hz".into(), 600.0), ("q".into(), 1.2)]),
+            },
+        },
+        AudioCommand::UpsertAutomationLane {
+            lane: AutomationLane {
+                id: "lead_sweep".into(),
+                target: "track.lead.fx.lpf.cutoff_hz".into(),
+                points: vec![
+                    AutomationPoint {
+                        beat: 0.0,
+                        value: 500.0,
+                        curve: AutomationCurve::SCurve,
+                    },
+                    AutomationPoint {
+                        beat: 8.0,
+                        value: 8500.0,
+                        curve: AutomationCurve::Linear,
+                    },
+                ],
+                bypassed: false,
+            },
+        },
+        AudioCommand::UpsertMasterFx {
+            slot: FxSlot {
+                id: "m_deq".into(),
+                kind: "dynamic_eq3".into(),
+                bypassed: false,
+                sidechain_source: None,
+                params: BTreeMap::new(),
+            },
+        },
+        AudioCommand::UpsertMasterFx {
+            slot: FxSlot {
+                id: "m_tape".into(),
+                kind: "aw_totape".into(),
+                bypassed: false,
+                sidechain_source: None,
+                params: BTreeMap::from([("drive".into(), 0.25)]),
+            },
+        },
+        AudioCommand::UpsertMasterFx {
+            slot: FxSlot {
+                id: "m_lim".into(),
+                kind: "tp_limiter".into(),
+                bypassed: false,
+                sidechain_source: None,
+                params: BTreeMap::from([
+                    ("drive_db".into(), 8.0),
+                    ("ceiling_dbtp".into(), -1.0),
+                    ("lookahead_ms".into(), 4.0),
+                    ("release_ms".into(), 70.0),
+                ]),
+            },
+        },
+    ] {
+        apply_command(&mut proj, Actor::Agent, cmd).unwrap();
+    }
+
+    let (pro_out, pro_bufs) = render_project_with_buffers(&proj, &opts, &dir, true).unwrap();
+    let (pro_out_repeat, _) = render_project_with_buffers(&proj, &opts, &dir, false).unwrap();
+    // Determinism check with seeded Groove + Returns + Automation + Master FX
+    assert_eq!(
+        pro_out.sha256, pro_out_repeat.sha256,
+        "Milestone 2 render with groove/sends/automation/master_fx must remain bit-identical"
+    );
+    assert_ne!(raw_out.sha256, pro_out.sha256);
+
+    let (pro_report, _) = analyze_render_buffers(&proj, &opts, &pro_bufs, false).unwrap();
+
+    // True Peak MUST comply with -1.0 dBTP (verified by independent ITU-R BS.1770-4 ebur128-stream!)
+    assert!(
+        pro_report.master.true_peak_dbtp <= -0.95,
+        "tp_limiter MUST keep BS.1770-4 true peak <= -0.95 dBTP under +8 dB drive (got {:.2} dBTP)",
+        pro_report.master.true_peak_dbtp
+    );
+    // Loudness must be louder than raw due to +8 dB limiter drive, with zero clipping samples
+    assert_eq!(pro_report.master.clipping_samples, 0);
+    assert!(
+        pro_report.master.integrated_lufs > raw_report.master.integrated_lufs + 2.0,
+        "mastered mix should be measurably louder (raw={:.2}, pro={:.2} LUFS)",
+        raw_report.master.integrated_lufs,
+        pro_report.master.integrated_lufs
+    );
+
+    let cmp = compare_master_analyses(
+        raw_report.master,
+        pro_report.master,
+        CalibrationMetadata::default(),
+    );
+    assert!(cmp.deltas.lufs_delta_db > 2.0);
+}

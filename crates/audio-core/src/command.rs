@@ -5,8 +5,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 use crate::types::{
-    Actor, AudioProject, AutomationPoint, Bus, BusId, ClipPlacement, DuplexEvent, LockMode,
-    NoteEvent, ParamPath, Pattern, PatternId, SampleAsset, SoundSource, TempoPoint, Track, TrackId,
+    Actor, AudioProject, AutomationLane, AutomationPoint, AuxSend, Bus, BusId, ClipPlacement,
+    DuplexEvent, GrooveConfig, LockMode, NoteEvent, ParamPath, Pattern, PatternId, SampleAsset,
+    SoundSource, TempoPoint, Track, TrackId,
 };
 
 /// Canonical mutation verb dispatched by every agent or human operator.
@@ -93,6 +94,25 @@ pub enum AudioCommand {
     SetTuning {
         tuning: Option<crate::tuning::RatioGravityConfig>,
     },
+    /// Configure parallel aux sends on a track feeding shared stereo Return buses.
+    SetTrackSends {
+        track_id: TrackId,
+        sends: Vec<AuxSend>,
+    },
+    /// Insert or replace a song-timeline multi-bar automation lane (instrument, FX, mixer, or master).
+    UpsertAutomationLane { lane: AutomationLane },
+    /// Remove a song-timeline automation lane by ID.
+    RemoveAutomationLane { lane_id: String },
+    /// Set or clear groove/swing/humanization on a track (or project-wide when `track_id` is `None`).
+    SetGroove {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        track_id: Option<TrackId>,
+        groove: Option<GrooveConfig>,
+    },
+    /// Insert or replace a master bus FX slot (e.g., `dynamic_eq3`, `aw_totape`, `tp_limiter`).
+    UpsertMasterFx { slot: crate::types::FxSlot },
+    /// Remove a master bus FX slot by ID.
+    RemoveMasterFx { fx_id: String },
 }
 
 fn default_repeats() -> u32 {
@@ -182,6 +202,15 @@ pub fn apply_command(
         }
         AudioCommand::RemoveTrackFx { track_id, fx_id } => format!("track.{track_id}.fx.{fx_id}"),
         AudioCommand::SetTuning { .. } => "project.tuning".to_string(),
+        AudioCommand::SetTrackSends { track_id, .. } => format!("track.{track_id}.sends"),
+        AudioCommand::UpsertAutomationLane { lane } => format!("automation.{}", lane.id),
+        AudioCommand::RemoveAutomationLane { lane_id } => format!("automation.{lane_id}"),
+        AudioCommand::SetGroove { track_id, .. } => match track_id {
+            Some(tid) => format!("track.{tid}.groove"),
+            None => "project.groove".to_string(),
+        },
+        AudioCommand::UpsertMasterFx { slot } => format!("master.fx.{}", slot.id),
+        AudioCommand::RemoveMasterFx { fx_id } => format!("master.fx.{fx_id}"),
     };
 
     // Agents cannot unlock or downgrade a HardLock via SetLock.
@@ -327,10 +356,10 @@ pub fn apply_command(
             source,
             bus_id,
         } => {
-            let existing_clips = project
+            let (existing_clips, existing_sends, existing_groove) = project
                 .tracks
                 .get(&track_id)
-                .map(|t| t.clips.clone())
+                .map(|t| (t.clips.clone(), t.sends.clone(), t.groove.clone()))
                 .unwrap_or_default();
             project.tracks.insert(
                 track_id.clone(),
@@ -344,6 +373,8 @@ pub fn apply_command(
                     mute: false,
                     solo: false,
                     bus_id,
+                    sends: existing_sends,
+                    groove: existing_groove,
                     fx: Vec::new(),
                 },
             );
@@ -431,6 +462,57 @@ pub fn apply_command(
             project.tuning = tuning;
             gesture_detail = desc;
         }
+        AudioCommand::SetTrackSends { track_id, sends } => {
+            let tr = project
+                .tracks
+                .get_mut(&track_id)
+                .ok_or_else(|| anyhow::anyhow!("track not found: {track_id}"))?;
+            let count = sends.len();
+            tr.sends = sends;
+            gesture_detail = format!("updated {count} aux sends on track '{track_id}'");
+        }
+        AudioCommand::UpsertAutomationLane { mut lane } => {
+            lane.points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            let lid = lane.id.clone();
+            let tgt = lane.target.clone();
+            if let Some(existing) = project.automation_lanes.iter_mut().find(|l| l.id == lid) {
+                *existing = lane;
+            } else {
+                project.automation_lanes.push(lane);
+            }
+            gesture_detail = format!("upserted automation lane '{lid}' -> '{tgt}'");
+        }
+        AudioCommand::RemoveAutomationLane { lane_id } => {
+            project.automation_lanes.retain(|l| l.id != lane_id);
+            gesture_detail = format!("removed automation lane '{lane_id}'");
+        }
+        AudioCommand::SetGroove { track_id, groove } => match track_id {
+            Some(tid) => {
+                let tr = project
+                    .tracks
+                    .get_mut(&tid)
+                    .ok_or_else(|| anyhow::anyhow!("track not found: {tid}"))?;
+                tr.groove = groove;
+                gesture_detail = format!("updated groove on track '{tid}'");
+            }
+            None => {
+                project.groove = groove;
+                gesture_detail = "updated project default groove".to_string();
+            }
+        },
+        AudioCommand::UpsertMasterFx { slot } => {
+            let fid = slot.id.clone();
+            if let Some(existing) = project.master_fx.iter_mut().find(|f| f.id == fid) {
+                *existing = slot;
+            } else {
+                project.master_fx.push(slot);
+            }
+            gesture_detail = format!("upserted master fx '{fid}'");
+        }
+        AudioCommand::RemoveMasterFx { fx_id } => {
+            project.master_fx.retain(|f| f.id != fx_id);
+            gesture_detail = format!("removed master fx '{fx_id}'");
+        }
     }
 
     project.updated_at = now;
@@ -464,6 +546,19 @@ fn apply_canonical_param(
         return Ok(());
     }
     let parts: Vec<&str> = target.split('.').collect();
+    if parts.len() >= 4 && parts[0] == "master" && parts[1] == "fx" {
+        let fx_id = parts[2];
+        let param_key = parts[3..].join(".");
+        if let Some(slot) = project.master_fx.iter_mut().find(|f| f.id == fx_id) {
+            if param_key == "bypassed" {
+                slot.bypassed = value >= 0.5;
+            } else {
+                slot.params.insert(param_key, value);
+            }
+            return Ok(());
+        }
+        anyhow::bail!("master fx slot '{fx_id}' not found");
+    }
     if parts.len() >= 3 && parts[0] == "track" {
         let tid = parts[1];
         let tr = project
@@ -534,6 +629,14 @@ fn apply_canonical_param(
                     return Ok(());
                 }
                 anyhow::bail!("fx slot '{fx_id}' not found on track '{tid}'");
+            }
+            "send" if parts.len() >= 5 && parts[4] == "gain_db" => {
+                let bid = parts[3];
+                if let Some(send) = tr.sends.iter_mut().find(|s| s.bus_id == bid) {
+                    send.gain_db = (value as f32).clamp(-96.0, 12.0);
+                    return Ok(());
+                }
+                anyhow::bail!("aux send to bus '{bid}' not found on track '{tid}'");
             }
             _ => {}
         }

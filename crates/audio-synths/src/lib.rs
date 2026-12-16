@@ -23,8 +23,8 @@ pub use classic::{
     Forge37PresetInfo, Forge37Synth, JunoBbdSynth, PhaseWarpSynth, FM6OP_PRESET_NAMES,
 };
 pub use fx::{
-    build_airwindows_fx, AwConsole8BusFx, AwConsole8ChannelFx, AwDensityFx, AwGalacticFx,
-    AwPurestDriveFx, AwToTapeFx,
+    build_airwindows_fx, build_mastering_fx, AwConsole8BusFx, AwConsole8ChannelFx, AwDensityFx,
+    AwGalacticFx, AwPurestDriveFx, AwToTapeFx, DynamicEq3Fx, TruePeakLimiterFx,
 };
 pub use live_dsp::{
     build_fx_from_slot, compile_dsp_script, CompiledDspScript, LiveDspSynth, MacroSynth24,

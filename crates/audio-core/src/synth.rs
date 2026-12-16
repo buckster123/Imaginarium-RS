@@ -157,6 +157,12 @@ pub trait TrackFx: Send {
     ) -> bool {
         false
     }
+
+    /// Optional real-time parameter update for song-level FX automation lanes.
+    /// Returns `true` if `param_id` was recognized and applied.
+    fn set_param(&mut self, _param_id: &str, _value: f64) -> bool {
+        false
+    }
 }
 
 /// Pluggable factory registered by `crates/audio-synths` (and future `crates/audio-clap`)
