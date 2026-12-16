@@ -173,6 +173,143 @@ pub fn clap_scan_plugins(extra_dirs: &[PathBuf]) -> audio_clap::ClapScanReport {
     audio_clap::scan_clap_plugins(extra_dirs)
 }
 
+/// Locate the `imaginarium` CLI executable for crash-isolated plugin sandbox probing/inspection.
+fn resolve_plugin_worker_exe() -> Option<PathBuf> {
+    let cur = std::env::current_exe().ok()?;
+    let stem = cur.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    if stem == "imaginarium" {
+        return Some(cur);
+    }
+    let sibling = cur.parent()?.join(if cfg!(windows) {
+        "imaginarium.exe"
+    } else {
+        "imaginarium"
+    });
+    if sibling.is_file() {
+        Some(sibling)
+    } else {
+        None
+    }
+}
+
+/// Unified crash-isolated scan across installed `.clap` and `.vst3` plugins.
+pub fn plugin_scan_external(
+    extra_dirs: &[PathBuf],
+    format_filter: Option<audio_clap::PluginFormat>,
+) -> audio_clap::ExternalScanReport {
+    let worker = resolve_plugin_worker_exe();
+    audio_clap::scan_external_plugins(extra_dirs, format_filter, worker.as_deref())
+}
+
+/// Unified crash-isolated, paginated & search-filtered parameter inspection for `.clap` or `.vst3`.
+pub fn plugin_inspect_external(
+    plugin_path: &std::path::Path,
+    plugin_id: &str,
+    search: Option<&str>,
+    offset: usize,
+    limit: usize,
+) -> Result<audio_clap::ExternalInspectResult> {
+    let worker = resolve_plugin_worker_exe();
+    audio_clap::inspect_external_plugin(
+        plugin_path,
+        plugin_id,
+        search,
+        offset,
+        limit,
+        worker.as_deref(),
+    )
+    .map_err(|e| Error::other(format!("inspect external plugin: {e}")))
+}
+
+/// Load a `.clap` or `.vst3` plugin onto an Audio Forge project track with optional state & params.
+#[allow(clippy::too_many_arguments)]
+pub fn plugin_load_track(
+    cfg: &Config,
+    project_id: &str,
+    track_id: &str,
+    name: Option<&str>,
+    plugin_path: &str,
+    plugin_id: &str,
+    state_b64: Option<String>,
+    params: BTreeMap<String, f64>,
+    bus_id: Option<String>,
+) -> Result<audio_core::AudioProject> {
+    let store = open_forge_store(cfg)?;
+    let (project, _) = store
+        .apply_commands(
+            project_id,
+            audio_core::Actor::Agent,
+            vec![audio_core::AudioCommand::CreateTrack {
+                track_id: track_id.to_string(),
+                name: name.unwrap_or(track_id).to_string(),
+                source: audio_core::SoundSource::ClapPlugin {
+                    plugin_path: plugin_path.to_string(),
+                    plugin_id: plugin_id.to_string(),
+                    state_b64,
+                    params,
+                },
+                bus_id,
+            }],
+        )
+        .map_err(|e| Error::other(format!("load plugin track: {e}")))?;
+    Ok(project)
+}
+
+/// Set one or more parameters (and/or restore `state_b64`) on a mounted `.clap`/`.vst3` plugin track.
+pub fn plugin_set_params(
+    cfg: &Config,
+    project_id: &str,
+    track_id: &str,
+    params: &BTreeMap<String, f64>,
+    state_b64: Option<&str>,
+) -> Result<audio_core::AudioProject> {
+    let store = open_forge_store(cfg)?;
+    let mut cmds: Vec<audio_core::AudioCommand> = params
+        .iter()
+        .map(|(k, &v)| audio_core::AudioCommand::SetParam {
+            target: format!("track.{track_id}.inst.{k}"),
+            value: v,
+        })
+        .collect();
+    if let Some(b64) = state_b64 {
+        let proj = store
+            .load_project(project_id)
+            .map_err(|e| Error::other(format!("load project: {e}")))?;
+        let tr = proj
+            .tracks
+            .get(track_id)
+            .ok_or_else(|| Error::other(format!("track '{track_id}' not found")))?;
+        if let audio_core::SoundSource::ClapPlugin {
+            plugin_path,
+            plugin_id,
+            params: existing_params,
+            ..
+        } = &tr.source
+        {
+            let mut merged = existing_params.clone();
+            for (k, &v) in params {
+                merged.insert(k.clone(), v);
+            }
+            cmds.clear();
+            cmds.push(audio_core::AudioCommand::CreateTrack {
+                track_id: track_id.to_string(),
+                name: tr.name.clone(),
+                source: audio_core::SoundSource::ClapPlugin {
+                    plugin_path: plugin_path.clone(),
+                    plugin_id: plugin_id.clone(),
+                    state_b64: Some(b64.to_string()),
+                    params: merged,
+                },
+                bus_id: tr.bus_id.clone(),
+            });
+        }
+    }
+    let (project, _) = store
+        .apply_commands(project_id, audio_core::Actor::Agent, cmds)
+        .map_err(|e| Error::other(format!("set plugin params: {e}")))?;
+    Ok(project)
+}
+
 /// Introspect a `.clap` plugin's JSON parameter schema and `InstrumentManifest`.
 pub fn clap_inspect_plugin_params(
     plugin_path: &std::path::Path,

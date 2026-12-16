@@ -426,3 +426,110 @@ fn clap_scanner_handles_empty_directory_cleanly() {
     assert!(report.plugins.is_empty());
     assert!(report.errors.is_empty());
 }
+
+#[test]
+fn milestone5_vst3_tuid_pagination_search_and_crash_isolated_sandbox_gate() {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use audio_clap::{
+        filter_and_paginate_params, hex_to_tuid, run_sandboxed_worker_cmd, scan_external_plugins,
+        tuid_to_hex, ExternalParamInfo, PluginFormat,
+    };
+
+    // 1. VST3 TUID 16-byte <-> 32-hex round-trip & format detection
+    let raw_tuid = [
+        0x12u8 as i8,
+        0x34,
+        0x56,
+        0x78,
+        0x9au8 as i8,
+        0xbcu8 as i8,
+        0xdeu8 as i8,
+        0xf0u8 as i8,
+        0x01,
+        0x23,
+        0x45,
+        0x67,
+        0x89u8 as i8,
+        0xabu8 as i8,
+        0xcdu8 as i8,
+        0xefu8 as i8,
+    ];
+    let hex = tuid_to_hex(&raw_tuid);
+    assert_eq!(hex, "123456789abcdef00123456789abcdef");
+    assert_eq!(hex_to_tuid(&hex).unwrap(), raw_tuid);
+    assert_eq!(
+        PluginFormat::from_path(Path::new("/usr/lib/vst3/Vital.vst3")),
+        PluginFormat::Vst3
+    );
+    assert_eq!(
+        PluginFormat::from_path(Path::new("/usr/lib/clap/SurgeXT.clap")),
+        PluginFormat::Clap
+    );
+
+    // 2. Compact 27B-friendly pagination + pipe-separated search filter across a 1,200-param plugin
+    let mut big_params = Vec::with_capacity(1200);
+    for i in 0..1200 {
+        let name = if i % 100 == 0 {
+            format!("Filter {i} Cutoff")
+        } else if i % 100 == 1 {
+            format!("Reverb {i} Decay")
+        } else {
+            format!("Oscillator Param {i}")
+        };
+        big_params.push(ExternalParamInfo {
+            id: i.to_string(),
+            name,
+            module: "Synth".into(),
+            min: 0.0,
+            max: 1.0,
+            default: 0.5,
+            current: 0.5,
+            is_read_only: false,
+        });
+    }
+    let (total, matched, page) =
+        filter_and_paginate_params(big_params, Some("cutoff|reverb"), 5, 10);
+    assert_eq!(total, 1200);
+    assert_eq!(matched, 24);
+    assert_eq!(page.len(), 10);
+    assert!(page.iter().all(|p| {
+        let low = p.name.to_ascii_lowercase();
+        low.contains("cutoff") || low.contains("reverb")
+    }));
+
+    // 3. Unified scanner handles empty dir cleanly for both CLAP & VST3
+    let dir = tempfile::tempdir().unwrap();
+    let rep = scan_external_plugins(&[dir.path().to_path_buf()], None, None);
+    assert!(!rep.searched_dirs.is_empty());
+
+    // 4. Crash-isolated subprocess sandbox survival test (SIGSEGV + wall-clock timeout)!
+    #[cfg(unix)]
+    {
+        let crash_res = run_sandboxed_worker_cmd(
+            Path::new("/bin/sh"),
+            &["-c", "kill -SEGV $$"],
+            Duration::from_secs(3),
+        );
+        assert!(
+            crash_res.is_err(),
+            "SIGSEGV worker must return error safely"
+        );
+        let err_msg = crash_res.unwrap_err().to_string();
+        assert!(
+            err_msg.contains("signal 11")
+                || err_msg.contains("crashed")
+                || err_msg.contains("exited"),
+            "unexpected crash error message: {err_msg}"
+        );
+
+        let timeout_res = run_sandboxed_worker_cmd(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 5"],
+            Duration::from_millis(180),
+        );
+        assert!(timeout_res.is_err(), "hung worker must time out cleanly");
+        assert!(timeout_res.unwrap_err().to_string().contains("timed out"));
+    }
+}

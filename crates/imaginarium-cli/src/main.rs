@@ -116,6 +116,34 @@ enum Commands {
         #[arg(long)]
         allow_lan_review_no_auth: bool,
     },
+    /// Internal crash-isolated subprocess worker for CLAP & VST3 probing/introspection
+    #[command(name = "internal-plugin-worker", hide = true)]
+    InternalPluginWorker {
+        #[command(subcommand)]
+        action: PluginWorkerCmd,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum PluginWorkerCmd {
+    /// Probe a single .clap or .vst3 bundle and emit JSON descriptor array
+    Probe {
+        #[arg(long)]
+        path: PathBuf,
+    },
+    /// Introspect a single .clap or .vst3 plugin's parameters and emit paginated JSON
+    Inspect {
+        #[arg(long)]
+        path: PathBuf,
+        #[arg(long = "plugin-id")]
+        plugin_id: String,
+        #[arg(long)]
+        search: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long, default_value_t = 40)]
+        limit: usize,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -4671,6 +4699,28 @@ async fn main() -> Result<()> {
             )
             .await?;
         }
+        Commands::InternalPluginWorker { ref action } => match action {
+            PluginWorkerCmd::Probe { path } => {
+                let descs = imaginarium_core::audio_clap::probe_bundle_in_process(path)?;
+                println!("{}", serde_json::to_string(&descs)?);
+            }
+            PluginWorkerCmd::Inspect {
+                path,
+                plugin_id,
+                search,
+                offset,
+                limit,
+            } => {
+                let res = imaginarium_core::audio_clap::inspect_plugin_in_process(
+                    path,
+                    plugin_id,
+                    search.as_deref(),
+                    *offset,
+                    *limit,
+                )?;
+                println!("{}", serde_json::to_string(&res)?);
+            }
+        },
     }
 
     Ok(())

@@ -83,6 +83,14 @@ pub trait Backend: Send + Sync {
     async fn forge_synth(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 5: CLAP plugin scanner and JSON parameter introspection.
     async fn forge_clap(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Milestone 5: Unified crash-isolated CLAP + MIT VST3 plugin scanner.
+    async fn forge_plugin_scan(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Milestone 5: Load a CLAP or VST3 plugin onto an Audio Forge track.
+    async fn forge_plugin_load(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Milestone 5: Paginated & search-filtered CLAP/VST3 parameter inspector.
+    async fn forge_plugin_inspect(&self, args: &Value) -> Result<Value>;
+    /// Audio Forge Milestone 5: Set parameters and/or state_b64 on a mounted CLAP/VST3 track.
+    async fn forge_plugin_set(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 7: Post-Human Hyper-Matrix rayon evolutionary sound discovery.
     async fn forge_evolve(&self, args: &Value) -> Result<Value>;
     /// Audio Forge Phase 9: Post-Human Chimera-Splice 4-gene sub-acoustic DNA cross-breeding.
@@ -1611,6 +1619,140 @@ impl Backend for LocalBackend {
         }
     }
 
+    async fn forge_plugin_scan(&self, args: &Value) -> Result<Value> {
+        let extra: Vec<std::path::PathBuf> = args["dirs"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(std::path::PathBuf::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let fmt_filter = match args["format"]
+            .as_str()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
+            Some("clap") => Some(imaginarium_core::audio_clap::PluginFormat::Clap),
+            Some("vst3") => Some(imaginarium_core::audio_clap::PluginFormat::Vst3),
+            _ => None,
+        };
+        let report = tokio::task::spawn_blocking(move || {
+            imaginarium_core::plugin_scan_external(&extra, fmt_filter)
+        })
+        .await
+        .map_err(|e| anyhow!("plugin scan failed: {e}"))?;
+        Ok(json!({ "ok": true, "scan": report }))
+    }
+
+    async fn forge_plugin_load(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let track_id = args["track_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("track_id required"))?
+            .to_string();
+        let name = args["name"].as_str().map(str::to_string);
+        let plugin_path = args["plugin_path"]
+            .as_str()
+            .ok_or_else(|| anyhow!("plugin_path required"))?
+            .to_string();
+        let plugin_id = args["plugin_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("plugin_id required"))?
+            .to_string();
+        let state_b64 = args["state_b64"].as_str().map(str::to_string);
+        let bus_id = args["bus_id"].as_str().map(str::to_string);
+        let params: std::collections::BTreeMap<String, f64> = args["params"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|f| (k.clone(), f)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cfg = self.cfg.clone();
+        let project = tokio::task::spawn_blocking(move || {
+            imaginarium_core::plugin_load_track(
+                &cfg,
+                &project_id,
+                &track_id,
+                name.as_deref(),
+                &plugin_path,
+                &plugin_id,
+                state_b64,
+                params,
+                bus_id,
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("plugin load failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({
+            "ok": true,
+            "project_id": project.id,
+            "asset_provenance": project.collect_asset_provenance(),
+        }))
+    }
+
+    async fn forge_plugin_inspect(&self, args: &Value) -> Result<Value> {
+        let path = std::path::PathBuf::from(
+            args["plugin_path"]
+                .as_str()
+                .ok_or_else(|| anyhow!("plugin_path required"))?,
+        );
+        let pid = args["plugin_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("plugin_id required"))?
+            .to_string();
+        let search = args["search"].as_str().map(str::to_string);
+        let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = args["limit"].as_u64().unwrap_or(40) as usize;
+        let info = tokio::task::spawn_blocking(move || {
+            imaginarium_core::plugin_inspect_external(&path, &pid, search.as_deref(), offset, limit)
+        })
+        .await
+        .map_err(|e| anyhow!("plugin inspect failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "plugin": info }))
+    }
+
+    async fn forge_plugin_set(&self, args: &Value) -> Result<Value> {
+        let project_id = args["project_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("project_id required"))?
+            .to_string();
+        let track_id = args["track_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("track_id required"))?
+            .to_string();
+        let state_b64 = args["state_b64"].as_str().map(str::to_string);
+        let params: std::collections::BTreeMap<String, f64> = args["params"]
+            .as_object()
+            .map(|m| {
+                m.iter()
+                    .filter_map(|(k, v)| v.as_f64().map(|f| (k.clone(), f)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let cfg = self.cfg.clone();
+        let project = tokio::task::spawn_blocking(move || {
+            imaginarium_core::plugin_set_params(
+                &cfg,
+                &project_id,
+                &track_id,
+                &params,
+                state_b64.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| anyhow!("plugin set failed: {e}"))?
+        .map_err(|e| anyhow!(e))?;
+        Ok(json!({ "ok": true, "project_id": project.id }))
+    }
+
     async fn forge_evolve(&self, args: &Value) -> Result<Value> {
         let req: imaginarium_core::audio_synths::EvolveRequest =
             serde_json::from_value(args.clone()).unwrap_or_default();
@@ -2481,6 +2623,46 @@ impl Backend for ProxyBackend {
             }
             other => Err(anyhow!("unknown forge_clap action: {other}")),
         }
+    }
+
+    async fn forge_plugin_scan(&self, args: &Value) -> Result<Value> {
+        let mut params = Vec::new();
+        if let Some(arr) = args["dirs"].as_array() {
+            let joined = arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            if !joined.is_empty() {
+                params.push(format!("dirs={joined}"));
+            }
+        }
+        if let Some(fmt) = args["format"].as_str() {
+            params.push(format!("format={fmt}"));
+        }
+        if params.is_empty() {
+            self.get("/v1/audio-forge/plugins/scan").await
+        } else {
+            self.get(&format!(
+                "/v1/audio-forge/plugins/scan?{}",
+                params.join("&")
+            ))
+            .await
+        }
+    }
+
+    async fn forge_plugin_load(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio-forge/plugins/load", args.clone())
+            .await
+    }
+
+    async fn forge_plugin_inspect(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio-forge/plugins/inspect", args.clone())
+            .await
+    }
+
+    async fn forge_plugin_set(&self, args: &Value) -> Result<Value> {
+        self.post("/v1/audio-forge/plugins/set", args.clone()).await
     }
 
     async fn forge_evolve(&self, args: &Value) -> Result<Value> {
