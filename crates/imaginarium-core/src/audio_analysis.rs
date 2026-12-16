@@ -1939,7 +1939,7 @@ mod tests {
                 .find(|(a, b, _)| t >= *a && t < *b)
                 .map(|(_, _, g)| *g)
                 .unwrap_or(0.5);
-            let is_downbeat = beat_idx % 4 == 0;
+            let is_downbeat = beat_idx.is_multiple_of(4);
             let start = (t * sr as f64).round() as usize;
             let hit_len = (0.08 * sr as f64) as usize;
             for i in 0..hit_len {

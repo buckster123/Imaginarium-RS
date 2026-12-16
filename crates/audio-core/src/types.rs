@@ -136,6 +136,10 @@ pub struct AudioProject {
     /// Optional project-wide default groove template (overridable per-track via `track.groove`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub groove: Option<GrooveConfig>,
+    /// User Asset Firewall manifest: explicit provenance entries for external `.nam`, `.wav` IR,
+    /// `.sfz`, `.sf2`, `.clap`, or `.vst3` assets referenced by this project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asset_provenance: Vec<AssetProvenanceEntry>,
     /// Optional Phase 7 `Ratio-Gravity` spring-physics microtonal tuning & BPM-locked beating solver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuning: Option<crate::tuning::RatioGravityConfig>,
@@ -184,6 +188,7 @@ impl AudioProject {
             master_fx: Vec::new(),
             automation_lanes: Vec::new(),
             groove: None,
+            asset_provenance: Vec::new(),
             tuning: None,
             locks: BTreeMap::new(),
             created_at: now,
@@ -219,6 +224,95 @@ impl AudioProject {
         }
         strongest
     }
+
+    /// Collect deduplicated provenance records for all external assets referenced by this project
+    /// (`.nam` captures, `.wav` IRs, `.sf2`/`.sfz` instruments, external samples, `.clap`/`.vst3` plugins).
+    /// Returns an empty vector when the project is 100% Built-in Pure-Rust.
+    pub fn collect_asset_provenance(&self) -> Vec<AssetProvenanceEntry> {
+        let mut out: Vec<AssetProvenanceEntry> = self.asset_provenance.clone();
+        let mut push_unique = |kind: &str, path: &str, license_hint: Option<&str>| {
+            if path.is_empty() || path.starts_with("builtin:") {
+                return;
+            }
+            if !out.iter().any(|e| e.kind == kind && e.path == path) {
+                out.push(AssetProvenanceEntry {
+                    kind: kind.to_string(),
+                    path: path.to_string(),
+                    license_hint: license_hint.map(str::to_string),
+                });
+            }
+        };
+
+        for sample in self.sample_vault.values() {
+            push_unique("sample", &sample.file_path, Some("user_supplied"));
+        }
+        for track in self.tracks.values() {
+            match &track.source {
+                SoundSource::SoundFont { sf2_path, .. } => {
+                    push_unique("sf2", sf2_path, Some("user_supplied"));
+                }
+                SoundSource::ClapPlugin { plugin_path, .. } => {
+                    let kind = if plugin_path.to_ascii_lowercase().ends_with(".vst3") {
+                        "vst3"
+                    } else {
+                        "clap"
+                    };
+                    push_unique(kind, plugin_path, Some("user_supplied"));
+                }
+                _ => {}
+            }
+            for slot in &track.fx {
+                if let Some(ref p) = slot.asset_path {
+                    let k = match slot.kind.to_ascii_lowercase().as_str() {
+                        "nam_capture" | "nam" => "nam_capture",
+                        "ir_convolver" | "convolver" | "ir" => "ir_wav",
+                        _ => "fx_asset",
+                    };
+                    push_unique(k, p, Some("user_supplied"));
+                }
+            }
+        }
+        for bus in self.buses.values() {
+            for slot in &bus.fx {
+                if let Some(ref p) = slot.asset_path {
+                    let k = match slot.kind.to_ascii_lowercase().as_str() {
+                        "nam_capture" | "nam" => "nam_capture",
+                        "ir_convolver" | "convolver" | "ir" => "ir_wav",
+                        _ => "fx_asset",
+                    };
+                    push_unique(k, p, Some("user_supplied"));
+                }
+            }
+        }
+        for slot in &self.master_fx {
+            if let Some(ref p) = slot.asset_path {
+                let k = match slot.kind.to_ascii_lowercase().as_str() {
+                    "nam_capture" | "nam" => "nam_capture",
+                    "ir_convolver" | "convolver" | "ir" => "ir_wav",
+                    _ => "fx_asset",
+                };
+                push_unique(k, p, Some("user_supplied"));
+            }
+        }
+        out
+    }
+
+    /// Returns `true` when this project uses zero external third-party files/plugins.
+    pub fn is_pure_builtin(&self) -> bool {
+        self.collect_asset_provenance().is_empty()
+    }
+}
+
+/// User Asset Firewall provenance entry recorded in `AudioProject` and checkpoints.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssetProvenanceEntry {
+    /// Asset kind: `"nam_capture"`, `"ir_wav"`, `"sfz"`, `"sf2"`, `"wavetable"`, `"sample"`, `"clap"`, `"vst3"`.
+    pub kind: String,
+    /// File path or external asset identifier.
+    pub path: String,
+    /// Optional license hint (`"cc0"`, `"mit"`, `"user_supplied"`, `"commercial"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -435,6 +529,9 @@ pub struct FxSlot {
     /// Optional sidechain key source track ID (e.g. `"kick"` ducking `"bass"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidechain_source: Option<TrackId>,
+    /// Optional external or built-in asset path (e.g., `.nam` neural capture or `.wav` IR file).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_path: Option<String>,
     #[serde(default)]
     pub params: BTreeMap<String, f64>,
 }

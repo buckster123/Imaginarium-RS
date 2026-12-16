@@ -19,6 +19,9 @@ realfft.workspace = true
 fundsp.workspace = true
 rustysynth.workspace = true
 mi-plaits-dsp.workspace = true
+hound.workspace = true
+nam-rs.workspace = true
+fft-convolver.workspace = true
 
 [dev-dependencies]
 pitch-core.workspace = true
