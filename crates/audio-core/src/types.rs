@@ -128,6 +128,14 @@ pub struct AudioProject {
     pub master_gain_db: f32,
     #[serde(default)]
     pub master_fx: Vec<FxSlot>,
+    /// Song/track-level multi-bar automation lanes (`track.<id>.inst.<p>`, `track.<id>.fx.<fid>.<p>`,
+    /// `track.<id>.gain_db`, `track.<id>.pan`, `track.<id>.send.<bid>.gain_db`, `master.gain_db`,
+    /// `master.fx.<fid>.<p>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub automation_lanes: Vec<AutomationLane>,
+    /// Optional project-wide default groove template (overridable per-track via `track.groove`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groove: Option<GrooveConfig>,
     /// Optional Phase 7 `Ratio-Gravity` spring-physics microtonal tuning & BPM-locked beating solver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuning: Option<crate::tuning::RatioGravityConfig>,
@@ -174,6 +182,8 @@ impl AudioProject {
             buses: BTreeMap::new(),
             master_gain_db: 0.0,
             master_fx: Vec::new(),
+            automation_lanes: Vec::new(),
+            groove: None,
             tuning: None,
             locks: BTreeMap::new(),
             created_at: now,
@@ -429,6 +439,64 @@ pub struct FxSlot {
     pub params: BTreeMap<String, f64>,
 }
 
+/// Parallel aux send feeding a shared stereo Return bus (e.g., short room, galactic hall,
+/// tempo-synced dub delay, or parallel drum crush).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuxSend {
+    pub bus_id: BusId,
+    /// Send level in dB (`-96.0..=+12.0`, default `-12.0`).
+    #[serde(default = "default_send_gain_db")]
+    pub gain_db: f32,
+    /// When `true`, taps track audio before the track volume fader (`gain_db`).
+    #[serde(default)]
+    pub pre_fader: bool,
+    #[serde(default)]
+    pub bypassed: bool,
+}
+
+fn default_send_gain_db() -> f32 {
+    -12.0
+}
+
+/// Deterministic groove, swing, micro-timing, and velocity humanization template.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrooveConfig {
+    /// Swing percentage on off-beat subdivisions (`50.0` = straight, `58.0..=66.0` = classic swing).
+    #[serde(default = "default_swing_pct")]
+    pub swing_pct: f32,
+    /// Subdivision grid affected by swing in beats (`0.25` = 16th-note swing, `0.5` = 8th-note).
+    #[serde(default = "default_swing_grid_beats")]
+    pub swing_grid_beats: f64,
+    /// Deterministic seeded timing jitter in milliseconds (`0.0..=25.0`).
+    #[serde(default)]
+    pub micro_jitter_ms: f32,
+    /// Deterministic seeded velocity humanization depth (`0.0..=0.5`).
+    #[serde(default)]
+    pub velocity_humanize: f32,
+    /// Constant groove pocket shift in ms (`-30.0..=30.0`; negative pushes ahead, positive lays back).
+    #[serde(default)]
+    pub push_pull_ms: f32,
+}
+
+fn default_swing_pct() -> f32 {
+    50.0
+}
+fn default_swing_grid_beats() -> f64 {
+    0.25
+}
+
+impl Default for GrooveConfig {
+    fn default() -> Self {
+        Self {
+            swing_pct: default_swing_pct(),
+            swing_grid_beats: default_swing_grid_beats(),
+            micro_jitter_ms: 0.0,
+            velocity_humanize: 0.0,
+            push_pull_ms: 0.0,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     pub id: TrackId,
@@ -446,6 +514,12 @@ pub struct Track {
     pub solo: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bus_id: Option<BusId>,
+    /// Parallel aux sends feeding shared Return buses in `project.buses`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sends: Vec<AuxSend>,
+    /// Optional per-track groove / swing / micro-timing humanization (overrides `project.groove`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub groove: Option<GrooveConfig>,
     #[serde(default)]
     pub fx: Vec<FxSlot>,
 }
@@ -521,10 +595,76 @@ pub struct NoteExpression {
     pub pan: f32,
 }
 
+/// Interpolation curve used between consecutive automation breakpoints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutomationCurve {
+    #[default]
+    Linear,
+    /// Exponential-feel ease-in curve (`u^2`) ideal for filter sweeps and gain fades.
+    Exp,
+    /// Smoothstep S-curve (`3u^2 - 2u^3`) with zero derivative at endpoints.
+    SCurve,
+    /// Sample-and-hold step transition (holds previous value until next breakpoint).
+    Step,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AutomationPoint {
     pub beat: f64,
     pub value: f64,
+    #[serde(default)]
+    pub curve: AutomationCurve,
+}
+
+/// Song-timeline automation lane spanning multiple clips/bars for any canonical parameter path.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AutomationLane {
+    pub id: String,
+    pub target: ParamPath,
+    #[serde(default)]
+    pub points: Vec<AutomationPoint>,
+    #[serde(default)]
+    pub bypassed: bool,
+}
+
+/// Evaluate a sorted (or unsorted) list of `AutomationPoint`s at song `beat`.
+/// Returns `None` if `points` is empty.
+pub fn eval_automation_curve(points: &[AutomationPoint], beat: f64) -> Option<f64> {
+    if points.is_empty() {
+        return None;
+    }
+    // Fast path assuming points are sorted by beat (maintained by `UpsertAutomationLane`).
+    if beat <= points[0].beat {
+        return Some(points[0].value);
+    }
+    let last = &points[points.len() - 1];
+    if beat >= last.beat {
+        return Some(last.value);
+    }
+    // Find segment [p0, p1] containing `beat`.
+    let idx = points.partition_point(|p| p.beat <= beat);
+    let p0 = &points[idx.saturating_sub(1)];
+    let p1 = &points[idx.min(points.len() - 1)];
+    let span = p1.beat - p0.beat;
+    if span <= 1e-12 {
+        return Some(p1.value);
+    }
+    let u = ((beat - p0.beat) / span).clamp(0.0, 1.0);
+    let shaped = match p0.curve {
+        AutomationCurve::Linear => u,
+        AutomationCurve::Exp => {
+            // If both endpoints are strictly positive, use true exponential interpolation;
+            // otherwise fall back to smooth quadratic ease-in.
+            if p0.value > 1e-6 && p1.value > 1e-6 {
+                return Some(p0.value * (p1.value / p0.value).powf(u));
+            }
+            u * u
+        }
+        AutomationCurve::SCurve => u * u * (3.0 - 2.0 * u),
+        AutomationCurve::Step => 0.0,
+    };
+    Some(p0.value + (p1.value - p0.value) * shaped)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

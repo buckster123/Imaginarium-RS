@@ -318,6 +318,8 @@ fn resolve_chimera_donor_mono(
                 params: BTreeMap::new(),
             },
             bus_id: None,
+            sends: Vec::new(),
+            groove: None,
             gain_db: 0.0,
             pan: 0.0,
             mute: false,

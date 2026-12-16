@@ -15,7 +15,10 @@ use crate::rng::{derive_event_seed, SeededRng};
 use crate::sampler::{db_to_lin, equal_power_pan, load_wav_48k, BasicSynth, SamplerSynth};
 use crate::synth::{ControlValue, UniversalSynth};
 use crate::telemetry::LiveTelemetryFrame;
-use crate::types::{AudioProject, SoundSource, Track, BLOCK_SIZE, CANONICAL_SAMPLE_RATE};
+use crate::types::{
+    eval_automation_curve, AudioProject, AutomationCurve, AutomationLane, SoundSource, Track,
+    BLOCK_SIZE, CANONICAL_SAMPLE_RATE,
+};
 
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
@@ -114,6 +117,118 @@ pub fn beat_to_seconds(project: &AudioProject, beat: f64) -> f64 {
     sec
 }
 
+/// Exact inverse of `beat_to_seconds`: convert seconds to musical beat using `project.bpm_map`.
+pub fn seconds_to_beat(project: &AudioProject, seconds: f64) -> f64 {
+    if seconds <= 0.0 {
+        return 0.0;
+    }
+    let mut pts = project.bpm_map.clone();
+    pts.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    if pts.is_empty() || pts[0].beat > 0.0 {
+        pts.insert(
+            0,
+            crate::types::TempoPoint {
+                beat: 0.0,
+                bpm: 128.0,
+            },
+        );
+    }
+    let mut rem_sec = seconds;
+    for i in 0..pts.len() {
+        let seg_start = pts[i].beat;
+        let bpm = pts[i].bpm.clamp(30.0, 300.0);
+        let bps = bpm / 60.0;
+        if let Some(next) = pts.get(i + 1) {
+            let seg_beats = (next.beat - seg_start).max(0.0);
+            let seg_sec = seg_beats / bps;
+            if rem_sec <= seg_sec {
+                return seg_start + rem_sec * bps;
+            }
+            rem_sec -= seg_sec;
+        } else {
+            return seg_start + rem_sec * bps;
+        }
+    }
+    0.0
+}
+
+const AUTO_STEP_FRAMES: usize = 64;
+
+fn lane_is_step_at(lane: &AutomationLane, beat: f64) -> bool {
+    if lane.points.is_empty() {
+        return false;
+    }
+    let idx = lane.points.partition_point(|p| p.beat <= beat);
+    let p0 = &lane.points[idx.saturating_sub(1)];
+    p0.curve == AutomationCurve::Step
+}
+
+/// 5 ms exponential de-zipper coefficient for block-rate `AUTO_STEP_FRAMES` automation updates.
+fn dezipper_alpha(sr: u32, step_frames: usize) -> f64 {
+    let dt = step_frames as f64 / f64::from(sr.max(8_000));
+    (1.0 - (-dt / 0.005).exp()).clamp(0.01, 1.0)
+}
+
+fn find_lane<'a>(project: &'a AudioProject, target: &str) -> Option<&'a AutomationLane> {
+    project
+        .automation_lanes
+        .iter()
+        .find(|l| !l.bypassed && !l.points.is_empty() && l.target == target)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_fx_slot_with_automation(
+    fx: &mut dyn crate::synth::TrackFx,
+    left: &mut [f32],
+    right: &mut [f32],
+    sc: Option<(&[f32], &[f32])>,
+    project: &AudioProject,
+    t_start: f64,
+    sr: u32,
+    fx_prefix: &str,
+) {
+    let lanes: Vec<(&str, &AutomationLane)> = project
+        .automation_lanes
+        .iter()
+        .filter(|l| !l.bypassed && !l.points.is_empty())
+        .filter_map(|l| l.target.strip_prefix(fx_prefix).map(|p| (p, l)))
+        .collect();
+
+    if lanes.is_empty() {
+        if !fx.process_offline_full(left, right, sc) {
+            fx.process_in_place(left, right, sc);
+        }
+        return;
+    }
+
+    let n = left.len().min(right.len());
+    let alpha = dezipper_alpha(sr, AUTO_STEP_FRAMES);
+    let mut smoothed: Vec<Option<f64>> = vec![None; lanes.len()];
+    let mut pos = 0usize;
+    while pos < n {
+        let end = (pos + AUTO_STEP_FRAMES).min(n);
+        let beat = seconds_to_beat(project, t_start + pos as f64 / f64::from(sr));
+        for (idx, &(param_id, lane)) in lanes.iter().enumerate() {
+            if let Some(raw) = eval_automation_curve(&lane.points, beat) {
+                let val = match smoothed[idx] {
+                    None => raw,
+                    Some(_) if lane_is_step_at(lane, beat) => raw,
+                    Some(prev) => prev + alpha * (raw - prev),
+                };
+                smoothed[idx] = Some(val);
+                let _ = fx.set_param(param_id, val);
+            }
+        }
+        let sc_sub = sc.map(|(sl, sr_b)| {
+            let e = end.min(sl.len()).min(sr_b.len());
+            let s = pos.min(e);
+            (&sl[s..e], &sr_b[s..e])
+        });
+        fx.process_in_place(&mut left[pos..end], &mut right[pos..end], sc_sub);
+        pos = end;
+    }
+}
+
 /// Render an `AudioProject` offline into deterministic 48 kHz stereo 24-bit WAV bytes.
 pub fn render_project(
     project: &AudioProject,
@@ -206,19 +321,46 @@ pub fn render_project_with_buffers(
             continue;
         }
         let mut synth = build_track_synth(project, track, project_dir)?;
-        let events =
-            schedule_track_events(project, track, opts.start_beat, opts.end_beat, t_start, sr);
+        let events = schedule_track_events(
+            project,
+            track,
+            opts.start_beat,
+            opts.end_beat,
+            t_start,
+            sr,
+            total_frames,
+        );
 
         let mut tr_l = vec![0.0f32; total_frames];
         let mut tr_r = vec![0.0f32; total_frames];
+        let has_pre_fader_send = track
+            .sends
+            .iter()
+            .any(|s| !s.bypassed && s.pre_fader && project.buses.contains_key(&s.bus_id));
+        let mut pre_l = if has_pre_fader_send {
+            vec![0.0f32; total_frames]
+        } else {
+            Vec::new()
+        };
+        let mut pre_r = if has_pre_fader_send {
+            vec![0.0f32; total_frames]
+        } else {
+            Vec::new()
+        };
         let mut blk_l = [0.0f32; BLOCK_SIZE];
         let mut blk_r = [0.0f32; BLOCK_SIZE];
 
         let mut ev_idx = 0usize;
         let mut pos = 0usize;
 
-        let tr_gain = db_to_lin(track.gain_db);
-        let (pan_l, pan_r) = equal_power_pan(track.pan);
+        let gain_lane = find_lane(project, &format!("track.{tid}.gain_db"));
+        let pan_lane = find_lane(project, &format!("track.{tid}.pan"));
+        let mut sm_gain_db = f64::from(track.gain_db);
+        let mut sm_pan = f64::from(track.pan);
+        let mixer_alpha = dezipper_alpha(sr, BLOCK_SIZE);
+
+        let tr_gain_static = db_to_lin(track.gain_db);
+        let (pan_l_static, pan_r_static) = equal_power_pan(track.pan);
 
         let synth_sc_key = synth_sc_source.get(tid).cloned();
 
@@ -283,14 +425,51 @@ pub fn render_project_with_buffers(
                 );
             }
 
-            for k in 0..block_len {
-                tr_l[pos + k] = sanitize_sample(blk_l[k]) * tr_gain * pan_l;
-                tr_r[pos + k] = sanitize_sample(blk_r[k]) * tr_gain * pan_r;
+            let (tr_gain, pan_l, pan_r) = if gain_lane.is_some() || pan_lane.is_some() {
+                let beat = seconds_to_beat(project, t_start + pos as f64 / f64::from(sr));
+                if let Some(gl) = gain_lane {
+                    if let Some(raw) = eval_automation_curve(&gl.points, beat) {
+                        if pos == 0 || lane_is_step_at(gl, beat) {
+                            sm_gain_db = raw;
+                        } else {
+                            sm_gain_db += mixer_alpha * (raw - sm_gain_db);
+                        }
+                    }
+                }
+                if let Some(pl_lane) = pan_lane {
+                    if let Some(raw) = eval_automation_curve(&pl_lane.points, beat) {
+                        if pos == 0 || lane_is_step_at(pl_lane, beat) {
+                            sm_pan = raw;
+                        } else {
+                            sm_pan += mixer_alpha * (raw - sm_pan);
+                        }
+                    }
+                }
+                let (pl, pr) = equal_power_pan((sm_pan as f32).clamp(-1.0, 1.0));
+                (db_to_lin((sm_gain_db as f32).clamp(-96.0, 18.0)), pl, pr)
+            } else {
+                (tr_gain_static, pan_l_static, pan_r_static)
+            };
+
+            if has_pre_fader_send {
+                for k in 0..block_len {
+                    let sl = sanitize_sample(blk_l[k]) * pan_l;
+                    let sr_s = sanitize_sample(blk_r[k]) * pan_r;
+                    pre_l[pos + k] = sl;
+                    pre_r[pos + k] = sr_s;
+                    tr_l[pos + k] = sl * tr_gain;
+                    tr_r[pos + k] = sr_s * tr_gain;
+                }
+            } else {
+                for k in 0..block_len {
+                    tr_l[pos + k] = sanitize_sample(blk_l[k]) * tr_gain * pan_l;
+                    tr_r[pos + k] = sanitize_sample(blk_r[k]) * tr_gain * pan_r;
+                }
             }
             pos = block_end;
         }
 
-        // Run track FX chain (supporting both retrocausal full-timeline Chrono-Fold & forward FX!)
+        // Run track FX chain (supporting retrocausal Chrono-Fold, forward FX, and song-level FX automation!)
         if let Some(factory) = crate::synth::plugin_factory() {
             for slot in &track.fx {
                 if slot.bypassed {
@@ -302,9 +481,17 @@ pub fn render_project_with_buffers(
                         .as_deref()
                         .and_then(|key_id| sidechain_cache.get(key_id))
                         .map(|(sl, sr_b)| (sl.as_slice(), sr_b.as_slice()));
-                    if !fx.process_offline_full(&mut tr_l, &mut tr_r, sc) {
-                        fx.process_in_place(&mut tr_l, &mut tr_r, sc);
-                    }
+                    let fx_prefix = format!("track.{tid}.fx.{}.", slot.id);
+                    run_fx_slot_with_automation(
+                        fx.as_mut(),
+                        &mut tr_l,
+                        &mut tr_r,
+                        sc,
+                        project,
+                        t_start,
+                        sr,
+                        &fx_prefix,
+                    );
                 }
             }
         }
@@ -331,6 +518,53 @@ pub fn render_project_with_buffers(
 
         if opts.render_stems {
             stems_wav.insert(tid.clone(), encode_wav_24bit(&tr_l, &tr_r, sr)?);
+        }
+
+        // Parallel Aux Sends -> shared Return buses in `project.buses` (pre- or post-fader).
+        for send in &track.sends {
+            if send.bypassed || !project.buses.contains_key(&send.bus_id) {
+                continue;
+            }
+            let send_lane = find_lane(
+                project,
+                &format!("track.{tid}.send.{}.gain_db", send.bus_id),
+            );
+            let (src_l, src_r) = if send.pre_fader && has_pre_fader_send {
+                (&pre_l, &pre_r)
+            } else {
+                (&tr_l, &tr_r)
+            };
+            let entry = bus_bufs
+                .entry(send.bus_id.clone())
+                .or_insert_with(|| (vec![0.0; total_frames], vec![0.0; total_frames]));
+            if let Some(lane) = send_lane {
+                let alpha = dezipper_alpha(sr, AUTO_STEP_FRAMES);
+                let mut sm_db = f64::from(send.gain_db);
+                let mut p = 0usize;
+                while p < total_frames {
+                    let end = (p + AUTO_STEP_FRAMES).min(total_frames);
+                    let beat = seconds_to_beat(project, t_start + p as f64 / f64::from(sr));
+                    if let Some(raw) = eval_automation_curve(&lane.points, beat) {
+                        if p == 0 || lane_is_step_at(lane, beat) {
+                            sm_db = raw;
+                        } else {
+                            sm_db += alpha * (raw - sm_db);
+                        }
+                    }
+                    let sg = db_to_lin((sm_db as f32).clamp(-96.0, 12.0));
+                    for i in p..end {
+                        entry.0[i] += src_l[i] * sg;
+                        entry.1[i] += src_r[i] * sg;
+                    }
+                    p = end;
+                }
+            } else {
+                let sg = db_to_lin(send.gain_db.clamp(-96.0, 12.0));
+                for i in 0..total_frames {
+                    entry.0[i] += src_l[i] * sg;
+                    entry.1[i] += src_r[i] * sg;
+                }
+            }
         }
 
         // Route into bus (if configured and present) or directly into master.
@@ -390,13 +624,89 @@ pub fn render_project_with_buffers(
         }
     }
 
-    // Master gain + smooth safety soft-clipper (zero NaN/Inf, ceiling <= -0.1 dBFS)
-    let mg = db_to_lin(project.master_gain_db);
+    // Master gain (supporting optional `master.gain_db` song automation)
+    let master_gain_lane = find_lane(project, "master.gain_db");
+    if let Some(lane) = master_gain_lane {
+        let alpha = dezipper_alpha(sr, AUTO_STEP_FRAMES);
+        let mut sm_db = f64::from(project.master_gain_db);
+        let mut p = 0usize;
+        while p < total_frames {
+            let end = (p + AUTO_STEP_FRAMES).min(total_frames);
+            let beat = seconds_to_beat(project, t_start + p as f64 / f64::from(sr));
+            if let Some(raw) = eval_automation_curve(&lane.points, beat) {
+                if p == 0 || lane_is_step_at(lane, beat) {
+                    sm_db = raw;
+                } else {
+                    sm_db += alpha * (raw - sm_db);
+                }
+            }
+            let mg = db_to_lin((sm_db as f32).clamp(-96.0, 12.0));
+            for i in p..end {
+                master_l[i] = sanitize_sample(master_l[i] * mg);
+                master_r[i] = sanitize_sample(master_r[i] * mg);
+            }
+            p = end;
+        }
+    } else {
+        let mg = db_to_lin(project.master_gain_db);
+        for i in 0..total_frames {
+            master_l[i] = sanitize_sample(master_l[i] * mg);
+            master_r[i] = sanitize_sample(master_r[i] * mg);
+        }
+    }
+
+    // Run master bus FX chain (`project.master_fx`, supporting song-level `master.fx.<id>.<param>` automation).
+    let mut has_tp_limiter = false;
+    if let Some(factory) = crate::synth::plugin_factory() {
+        for slot in &project.master_fx {
+            if slot.bypassed {
+                continue;
+            }
+            let k = slot.kind.trim().to_ascii_lowercase();
+            if matches!(
+                k.as_str(),
+                "tp_limiter" | "true_peak_limiter" | "brickwall_limiter"
+            ) {
+                has_tp_limiter = true;
+            }
+            if let Some(mut fx) = factory.build_fx(slot, sr) {
+                let sc = slot
+                    .sidechain_source
+                    .as_deref()
+                    .and_then(|key_id| sidechain_cache.get(key_id))
+                    .map(|(sl, sr_b)| (sl.as_slice(), sr_b.as_slice()));
+                let fx_prefix = format!("master.fx.{}.", slot.id);
+                run_fx_slot_with_automation(
+                    fx.as_mut(),
+                    &mut master_l,
+                    &mut master_r,
+                    sc,
+                    project,
+                    t_start,
+                    sr,
+                    &fx_prefix,
+                );
+            }
+        }
+    }
+
+    // Final safety stage: if a dedicated True-Peak Brickwall Limiter is active on master_fx,
+    // preserve its exact ceiling untouched (only hard-clamp against NaN/Inf/overload);
+    // otherwise keep the smooth soft-clip safety ceiling (`<= -0.1 dBFS`) for backwards compatibility.
     let mut peak_l = 0.0f32;
     let mut peak_r = 0.0f32;
     for i in 0..total_frames {
-        let l = soft_limit(sanitize_sample(master_l[i] * mg));
-        let r = soft_limit(sanitize_sample(master_r[i] * mg));
+        let (l, r) = if has_tp_limiter {
+            (
+                sanitize_sample(master_l[i]).clamp(-0.9999, 0.9999),
+                sanitize_sample(master_r[i]).clamp(-0.9999, 0.9999),
+            )
+        } else {
+            (
+                soft_limit(sanitize_sample(master_l[i])),
+                soft_limit(sanitize_sample(master_r[i])),
+            )
+        };
         master_l[i] = l;
         master_r[i] = r;
         peak_l = peak_l.max(l.abs());
@@ -513,10 +823,12 @@ fn schedule_track_events(
     end_beat: f64,
     t_start: f64,
     sr: u32,
+    total_frames: usize,
 ) -> Vec<ScheduledEvent> {
     let mut events = Vec::new();
     let beats_per_bar = f64::from(project.time_sig.0.max(1));
     let inst_prefix = format!("track.{}.inst.", track.id);
+    let groove = track.groove.as_ref().or(project.groove.as_ref());
 
     for clip in &track.clips {
         let Some(pat) = project.patterns.get(&clip.pattern_id) else {
@@ -553,22 +865,61 @@ fn schedule_track_events(
                     if sub_beat >= end_beat {
                         break;
                     }
-                    let on_t = (beat_to_seconds(project, sub_beat) - t_start).max(0.0);
-                    let off_t =
-                        (beat_to_seconds(project, sub_beat + sub_dur * 0.92) - t_start).max(on_t);
-                    let on_sample = (on_t * f64::from(sr)).round() as usize;
-                    let off_sample = (off_t * f64::from(sr)).round() as usize;
                     let sub_seed = derive_event_seed(
                         project.project_seed,
                         bar_idx,
                         &track.id,
                         seed.wrapping_add(u64::from(r)),
                     );
+
+                    // Optional deterministic groove: swing + push/pull + triangular micro-jitter + velocity humanization.
+                    let (swung_beat, time_offset_s, velocity) = if let Some(g) = groove {
+                        let grid = g.swing_grid_beats.clamp(0.0625, 2.0);
+                        let swing_pct = g.swing_pct.clamp(50.0, 75.0);
+                        let swing_shift = if (swing_pct - 50.0).abs() > 1e-4 {
+                            let grid_idx = (sub_beat / grid).round();
+                            let near_grid = (sub_beat - grid_idx * grid).abs() <= 0.15 * grid;
+                            let is_offbeat = (grid_idx as i64).rem_euclid(2) == 1;
+                            if near_grid && is_offbeat {
+                                (f64::from(swing_pct - 50.0) / 50.0) * grid
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            0.0
+                        };
+                        let mut grng = SeededRng::new(sub_seed ^ 0x600D_71AE);
+                        let jitter_s = if g.micro_jitter_ms > 0.0 {
+                            let tri = grng.next_f32() + grng.next_f32() - 1.0;
+                            f64::from(tri * g.micro_jitter_ms.clamp(0.0, 25.0)) * 0.001
+                        } else {
+                            0.0
+                        };
+                        let push_pull_s = f64::from(g.push_pull_ms.clamp(-30.0, 30.0)) * 0.001;
+                        let vel = if g.velocity_humanize > 0.0 {
+                            let delta =
+                                (grng.next_f32() * 2.0 - 1.0) * g.velocity_humanize.clamp(0.0, 0.5);
+                            (ev.velocity + delta).clamp(0.05, 1.0)
+                        } else {
+                            ev.velocity.clamp(0.0, 1.0)
+                        };
+                        (sub_beat + swing_shift, push_pull_s + jitter_s, vel)
+                    } else {
+                        (sub_beat, 0.0, ev.velocity.clamp(0.0, 1.0))
+                    };
+
+                    let on_t =
+                        (beat_to_seconds(project, swung_beat) - t_start + time_offset_s).max(0.0);
+                    let off_t = (beat_to_seconds(project, swung_beat + sub_dur * 0.92) - t_start
+                        + time_offset_s)
+                        .max(on_t);
+                    let on_sample = (on_t * f64::from(sr)).round() as usize;
+                    let off_sample = (off_t * f64::from(sr)).round() as usize;
                     events.push(ScheduledEvent::NoteOn {
                         sample: on_sample,
                         note: ev.note,
                         midi_pitch: f64::from(ev.note),
-                        velocity: ev.velocity.clamp(0.0, 1.0),
+                        velocity,
                         seed: sub_seed,
                     });
                     events.push(ScheduledEvent::NoteOff {
@@ -595,6 +946,45 @@ fn schedule_track_events(
                     }
                 }
             }
+        }
+    }
+
+    // Schedule song/track-level multi-bar instrument automation lanes (`track.<id>.inst.<param>`)
+    // sampled every `AUTO_STEP_FRAMES` (1.33 ms @ 48 kHz) with 5 ms de-zippering!
+    let auto_alpha = dezipper_alpha(sr, AUTO_STEP_FRAMES);
+    for lane in &project.automation_lanes {
+        if lane.bypassed || lane.points.is_empty() {
+            continue;
+        }
+        let Some(param_id) = lane.target.strip_prefix(&inst_prefix) else {
+            continue;
+        };
+        let mut sm_val: Option<f64> = None;
+        let mut last_emitted: Option<f64> = None;
+        let mut sample = 0usize;
+        while sample < total_frames {
+            let beat = seconds_to_beat(project, t_start + sample as f64 / f64::from(sr));
+            if let Some(raw) = eval_automation_curve(&lane.points, beat) {
+                let val = match sm_val {
+                    None => raw,
+                    Some(_) if lane_is_step_at(lane, beat) => raw,
+                    Some(prev) => prev + auto_alpha * (raw - prev),
+                };
+                sm_val = Some(val);
+                let should_emit = match last_emitted {
+                    None => true,
+                    Some(prev) => (val - prev).abs() > 1e-6,
+                };
+                if should_emit {
+                    events.push(ScheduledEvent::Param {
+                        sample,
+                        param_id: param_id.to_string(),
+                        value: val,
+                    });
+                    last_emitted = Some(val);
+                }
+            }
+            sample += AUTO_STEP_FRAMES;
         }
     }
 

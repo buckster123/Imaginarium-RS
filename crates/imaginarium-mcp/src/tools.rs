@@ -522,7 +522,7 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_forge_command",
-            "Dispatch one or more AudioCommand mutations (set_tempo, create_track, upsert_pattern, patch_pattern_events, place_clip, set_param, set_mixer, set_lock, register_sample, upsert_bus, etc.) through the unified full-duplex bus. Enforces LockMode (HardLock/SoftGuard) and emits DuplexEvents.",
+            "Dispatch one or more AudioCommand mutations (set_tempo, create_track, upsert_pattern, patch_pattern_events, place_clip, set_param, set_mixer, set_lock, register_sample, upsert_bus, set_track_sends, upsert_automation_lane, remove_automation_lane, set_groove, upsert_track_fx, upsert_master_fx, remove_master_fx, set_tuning, etc.) through the unified full-duplex bus. Enforces LockMode (HardLock/SoftGuard) and emits DuplexEvents.",
             json!({
                 "type": "object",
                 "properties": {
