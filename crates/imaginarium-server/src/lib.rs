@@ -60,10 +60,12 @@ pub struct ServeOptions {
     pub allow_lan_review_no_auth: bool,
 }
 
-/// Build router + bind checks + listen.
-pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
+pub(crate) fn build_app_state(
+    mut cfg: Config,
+    opts: &ServeOptions,
+    node_token: Option<String>,
+) -> Result<AppState> {
     let loopback = is_loopback_bind(&opts.bind);
-    let node_token = cfg.resolve_node_token();
     let tokens = TokenStore::open(&cfg.tokens_db_path(), node_token)?;
     if !loopback && !tokens.has_any_auth()? && !opts.allow_lan_review_no_auth {
         bail!(
@@ -87,16 +89,15 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
         );
     }
 
-    let mut cfg = cfg;
     cfg.server.bind = opts.bind.clone();
     cfg.server.allow_localhost_no_auth = opts.allow_localhost_no_auth;
     cfg.server.allow_lan_review_no_auth = opts.allow_lan_review_no_auth;
 
     let client = ProviderRouter::from_config(cfg.clone()).without_local_rate();
-    if !client.has_any_provider_credentials() && !opts.allow_lan_review_no_auth {
-        bail!(
-            "at least one upstream provider credential is required for serve \
-             (set XAI_API_KEY and/or GEMINI_API_KEY)"
+    if !client.has_any_provider_credentials() {
+        tracing::warn!(
+            "no upstream cloud provider keys configured (XAI_API_KEY / GEMINI_API_KEY / FAL_KEY) — \
+             running in $0 local studio mode (Audio Forge, Visual Forge, Craft, Tier-0 Video QA, Screening Room)"
         );
     }
     let library = Library::new(cfg.library_dir());
@@ -105,11 +106,30 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
     let (forge_tx, _) = tokio::sync::broadcast::channel::<ForgeWsBroadcast>(128);
     let (visual_tx, _) = tokio::sync::broadcast::channel::<VisualWsBroadcast>(128);
 
+    Ok(AppState {
+        cfg: Arc::new(cfg),
+        client: Arc::new(client),
+        library: Arc::new(library),
+        tokens: Arc::new(Mutex::new(tokens)),
+        allow_localhost_no_auth: opts.allow_localhost_no_auth,
+        allow_lan_review_no_auth: opts.allow_lan_review_no_auth,
+        review_tx,
+        forge_tx,
+        visual_tx,
+        rate_limiter,
+    })
+}
+
+/// Build router + bind checks + listen.
+pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
+    let node_token = cfg.resolve_node_token();
+    let state = build_app_state(cfg, &opts, node_token)?;
+
     // Lightweight cross-process watcher so reviews created via CLI or MCP trigger
     // instant SSE updates in connected LAN Screening Room browsers.
     {
-        let db_path = cfg.db_path();
-        let tx = review_tx.clone();
+        let db_path = state.cfg.db_path();
+        let tx = state.review_tx.clone();
         tokio::spawn(async move {
             let mut last_stamp = imaginarium_core::reviews::ReviewStore::open(&db_path)
                 .ok()
@@ -131,21 +151,6 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
             }
         });
     }
-
-    let allow_localhost_no_auth = opts.allow_localhost_no_auth;
-    let allow_lan_review_no_auth = opts.allow_lan_review_no_auth;
-    let state = AppState {
-        cfg: Arc::new(cfg),
-        client: Arc::new(client),
-        library: Arc::new(library),
-        tokens: Arc::new(Mutex::new(tokens)),
-        allow_localhost_no_auth,
-        allow_lan_review_no_auth,
-        review_tx,
-        forge_tx: forge_tx.clone(),
-        visual_tx: visual_tx.clone(),
-        rate_limiter,
-    };
 
     // Lightweight cross-process watcher so Audio Forge mutations made via CLI or MCP
     // push live `state_delta` updates to connected `/ws/audio/{id}` browser viewports.
@@ -324,4 +329,102 @@ pub async fn serve_from_config(
 /// share one walk.
 pub fn job_content_path(library_root: &Path, job_id: &str, index: u32) -> Option<PathBuf> {
     imaginarium_core::library::resolve_job_asset(library_root, job_id, index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    fn keyless_test_config(data_home: PathBuf) -> Config {
+        let mut cfg = Config {
+            data_home: data_home.clone(),
+            config_path: data_home.join("config.toml"),
+            ..Config::default()
+        };
+        cfg.upstream.api_key_env = "__IMAGINARIUM_TEST_NO_XAI_KEY__".into();
+        cfg.google.api_key_env = "__IMAGINARIUM_TEST_NO_GEMINI_KEY__".into();
+        cfg.fal.api_key_env = "__IMAGINARIUM_TEST_NO_FAL_KEY__".into();
+        imaginarium_core::paths::ensure_layout(&cfg.data_home).unwrap();
+        cfg
+    }
+
+    #[test]
+    fn non_loopback_bind_without_auth_still_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = keyless_test_config(dir.path().to_path_buf());
+        let opts = ServeOptions {
+            bind: "0.0.0.0:8791".into(),
+            allow_localhost_no_auth: false,
+            allow_lan_review_no_auth: false,
+        };
+        let err = match build_app_state(cfg, &opts, None) {
+            Ok(_) => panic!("non-loopback bind without auth must fail closed"),
+            Err(e) => e.to_string(),
+        };
+        assert!(
+            err.contains("refusing non-loopback bind"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn keyless_local_forge_serve_boots_and_serves_audio_forge_while_cloud_gen_returns_503() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = keyless_test_config(dir.path().to_path_buf());
+        let opts = ServeOptions {
+            bind: "127.0.0.1:8791".into(),
+            allow_localhost_no_auth: false,
+            allow_lan_review_no_auth: false,
+        };
+        let token = "test-pi-forge-token-123456";
+        let state = build_app_state(cfg, &opts, Some(token.to_string()))
+            .expect("keyless local Forge server should construct cleanly");
+
+        let app = Router::new()
+            .merge(routes::public_router())
+            .merge(api_router(state));
+
+        // 1. Local Audio Forge project creation works with zero cloud API keys ($0 local DSP).
+        let forge_req = Request::builder()
+            .method("POST")
+            .uri("/v1/audio-forge/projects")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"name":"Pi Forge Synth","bpm":128.0}"#))
+            .unwrap();
+        let forge_res = app.clone().oneshot(forge_req).await.unwrap();
+        assert_eq!(forge_res.status(), StatusCode::OK);
+        let forge_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(forge_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(forge_json["ok"], true);
+        assert_eq!(forge_json["project"]["name"], "Pi Forge Synth");
+
+        // 2. Unconfigured cloud provider returns honest 503 SERVICE_UNAVAILABLE (not 502).
+        let img_req = Request::builder()
+            .method("POST")
+            .uri("/v1/images/generations")
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"prompt":"cybernetic nebula","model":"grok-imagine-image"}"#,
+            ))
+            .unwrap();
+        let img_res = app.oneshot(img_req).await.unwrap();
+        assert_eq!(img_res.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let img_json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(img_res.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(img_json["ok"], false);
+        assert!(
+            img_json["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("missing credential"),
+            "unexpected error payload: {img_json}"
+        );
+    }
 }
