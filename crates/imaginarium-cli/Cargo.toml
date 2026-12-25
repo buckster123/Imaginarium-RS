@@ -1,17 +1,21 @@
 [package]
 name = "imaginarium-cli"
 version.workspace = true
-edition = "2021"
+edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Imaginarium CLI — local-first xAI Imagine studio gateway"
+description = "Imaginarium CLI — local-first multi-provider media studio, Audio Forge DAW & Visual Forge GPU VJ"
 default-run = "imaginarium"
 
 [[bin]]
 name = "imaginarium"
 path = "src/main.rs"
+
+[features]
+default = []
+midi = ["imaginarium-core/midi"]
 
 [dependencies]
 imaginarium-core.workspace = true

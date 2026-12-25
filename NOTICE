@@ -14,3 +14,24 @@ Airwindows DSP Algorithms (Pure-Rust Ports in crates/audio-synths/src/fx/airwind
 Selected algorithms (Console8, ToTape, Density, PurestDrive, Galactic) are pure-Rust
 ports inspired by Airwindows (https://github.com/airwindows/airwindows),
 Copyright (c) Chris Johnson (Airwindows), licensed under the MIT License.
+
+Mutable Instruments Macro-Oscillator & DSP Concepts (crates/audio-synths)
+-------------------------------------------------------------------------
+MacroSynth (`mi-plaits-dsp-rs`, https://github.com/sourcebox/mi-plaits-dsp-rs) is a
+Rust port by Oliver Rockstedt (MIT License) of Mutable Instruments Plaits DSP code,
+Copyright (c) 2016 Émilie Gillet (MIT License).
+
+Open303 Acid Diode-Ladder Filter Reference (crates/audio-synths/src/classic/acid_diode.rs)
+------------------------------------------------------------------------------------------
+Acid diode-ladder filter topology draws on Open303 (https://github.com/maddanio/open303),
+Copyright (c) Robin Schmidt, licensed under the MIT License.
+
+MSFA 6-Operator FM Synthesis Reference (crates/audio-synths/src/classic/fm_6op.rs)
+----------------------------------------------------------------------------------
+6-operator FM operator/envelope scaling draws on music-synthesizer-for-android (msfa),
+Copyright (c) Google Inc., licensed under the Apache License, Version 2.0.
+
+Clean-Room VST 3 Interface Bindings (`vst3` crate in crates/audio-clap)
+-----------------------------------------------------------------------
+VST 3 COM interface definitions use `coupler-rs/vst3-rs` (`MIT OR Apache-2.0`),
+generated clean-room against Steinberg's MIT-licensed VST 3.8.0+ SDK specification.

@@ -1,1 +1,1 @@
-# rustfmt defaults
+edition = "2021"

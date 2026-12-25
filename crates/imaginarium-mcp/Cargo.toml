@@ -1,12 +1,12 @@
 [package]
 name = "imaginarium-mcp"
 version.workspace = true
-edition = "2021"
+edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "MCP stdio server for Imaginarium-RS"
+description = "52-tool NDJSON MCP-over-stdio server for Imaginarium-RS"
 
 [lib]
 name = "imaginarium_mcp"

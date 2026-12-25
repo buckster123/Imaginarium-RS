@@ -1,5 +1,5 @@
 //! Native Stage & Pro VJ Texture Sharing Capability Descriptor (`OMT`, `Syphon`, `Spout2`,
-//! Display-2 Borderless Stage, and Zero-Chrome LAN WebGPU/WebGL2 TV Stage URLs).
+//! and Zero-Chrome LAN WebGPU/WebGL2 TV Stage URLs).
 
 use serde::{Deserialize, Serialize};
 
@@ -62,24 +62,20 @@ pub fn io_capabilities() -> VisualIoCapabilities {
             ),
         },
         omt: ProtocolStatus {
-            available: cfg!(feature = "omt"),
+            available: false,
             license: "MIT (openmediatransport + vmx)".into(),
-            detail: if cfg!(feature = "omt") {
-                "Open Media Transport LAN video sharing active".into()
-            } else {
-                "Feature-gated (compile with `--features visual-io/omt` for LAN OMT video feed)"
-                    .into()
-            },
+            detail: "Planned roadmap extension (use LAN TV Stage /#/vj/stage/{project_id} today)"
+                .into(),
         },
         syphon: ProtocolStatus {
-            available: cfg!(all(target_os = "macos", feature = "syphon")),
+            available: false,
             license: "MIT (syphon-wgpu)".into(),
-            detail: "macOS zero-copy Metal GPU texture sharing (enable `--features visual-io/syphon` on macOS)".into(),
+            detail: "Planned macOS Metal zero-copy texture bridge (use LAN TV Stage today)".into(),
         },
         spout2: ProtocolStatus {
-            available: cfg!(all(target_os = "windows", feature = "spout")),
+            available: false,
             license: "MIT/Apache-2.0 (spout)".into(),
-            detail: "Windows zero-copy DX12 GPU texture sharing (enable `--features visual-io/spout` on Windows)".into(),
+            detail: "Planned Windows DX12 zero-copy texture bridge (use LAN TV Stage today)".into(),
         },
         lan_tv_stage: ProtocolStatus {
             available: true,

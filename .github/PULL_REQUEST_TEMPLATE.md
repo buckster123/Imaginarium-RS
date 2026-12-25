@@ -11,8 +11,10 @@
 Ran locally the same gates CI runs:
 
 - [ ] `cargo fmt --all -- --check`
-- [ ] `cargo clippy -p imaginarium-core -p imaginarium-cli -p imaginarium-mcp -p imaginarium-server -- -D warnings`
-- [ ] `cargo test -p imaginarium-core -p imaginarium-cli -p imaginarium-mcp`
+- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- [ ] `cargo clippy -p imaginarium-cli --features midi --all-targets --locked -- -D warnings`
+- [ ] `cargo test --workspace --locked`
+- [ ] `cd ui-web && npm run build && git diff --exit-code dist/`
 
 ## Notes
 
