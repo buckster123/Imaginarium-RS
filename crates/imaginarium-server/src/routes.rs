@@ -261,6 +261,7 @@ fn client_err(e: imaginarium_core::Error) -> Response {
             return crate::auth::rate_limit_response(retry_after_s);
         }
         E::InvalidMode(_) | E::SpendLimit(_) => StatusCode::BAD_REQUEST,
+        E::MissingCredential(_) | E::Config(_) => StatusCode::SERVICE_UNAVAILABLE,
         E::Forbidden(_) => StatusCode::FORBIDDEN,
         E::JobNotFound(_) => StatusCode::NOT_FOUND,
         _ => StatusCode::BAD_GATEWAY,

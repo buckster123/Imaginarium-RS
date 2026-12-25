@@ -1458,8 +1458,8 @@ fn detect_audio_onset_peaks(
     }
     let raw = &output.stdout;
     let mut pcm = Vec::with_capacity(raw.len() / 2);
-    for chunk in raw.chunks_exact(2) {
-        pcm.push(i16::from_le_bytes([chunk[0], chunk[1]]));
+    for chunk in raw.as_chunks::<2>().0 {
+        pcm.push(i16::from_le_bytes(*chunk));
     }
     Ok(pick_spectral_flux_peaks(
         &pcm, 16_000, max_peaks, min_gap_s, 0.35,
