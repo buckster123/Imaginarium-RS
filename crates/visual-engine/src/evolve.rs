@@ -213,7 +213,7 @@ fn mean_frame_motion(a: &[u8], b: &[u8]) -> f32 {
     }
     let mut acc = 0.0f64;
     let mut n = 0usize;
-    for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
         let d = (f64::from(pa[0]).sub_abs(f64::from(pb[0]))
             + f64::from(pa[1]).sub_abs(f64::from(pb[1]))
             + f64::from(pa[2]).sub_abs(f64::from(pb[2])))

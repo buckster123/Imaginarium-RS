@@ -34,7 +34,7 @@ edition = "2021"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/buckster123/Imaginarium-RS"
 authors = ["Andre <buckster123>"]
-rust-version = "1.87"
+rust-version = "1.88"
 
 [workspace.dependencies]
 audio-core = { path = "crates/audio-core", version = "0.1.0" }

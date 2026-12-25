@@ -308,7 +308,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
         let flow = derive_flow_rgba(Some(&frame_a), &frame_b, w, h);
         assert!(flow
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|px| px[0] > 40 || px[1] > 40 || px[2] > 40));
 
         // 2. Live headless GPU evolutionary look discovery (4 gens x 6 pop)

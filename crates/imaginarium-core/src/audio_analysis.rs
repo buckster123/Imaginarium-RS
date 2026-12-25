@@ -521,8 +521,8 @@ fn decode_mono_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
     }
 
     let mut samples = Vec::with_capacity(raw.len() / 4);
-    for chunk in raw.chunks_exact(4) {
-        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for chunk in raw.as_chunks::<4>().0 {
+        samples.push(f32::from_le_bytes(*chunk));
     }
     Ok(samples)
 }
@@ -704,8 +704,8 @@ fn decode_stereo_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
         return Err(Error::other("decoded stereo audio too short"));
     }
     let mut samples = Vec::with_capacity(raw.len() / 4);
-    for chunk in raw.chunks_exact(4) {
-        samples.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for chunk in raw.as_chunks::<4>().0 {
+        samples.push(f32::from_le_bytes(*chunk));
     }
     Ok(samples)
 }

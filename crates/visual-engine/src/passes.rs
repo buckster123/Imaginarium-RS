@@ -74,7 +74,7 @@ pub fn derive_beauty_alpha(rgba: &[u8], luma_threshold: f32) -> Vec<u8> {
     let low = luma_threshold.clamp(0.02, 0.35);
     let high = (low + 0.14).min(0.65);
     let mut out = rgba.to_vec();
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         let max_c = f32::from(px[0].max(px[1]).max(px[2])) / 255.0;
         let lum = luma_u8(px[0], px[1], px[2]);
         let energy = max_c.max(lum);
@@ -89,7 +89,7 @@ pub fn derive_edges_rgba(rgba: &[u8], width: u32, height: u32) -> Vec<u8> {
     let w = width as usize;
     let h = height as usize;
     let mut lum = vec![0.0f32; w * h];
-    for (i, px) in rgba.chunks_exact(4).enumerate() {
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
         lum[i] = luma_u8(px[0], px[1], px[2]);
     }
     let mut out = vec![0u8; w * h * 4];
@@ -191,7 +191,7 @@ pub fn derive_flow_rgba(
     let w = width as usize;
     let h = height as usize;
     let mut out = vec![0u8; w * h * 4];
-    for px in out.chunks_exact_mut(4) {
+    for px in out.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
     let Some(prev) = prev_rgba else {

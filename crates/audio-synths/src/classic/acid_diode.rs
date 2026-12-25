@@ -55,10 +55,10 @@ impl DiodeLadder {
         self.s[0] = y0 + v0;
 
         let mut x = y0;
-        for i in 1..4 {
-            let v = (x - self.s[i]) * g2;
-            let y = (v + self.s[i]).tanh();
-            self.s[i] = y + v;
+        for pole in &mut self.s[1..4] {
+            let v = (x - *pole) * g2;
+            let y = (v + *pole).tanh();
+            *pole = y + v;
             x = y;
         }
         // Tap 3rd/4th blend for classic 18 dB/oct acid bite
