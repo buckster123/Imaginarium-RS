@@ -28,6 +28,7 @@ pub trait Backend: Send + Sync {
         model: Option<&str>,
         n: u32,
         duration: u32,
+        chars: Option<usize>,
         resolution: Option<&str>,
     ) -> Result<Value>;
     async fn image_generate(&self, args: &Value) -> Result<Value>;
@@ -331,14 +332,25 @@ impl Backend for LocalBackend {
         model: Option<&str>,
         n: u32,
         duration: u32,
+        chars: Option<usize>,
         resolution: Option<&str>,
     ) -> Result<Value> {
-        let def = if kind == "video" { "1.5" } else { "image" };
-        let m = parse_model(model, def)?;
-        let e = if kind == "video" {
-            estimate::estimate_video(m, duration, resolution)
-        } else {
-            estimate::estimate_image_with_resolution(m, n, resolution)
+        let mid = match parse_model_selector(model).map_err(|e| anyhow!(e))? {
+            Some(m) => m,
+            None if kind == "video" => ModelId::Video15,
+            None if kind == "music" => ModelId::MinimaxMusic3,
+            None if kind == "sfx" => ModelId::StableAudio3SmallSfx,
+            None if kind == "audio" || kind == "speech" => ModelId::Gemini38FlashTts,
+            None => ModelId::Image,
+        };
+        let e = match kind {
+            "video" => estimate::estimate_video(mid, duration, resolution),
+            "music" => estimate::estimate_open_audio(mid, f64::from(duration), n),
+            "sfx" => estimate::estimate_open_audio(mid, f64::from(duration), n),
+            "audio" | "speech" => {
+                estimate::estimate_speech(mid, chars.unwrap_or(500.max(n as usize)))
+            }
+            _ => estimate::estimate_image_with_resolution(mid, n, resolution),
         };
         Ok(serde_json::to_value(e)?)
     }
@@ -1131,6 +1143,7 @@ impl Backend for LocalBackend {
     async fn review_wait(&self, args: &Value) -> Result<Value> {
         let review_id = args["review_id"]
             .as_str()
+            .or_else(|| args["id"].as_str())
             .ok_or_else(|| anyhow!("review_id required"))?;
         let no_wait = args["no_wait"].as_bool().unwrap_or(false);
         let timeout_s = crate::args::u32_or(args, "timeout_s", 300)?.clamp(1, 7200) as u64;
@@ -2175,6 +2188,20 @@ impl Backend for LocalBackend {
     }
 }
 
+/// RFC 3986 unreserved percent-encoding for URL path segments and query parameter values
+/// so `ProxyBackend` never suffers path traversal or query splitting (`MCP-08`).
+fn encode_url_component(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
 /// Thin HTTP client to a fat Imaginarium node (Phase 3 API).
 pub struct ProxyBackend {
     http: Client,
@@ -2184,8 +2211,13 @@ pub struct ProxyBackend {
 
 impl ProxyBackend {
     pub fn new(base_url: &str, token: &str) -> Self {
+        let http = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(900))
+            .build()
+            .unwrap_or_else(|_| Client::new());
         Self {
-            http: Client::new(),
+            http,
             base: base_url.trim_end_matches('/').to_string(),
             token: token.to_string(),
         }
@@ -2234,7 +2266,10 @@ impl Backend for ProxyBackend {
             .map(str::trim)
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
         {
-            Some(t) => self.get(&format!("/v1/models?license_tier={t}")).await,
+            Some(t) => {
+                let enc = encode_url_component(t);
+                self.get(&format!("/v1/models?license_tier={enc}")).await
+            }
             None => self.get("/v1/models").await,
         }
     }
@@ -2245,6 +2280,7 @@ impl Backend for ProxyBackend {
         model: Option<&str>,
         n: u32,
         duration: u32,
+        chars: Option<usize>,
         resolution: Option<&str>,
     ) -> Result<Value> {
         self.post(
@@ -2254,6 +2290,7 @@ impl Backend for ProxyBackend {
                 "model": model,
                 "n": n,
                 "duration": duration,
+                "chars": chars,
                 "resolution": resolution,
             }),
         )
@@ -2289,12 +2326,13 @@ impl Backend for ProxyBackend {
     }
 
     async fn job_status(&self, job_id: &str) -> Result<Value> {
-        self.get(&format!("/v1/jobs/{job_id}")).await
+        let id = encode_url_component(job_id);
+        self.get(&format!("/v1/jobs/{id}")).await
     }
 
     async fn job_wait(&self, job_id: &str) -> Result<Value> {
-        self.post(&format!("/v1/jobs/{job_id}/wait"), json!({}))
-            .await
+        let id = encode_url_component(job_id);
+        self.post(&format!("/v1/jobs/{id}/wait"), json!({})).await
     }
 
     async fn jobs_list(&self, limit: usize) -> Result<Value> {
@@ -2394,13 +2432,26 @@ impl Backend for ProxyBackend {
     }
 
     async fn review_create(&self, args: &Value) -> Result<Value> {
-        self.post("/v1/reviews", args.clone()).await
+        let mut doc = self.post("/v1/reviews", args.clone()).await?;
+        let rid_opt = doc
+            .get("review_id")
+            .and_then(Value::as_str)
+            .or_else(|| doc.pointer("/review/review_id").and_then(Value::as_str))
+            .map(str::to_string);
+        if let (Some(rid), Some(obj)) = (rid_opt, doc.as_object_mut()) {
+            obj.entry("review_id").or_insert_with(|| json!(rid));
+            obj.entry("screening_path")
+                .or_insert_with(|| json!(format!("/#/screening/{rid}")));
+        }
+        Ok(doc)
     }
 
     async fn review_wait(&self, args: &Value) -> Result<Value> {
-        let review_id = args["review_id"]
+        let raw_id = args["review_id"]
             .as_str()
+            .or_else(|| args["id"].as_str())
             .ok_or_else(|| anyhow!("review_id required"))?;
+        let review_id = encode_url_component(raw_id);
         let no_wait = args["no_wait"].as_bool().unwrap_or(false);
         let timeout_s = crate::args::u32_or(args, "timeout_s", 300)?.clamp(1, 7200) as u64;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(timeout_s);
@@ -2427,9 +2478,11 @@ impl Backend for ProxyBackend {
         match args["action"].as_str().unwrap_or("list") {
             "list" => self.get("/v1/audio-forge/projects").await,
             "get" => {
-                let id = args["project_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
                 self.get(&format!("/v1/audio-forge/projects/{id}")).await
             }
             "create" => self.post("/v1/audio-forge/projects", args.clone()).await,
@@ -2438,9 +2491,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_command(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/audio-forge/projects/{id}/commands"),
             args.clone(),
@@ -2449,9 +2504,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_checkpoint(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         match args["action"].as_str().unwrap_or("list") {
             "list" => {
                 self.get(&format!("/v1/audio-forge/projects/{id}/checkpoints"))
@@ -2465,9 +2522,11 @@ impl Backend for ProxyBackend {
                 .await
             }
             "rollback" => {
-                let chk = args["checkpoint_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("checkpoint_id required"))?;
+                let chk = encode_url_component(
+                    args["checkpoint_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("checkpoint_id required"))?,
+                );
                 self.post(
                     &format!("/v1/audio-forge/projects/{id}/checkpoints/{chk}/rollback"),
                     json!({}),
@@ -2479,9 +2538,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_render(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/audio-forge/projects/{id}/render"),
             args.clone(),
@@ -2490,7 +2551,8 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_analyze(&self, args: &Value) -> Result<Value> {
-        if let Some(id) = args["project_id"].as_str() {
+        if let Some(raw_id) = args["project_id"].as_str() {
+            let id = encode_url_component(raw_id);
             self.post(
                 &format!("/v1/audio-forge/projects/{id}/analyze"),
                 args.clone(),
@@ -2505,9 +2567,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_audition(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/audio-forge/projects/{id}/audition"),
             args.clone(),
@@ -2516,12 +2580,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_sample(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
-        let sid = args["sample_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("sample_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         match args["action"].as_str().unwrap_or("") {
             "ingest" => {
                 self.post(
@@ -2531,12 +2594,22 @@ impl Backend for ProxyBackend {
                 .await
             }
             "inspect" => {
+                let sid = encode_url_component(
+                    args["sample_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("sample_id required"))?,
+                );
                 self.get(&format!(
                     "/v1/audio-forge/projects/{id}/samples/{sid}/inspect"
                 ))
                 .await
             }
             "recipe" => {
+                let sid = encode_url_component(
+                    args["sample_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("sample_id required"))?,
+                );
                 self.post(
                     &format!("/v1/audio-forge/projects/{id}/samples/{sid}/recipe"),
                     args.clone(),
@@ -2544,6 +2617,11 @@ impl Backend for ProxyBackend {
                 .await
             }
             "auto_slice" => {
+                let sid = encode_url_component(
+                    args["sample_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("sample_id required"))?,
+                );
                 self.post(
                     &format!("/v1/audio-forge/projects/{id}/samples/{sid}/slice"),
                     args.clone(),
@@ -2551,6 +2629,11 @@ impl Backend for ProxyBackend {
                 .await
             }
             "pitch_to_midi" => {
+                let sid = encode_url_component(
+                    args["sample_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("sample_id required"))?,
+                );
                 self.post(
                     &format!("/v1/audio-forge/projects/{id}/samples/{sid}/pitch-to-midi"),
                     args.clone(),
@@ -2572,19 +2655,21 @@ impl Backend for ProxyBackend {
         match args["action"].as_str().unwrap_or("") {
             "list_models" => self.get("/v1/audio-forge/synths").await,
             "manifest" => {
-                let m = args["model_id"].as_str().unwrap_or("forge37");
+                let m = encode_url_component(args["model_id"].as_str().unwrap_or("forge37"));
                 self.get(&format!("/v1/audio-forge/synths/{m}/manifest"))
                     .await
             }
             "list_presets" => {
-                let m = args["model_id"].as_str().unwrap_or("forge37");
+                let m = encode_url_component(args["model_id"].as_str().unwrap_or("forge37"));
                 self.get(&format!("/v1/audio-forge/synths/{m}/presets"))
                     .await
             }
             "morph_presets" => {
-                let id = args["project_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
                 self.post(
                     &format!("/v1/audio-forge/projects/{id}/synths/morph"),
                     args.clone(),
@@ -2592,9 +2677,11 @@ impl Backend for ProxyBackend {
                 .await
             }
             "eval_dsp" => {
-                let id = args["project_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
                 self.post(
                     &format!("/v1/audio-forge/projects/{id}/synths/eval-dsp"),
                     args.clone(),
@@ -2611,10 +2698,12 @@ impl Backend for ProxyBackend {
                 let qs = args["dirs"]
                     .as_array()
                     .map(|arr| {
-                        arr.iter()
-                            .filter_map(|v| v.as_str())
-                            .collect::<Vec<_>>()
-                            .join(",")
+                        encode_url_component(
+                            &arr.iter()
+                                .filter_map(|v| v.as_str())
+                                .collect::<Vec<_>>()
+                                .join(","),
+                        )
                     })
                     .unwrap_or_default();
                 if qs.is_empty() {
@@ -2641,11 +2730,11 @@ impl Backend for ProxyBackend {
                 .collect::<Vec<_>>()
                 .join(",");
             if !joined.is_empty() {
-                params.push(format!("dirs={joined}"));
+                params.push(format!("dirs={}", encode_url_component(&joined)));
             }
         }
         if let Some(fmt) = args["format"].as_str() {
-            params.push(format!("format={fmt}"));
+            params.push(format!("format={}", encode_url_component(fmt)));
         }
         if params.is_empty() {
             self.get("/v1/audio-forge/plugins/scan").await
@@ -2692,9 +2781,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn forge_events(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         let u = args["unread_only"].as_bool().unwrap_or(true);
         let m = args["mark_read"].as_bool().unwrap_or(true);
         self.get(&format!(
@@ -2708,9 +2799,11 @@ impl Backend for ProxyBackend {
             "presets" => self.get("/v1/visual-forge/presets").await,
             "list" => self.get("/v1/visual-forge/projects").await,
             "get" => {
-                let id = args["project_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
                 self.get(&format!("/v1/visual-forge/projects/{id}")).await
             }
             "create" => self.post("/v1/visual-forge/projects", args.clone()).await,
@@ -2719,9 +2812,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_command(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/visual-forge/projects/{id}/commands"),
             args.clone(),
@@ -2730,9 +2825,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_checkpoint(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         match args["action"].as_str().unwrap_or("list") {
             "list" => {
                 self.get(&format!("/v1/visual-forge/projects/{id}/checkpoints"))
@@ -2746,9 +2843,11 @@ impl Backend for ProxyBackend {
                 .await
             }
             "rollback" => {
-                let chk = args["checkpoint_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("checkpoint_id required"))?;
+                let chk = encode_url_component(
+                    args["checkpoint_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("checkpoint_id required"))?,
+                );
                 self.post(
                     &format!("/v1/visual-forge/projects/{id}/checkpoints/{chk}/rollback"),
                     json!({}),
@@ -2760,9 +2859,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_eval_wgsl(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/visual-forge/projects/{id}/eval-wgsl"),
             args.clone(),
@@ -2771,9 +2872,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_capture(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/visual-forge/projects/{id}/capture"),
             args.clone(),
@@ -2782,9 +2885,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_render(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/visual-forge/projects/{id}/render"),
             args.clone(),
@@ -2793,9 +2898,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_events(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         let u = args["unread_only"].as_bool().unwrap_or(true);
         let m = args["mark_read"].as_bool().unwrap_or(true);
         self.get(&format!(
@@ -2812,9 +2919,11 @@ impl Backend for ProxyBackend {
                     .await
             }
             "load" => {
-                let id = args["project_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
                 self.post(&format!("/v1/visual-forge/projects/{id}/isf"), args.clone())
                     .await
             }
@@ -2823,9 +2932,11 @@ impl Backend for ProxyBackend {
     }
 
     async fn visual_evolve(&self, args: &Value) -> Result<Value> {
-        let id = args["project_id"]
-            .as_str()
-            .ok_or_else(|| anyhow!("project_id required"))?;
+        let id = encode_url_component(
+            args["project_id"]
+                .as_str()
+                .ok_or_else(|| anyhow!("project_id required"))?,
+        );
         self.post(
             &format!("/v1/visual-forge/projects/{id}/evolve"),
             args.clone(),
@@ -2840,9 +2951,11 @@ impl Backend for ProxyBackend {
             "osc_send" => self.post("/v1/visual-forge/io/osc", args.clone()).await,
             "dmx_send" => self.post("/v1/visual-forge/io/dmx", args.clone()).await,
             "sync_lights" => {
-                let id = args["project_id"]
-                    .as_str()
-                    .ok_or_else(|| anyhow!("project_id required"))?;
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
                 self.post(
                     &format!("/v1/visual-forge/projects/{id}/sync-lights"),
                     args.clone(),

@@ -6,6 +6,7 @@ mod dispatch;
 mod tools;
 mod transport;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -15,12 +16,28 @@ use tracing::info;
 use backend::{Backend, LocalBackend, ProxyBackend};
 use transport::{Frame, StdioTransport};
 
-/// Run MCP stdio server until stdin closes.
-///
-/// - Local mode: needs `XAI_API_KEY` / config (holds key on this machine).
-/// - Proxy mode: `proxy_url` or env `IMAGINARIUM_URL` + `IMAGINARIUM_TOKEN`.
+/// Runtime options for `imaginarium-mcp` (both standalone binary and `imaginarium mcp`).
+#[derive(Debug, Clone, Default)]
+pub struct McpRunOptions {
+    pub proxy_url: Option<String>,
+    pub config_path: Option<PathBuf>,
+    pub data_home: Option<PathBuf>,
+}
+
+/// Run MCP stdio server until stdin closes (backwards-compatible wrapper).
 pub async fn run(proxy_url: Option<String>) -> Result<()> {
-    let proxy_url = proxy_url
+    run_with_options(McpRunOptions {
+        proxy_url,
+        config_path: None,
+        data_home: None,
+    })
+    .await
+}
+
+/// Run MCP stdio server with explicit config/data-home overrides (zero `std::env::set_var` UB).
+pub async fn run_with_options(opts: McpRunOptions) -> Result<()> {
+    let proxy_url = opts
+        .proxy_url
         .or_else(|| std::env::var("IMAGINARIUM_URL").ok())
         .filter(|s| !s.trim().is_empty());
 
@@ -30,7 +47,9 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
         info!(%url, "imaginarium-mcp proxy mode");
         Arc::new(ProxyBackend::new(&url, &token))
     } else {
-        let cfg = Config::load().map_err(|e| anyhow::anyhow!(e))?;
+        let cfg =
+            Config::load_with_overrides(opts.config_path.as_deref(), opts.data_home.as_deref())
+                .map_err(|e| anyhow::anyhow!(e))?;
         info!(data = %cfg.data_home.display(), "imaginarium-mcp local mode");
         Arc::new(LocalBackend::new(cfg)?)
     };
@@ -55,9 +74,11 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
                 transport.write(&dispatch::parse_error()).await?;
                 continue;
             }
-            Ok(Frame::Oversized { bytes }) => {
+            Ok(Frame::Oversized { bytes, id }) => {
                 tracing::warn!("oversized frame ({bytes} bytes)");
-                transport.write(&dispatch::parse_error()).await?;
+                transport
+                    .write(&dispatch::oversized_error(id, bytes))
+                    .await?;
                 continue;
             }
             Ok(Frame::Value(v)) => v,
@@ -115,19 +136,50 @@ pub async fn run(proxy_url: Option<String>) -> Result<()> {
     Ok(())
 }
 
-/// Parse `--proxy URL` from argv (for binary main).
-pub fn proxy_from_args(args: &[String]) -> Option<String> {
+/// Parse `--proxy URL`, `--config PATH`, and `--data-home PATH` from argv (for standalone `imaginarium-mcp`).
+pub fn parse_mcp_cli_args(args: &[String]) -> McpRunOptions {
+    let mut opts = McpRunOptions::default();
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--proxy" || args[i] == "-p" {
-            return args.get(i + 1).cloned();
+        let a = args[i].as_str();
+        if a == "--proxy" || a == "-p" {
+            opts.proxy_url = args.get(i + 1).cloned();
+            i += 2;
+            continue;
         }
-        if let Some(rest) = args[i].strip_prefix("--proxy=") {
-            return Some(rest.to_string());
+        if let Some(rest) = a.strip_prefix("--proxy=") {
+            opts.proxy_url = Some(rest.to_string());
+            i += 1;
+            continue;
+        }
+        if a == "--config" {
+            opts.config_path = args.get(i + 1).map(PathBuf::from);
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = a.strip_prefix("--config=") {
+            opts.config_path = Some(PathBuf::from(rest));
+            i += 1;
+            continue;
+        }
+        if a == "--data-home" {
+            opts.data_home = args.get(i + 1).map(PathBuf::from);
+            i += 2;
+            continue;
+        }
+        if let Some(rest) = a.strip_prefix("--data-home=") {
+            opts.data_home = Some(PathBuf::from(rest));
+            i += 1;
+            continue;
         }
         i += 1;
     }
-    None
+    opts
+}
+
+/// Parse `--proxy URL` from argv (backwards-compatible helper).
+pub fn proxy_from_args(args: &[String]) -> Option<String> {
+    parse_mcp_cli_args(args).proxy_url
 }
 
 #[cfg(test)]
@@ -160,16 +212,103 @@ mod tests {
         assert!(names.contains(&"imaginarium_extract_frame"));
         assert!(names.contains(&"imaginarium_music_generate"));
         assert!(names.contains(&"imaginarium_sfx_generate"));
-        assert!(names.len() >= 21);
+        assert_eq!(names.len(), 52);
     }
 
     #[test]
-    fn proxy_arg_parse() {
+    fn proxy_and_override_arg_parse() {
         let args = vec![
             "imaginarium-mcp".into(),
             "--proxy".into(),
             "http://x:8791".into(),
+            "--config".into(),
+            "/tmp/cfg.toml".into(),
+            "--data-home=/tmp/img-home".into(),
         ];
-        assert_eq!(proxy_from_args(&args).as_deref(), Some("http://x:8791"));
+        let opts = parse_mcp_cli_args(&args);
+        assert_eq!(opts.proxy_url.as_deref(), Some("http://x:8791"));
+        assert_eq!(opts.config_path, Some(PathBuf::from("/tmp/cfg.toml")));
+        assert_eq!(opts.data_home, Some(PathBuf::from("/tmp/img-home")));
+    }
+
+    #[tokio::test]
+    async fn tool_execution_error_returns_mcp_is_error_and_estimate_supports_audio_kinds() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "imaginarium-mcp-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let cfg = Config::load_with_overrides(None, Some(&tmp_dir)).unwrap();
+        let backend: Arc<dyn Backend> = Arc::new(LocalBackend::new(cfg).unwrap());
+
+        // 1. Tool execution failure returns MCP `result.isError = true` + `error_type` (`MCP-04`)
+        let err_resp = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_job_status",
+                    "arguments": { "job_id": "nonexistent_job_id_000" }
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert!(err_resp.get("error").is_none());
+        assert_eq!(err_resp["result"]["isError"], json!(true));
+        let err_body: serde_json::Value =
+            serde_json::from_str(err_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(err_body["ok"], json!(false));
+        assert!(err_body["error_type"].as_str().is_some());
+
+        // 2. Unknown tool still returns JSON-RPC `-32602`
+        let unk_resp = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_nonexistent_tool",
+                    "arguments": {}
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert_eq!(unk_resp["error"]["code"], json!(-32602));
+
+        // 3. `imaginarium_estimate` supports music, sfx, and speech (`MCP-05`)
+        for (kind, model) in [
+            ("music", "lyria-4"),
+            ("sfx", "stable-audio-3-small-sfx"),
+            ("speech", "grok-tts"),
+        ] {
+            let est_resp = dispatch::dispatch_tool(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 13,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "imaginarium_estimate",
+                        "arguments": { "kind": kind, "model": model, "chars": 250 }
+                    }
+                }),
+                Arc::clone(&backend),
+            )
+            .await;
+            assert!(est_resp["result"]["isError"].is_null());
+            let body: serde_json::Value =
+                serde_json::from_str(est_resp["result"]["content"][0]["text"].as_str().unwrap())
+                    .unwrap();
+            assert_eq!(body["model"], json!(model));
+            assert!(body["estimated_usd"].as_f64().is_some());
+        }
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

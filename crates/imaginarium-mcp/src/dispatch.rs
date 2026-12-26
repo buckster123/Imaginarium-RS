@@ -46,11 +46,56 @@ pub fn parse_error() -> Value {
     })
 }
 
+pub fn oversized_error(id: Option<Value>, bytes: u64) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id.unwrap_or(Value::Null),
+        "error": {
+            "code": -32600,
+            "message": format!("JSON-RPC frame exceeded 16 MiB cap ({bytes} bytes)")
+        }
+    })
+}
+
+fn classify_anyhow_error_type(err: &anyhow::Error) -> &'static str {
+    if let Some(core_err) = err.downcast_ref::<imaginarium_core::Error>() {
+        return core_err.error_type_slug();
+    }
+    let msg = err.to_string().to_ascii_lowercase();
+    if msg.contains("spend limit") || msg.contains("exceeds max_usd") {
+        "spend_limit"
+    } else if msg.contains("rate limit") || msg.contains("429") {
+        "rate_limit"
+    } else if msg.contains("missing credential") || msg.contains("api_key") {
+        "missing_credential"
+    } else if msg.contains("forbidden") || msg.contains("403") {
+        "forbidden"
+    } else if msg.contains("not found") || msg.contains("404") {
+        "not_found"
+    } else if msg.contains("timed out") || msg.contains("timeout") {
+        "timeout"
+    } else if msg.contains("invalid") || msg.contains("required") || msg.contains("unknown") {
+        "invalid_mode"
+    } else if msg.contains("upstream") || msg.contains("proxy http") {
+        "upstream"
+    } else {
+        "internal"
+    }
+}
+
 pub async fn dispatch_tool(msg: Value, backend: Arc<dyn Backend>) -> Value {
     let id = msg["id"].clone();
     let params = &msg["params"];
     let name = params["name"].as_str().unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or(json!({}));
+
+    if name.is_empty() {
+        return json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32602, "message": "missing params.name in tools/call" }
+        });
+    }
 
     let result = route(name, &args, backend).await;
     match result {
@@ -61,11 +106,33 @@ pub async fn dispatch_tool(msg: Value, backend: Arc<dyn Backend>) -> Value {
                 "content": [{ "type": "text", "text": v.to_string() }]
             }
         }),
-        Err(e) => json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": -32000, "message": e.to_string() }
-        }),
+        Err(e) => {
+            let msg_str = e.to_string();
+            if msg_str.starts_with("unknown tool:") {
+                return json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32602, "message": msg_str }
+                });
+            }
+            // Per MCP 2024-11-05 specification (`MCP-04`), tool execution errors return
+            // `result.isError = true` with structured JSON text so agent tool loops can
+            // inspect `error_type` and self-heal instead of aborting on JSON-RPC `-32000`.
+            let err_type = classify_anyhow_error_type(&e);
+            let payload = json!({
+                "ok": false,
+                "error": msg_str,
+                "error_type": err_type,
+            });
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "isError": true,
+                    "content": [{ "type": "text", "text": payload.to_string() }]
+                }
+            })
+        }
     }
 }
 
@@ -76,9 +143,17 @@ async fn route(name: &str, args: &Value, backend: Arc<dyn Backend>) -> anyhow::R
             let kind = args["kind"].as_str().unwrap_or("image");
             let model = args["model"].as_str();
             let n = crate::args::u32_or(args, "n", 1)?;
-            let duration = crate::args::u32_or(args, "duration", 8)?;
+            let default_dur = match kind {
+                "music" => 180,
+                "sfx" => 5,
+                _ => 8,
+            };
+            let duration = crate::args::u32_or(args, "duration", default_dur)?;
+            let chars = crate::args::optional_u32(args, "chars")?.map(|c| c as usize);
             let resolution = args["resolution"].as_str();
-            backend.estimate(kind, model, n, duration, resolution).await
+            backend
+                .estimate(kind, model, n, duration, chars, resolution)
+                .await
         }
         "imaginarium_image_generate" => backend.image_generate(args).await,
         "imaginarium_image_edit" => backend.image_edit(args).await,
