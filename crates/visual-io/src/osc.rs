@@ -65,6 +65,7 @@ pub fn send_osc_message(req: &OscSendRequest) -> Result<OscSendResult> {
             req.address
         ));
     }
+    let dst = crate::resolve_lan_udp_target(&req.target, None)?;
     let msg = OscMessage {
         addr: req.address.clone(),
         args: req.args.iter().map(OscArgValue::to_osc_type).collect(),
@@ -72,13 +73,14 @@ pub fn send_osc_message(req: &OscSendRequest) -> Result<OscSendResult> {
     let buf = encoder::encode(&OscPacket::Message(msg))
         .map_err(|e| anyhow!("encode OSC packet failed: {e:?}"))?;
 
-    let sock = UdpSocket::bind("0.0.0.0:0").context("bind ephemeral UDP socket for OSC send")?;
+    let bind_addr = if dst.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let sock = UdpSocket::bind(bind_addr).context("bind ephemeral UDP socket for OSC send")?;
     let bytes_sent = sock
-        .send_to(&buf, &req.target)
-        .with_context(|| format!("send OSC UDP packet to '{}'", req.target))?;
+        .send_to(&buf, dst)
+        .with_context(|| format!("send OSC UDP packet to '{dst}'"))?;
 
     Ok(OscSendResult {
-        target: req.target.clone(),
+        target: dst.to_string(),
         address: req.address.clone(),
         bytes_sent,
         arg_count: req.args.len(),

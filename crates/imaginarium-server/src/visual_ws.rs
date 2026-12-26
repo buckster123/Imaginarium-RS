@@ -20,10 +20,12 @@ use axum::extract::{Path, State};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use imaginarium_core::audio_core::Actor;
+use imaginarium_core::tokens::TokenScope;
 use imaginarium_core::visual_core::{VisualCommand, VisualProject};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::auth::RequestAuth;
 use crate::AppState;
 
 /// Broadcast message forwarded to all WebSocket subscribers watching a visual `project_id`.
@@ -138,13 +140,17 @@ fn default_chk_label() -> String {
     "vj snapshot".to_string()
 }
 
-/// WebSocket upgrade route: `GET /ws/visual/{id}` (gated by `TokenScope::Write`).
+/// WebSocket upgrade route: `GET /ws/visual/{id}` (`Read` for passive LAN TV Stage, `Write` for VJ Deck mutations).
 pub async fn ws_visual_forge(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    auth: Option<axum::Extension<RequestAuth>>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_visual_socket(socket, state, project_id))
+    let scope = auth
+        .map(|axum::Extension(a)| a.0.scope)
+        .unwrap_or(TokenScope::Read);
+    ws.on_upgrade(move |socket| handle_visual_socket(socket, state, project_id, scope))
 }
 
 fn build_snapshot_frame(state: &AppState, project_id: &str) -> Result<String, String> {
@@ -173,7 +179,12 @@ fn build_snapshot_frame(state: &AppState, project_id: &str) -> Result<String, St
     serde_json::to_string(&val).map_err(|e| e.to_string())
 }
 
-async fn handle_visual_socket(socket: WebSocket, state: AppState, project_id: String) {
+async fn handle_visual_socket(
+    socket: WebSocket,
+    state: AppState,
+    project_id: String,
+    scope: TokenScope,
+) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut bcast_rx = state.visual_tx.subscribe();
 
@@ -235,7 +246,7 @@ async fn handle_visual_socket(socket: WebSocket, state: AppState, project_id: St
                         }
                     }
                     Message::Text(txt) => {
-                        let reply = handle_client_text(&state, &project_id, &txt).await;
+                        let reply = handle_client_text(&state, &project_id, &txt, scope).await;
                         if let Some(reply_str) = reply {
                             if ws_tx.send(Message::Text(reply_str.into())).await.is_err() {
                                 break;
@@ -249,7 +260,12 @@ async fn handle_visual_socket(socket: WebSocket, state: AppState, project_id: St
     }
 }
 
-async fn handle_client_text(state: &AppState, project_id: &str, txt: &str) -> Option<String> {
+async fn handle_client_text(
+    state: &AppState,
+    project_id: &str,
+    txt: &str,
+    scope: TokenScope,
+) -> Option<String> {
     let parsed: ClientVisualWsMsg = match serde_json::from_str(txt) {
         Ok(m) => m,
         Err(e) => {
@@ -258,6 +274,28 @@ async fn handle_client_text(state: &AppState, project_id: &str, txt: &str) -> Op
             );
         }
     };
+
+    if !matches!(parsed, ClientVisualWsMsg::Ping | ClientVisualWsMsg::Refresh)
+        && !scope.allows(TokenScope::Write)
+    {
+        return Some(
+            json!({
+                "type": "error",
+                "error": "insufficient token scope: write scope required for Visual Forge mutations"
+            })
+            .to_string(),
+        );
+    }
+    if let ClientVisualWsMsg::Command {
+        ref commands,
+        ref req_id,
+        ..
+    } = parsed
+    {
+        if let Err(msg) = crate::routes::validate_remote_visual_commands(state, commands) {
+            return Some(json!({ "type": "error", "req_id": req_id, "error": msg }).to_string());
+        }
+    }
 
     match parsed {
         ClientVisualWsMsg::Ping => Some(json!({ "type": "pong" }).to_string()),

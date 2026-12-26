@@ -482,21 +482,12 @@ impl MinimaxOmniClient {
                 (data, fallback_name.to_string(), mime)
             }
             MediaRef::Url { url } => {
-                let resp = self.http.get(url).send().await?;
-                if !resp.status().is_success() {
-                    return Err(Error::Upstream {
-                        status: resp.status().as_u16(),
-                        body: format!("failed to fetch reference URL {url}"),
-                    });
-                }
-                let mime = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.split(';').next())
-                    .unwrap_or(fallback_mime)
-                    .to_string();
-                let data = resp.bytes().await?.to_vec();
+                let (data, mime) = crate::library::fetch_safe_external_media_url(
+                    url,
+                    fallback_mime,
+                    crate::library::IMPORT_MAX_BYTES,
+                )
+                .await?;
                 (data, fallback_name.to_string(), mime)
             }
             MediaRef::FileId { file_id } => {

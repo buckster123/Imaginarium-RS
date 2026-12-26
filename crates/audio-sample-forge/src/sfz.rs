@@ -17,7 +17,7 @@
 //! interpolation and per-voice 2-pole Cytomic TPT SVF filtering.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
@@ -507,6 +507,12 @@ pub struct SamplePool {
 
 impl SamplePool {
     pub fn preload_document(base_dir: &Path, doc: &SfzDocument) -> anyhow::Result<Arc<Self>> {
+        let canon_base = std::fs::canonicalize(base_dir).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to canonicalize SFZ base directory '{}': {e}",
+                base_dir.display()
+            )
+        })?;
         let mut samples = BTreeMap::new();
         for reg in &doc.regions {
             if reg.sample.is_empty() || samples.contains_key(&reg.sample) {
@@ -514,17 +520,39 @@ impl SamplePool {
             }
             let rel = if doc.default_path.is_empty() {
                 reg.sample.clone()
-            } else if doc.default_path.ends_with('/') {
+            } else if doc.default_path.ends_with('/') || doc.default_path.ends_with('\\') {
                 format!("{}{}", doc.default_path, reg.sample)
             } else {
                 format!("{}/{}", doc.default_path, reg.sample)
             };
-            let full_path = if Path::new(&rel).is_absolute() {
-                PathBuf::from(&rel)
-            } else {
-                base_dir.join(&rel)
-            };
-            let loaded = load_wav_stereo(&full_path)?;
+            let rel_norm = rel.replace('\\', "/");
+            let rel_path = Path::new(&rel_norm);
+            if rel_path.is_absolute()
+                || rel_path
+                    .components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                anyhow::bail!(
+                    "SFZ sample path '{}' escapes instrument directory '{}'",
+                    rel,
+                    base_dir.display()
+                );
+            }
+            let candidate = canon_base.join(rel_path);
+            let canon_sample = std::fs::canonicalize(&candidate).map_err(|e| {
+                anyhow::anyhow!(
+                    "failed to resolve SFZ sample '{}': {e}",
+                    candidate.display()
+                )
+            })?;
+            if !canon_sample.starts_with(&canon_base) {
+                anyhow::bail!(
+                    "SFZ sample '{}' escaped base directory '{}'",
+                    canon_sample.display(),
+                    canon_base.display()
+                );
+            }
+            let loaded = load_wav_stereo(&canon_sample)?;
             samples.insert(reg.sample.clone(), Arc::new(loaded));
         }
         Ok(Arc::new(Self { samples }))
@@ -1124,5 +1152,28 @@ impl UniversalSynth for SfzSamplerSynth {
         self.rr_counters = [0; 128];
         self.age_counter = 0;
         self.last_active_voices = 0.0;
+    }
+}
+
+#[cfg(test)]
+mod sfz_security_tests {
+    use super::*;
+
+    #[test]
+    fn sfz_preload_rejects_parent_traversal_and_absolute_paths() {
+        let tmp = std::env::temp_dir().join(format!("sfz_sec_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+
+        let doc_parent = parse_sfz("<region> sample=../../etc/passwd\n");
+        let err = SamplePool::preload_document(&tmp, &doc_parent)
+            .expect_err("parent traversal must fail");
+        assert!(err.to_string().contains("escapes instrument directory"));
+
+        let doc_abs = parse_sfz("<control> default_path=/etc\n<region> sample=passwd\n");
+        let err_abs =
+            SamplePool::preload_document(&tmp, &doc_abs).expect_err("absolute path must fail");
+        assert!(err_abs.to_string().contains("escapes instrument directory"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

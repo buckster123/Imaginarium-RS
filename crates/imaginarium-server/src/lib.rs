@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
-use axum::extract::DefaultBodyLimit;
 use axum::Router;
 use imaginarium_core::config::Config;
 use imaginarium_core::library::Library;
@@ -26,8 +25,10 @@ pub use forge_ws::ForgeWsBroadcast;
 pub use routes::api_router;
 pub use visual_ws::VisualWsBroadcast;
 
-/// JSON bodies carry data-URLs for craft import / image edit — default axum 2MB is too small.
-const MAX_BODY: usize = 64 * 1024 * 1024;
+/// Default JSON body limit for lightweight control, metadata, and LAN review routes (2 MiB).
+pub(crate) const DEFAULT_JSON_BODY_LIMIT: usize = 2 * 1024 * 1024;
+/// Media upload / base64 import / timeline body limit (64 MiB).
+pub(crate) const MAX_MEDIA_BODY_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Shared server state.
 #[derive(Clone)]
@@ -285,7 +286,6 @@ pub async fn serve(cfg: Config, opts: ServeOptions) -> Result<()> {
         .merge(routes::public_router())
         .merge(api_router(state.clone()))
         .merge(static_files::static_router())
-        .layer(DefaultBodyLimit::max(MAX_BODY))
         .layer(trace);
 
     let addr: SocketAddr = opts

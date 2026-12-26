@@ -92,8 +92,16 @@ impl Library {
         source_job_id: Option<&str>,
         provenance: Option<&serde_json::Value>,
     ) -> Result<JobResult> {
-        let ext = extension_from_name(filename_hint)
-            .unwrap_or_else(|| sniff_ext(bytes).unwrap_or("bin").to_string());
+        let ext = match extension_from_name(filename_hint)
+            .or_else(|| sniff_ext(bytes).map(str::to_string))
+        {
+            Some(e) => e,
+            None => {
+                return Err(Error::invalid_mode(format!(
+                    "unsupported or unrecognized media format for '{filename_hint}' (allowed: png, jpg, jpeg, webp, gif, svg, mp4, webm, mov, mkv, mp3, wav, flac, ogg, m4a, opus)"
+                )));
+            }
+        };
         let kind = match ext.as_str() {
             "mp4" | "webm" | "mov" | "mkv" => AssetKind::Video,
             "mp3" | "wav" | "flac" | "ogg" | "m4a" | "opus" => AssetKind::Audio,
@@ -328,11 +336,21 @@ pub fn audio_from_local_input(
     }
 }
 
+const SAFE_IMPORT_EXTS: &[&str] = &[
+    "png", "jpg", "jpeg", "webp", "gif", "svg", "mp4", "webm", "mov", "mkv", "mp3", "wav", "flac",
+    "ogg", "m4a", "opus",
+];
+
 fn extension_from_name(name: &str) -> Option<String> {
-    Path::new(name)
+    let ext = Path::new(name)
         .extension()
         .and_then(|e| e.to_str())
-        .map(|s| s.to_ascii_lowercase())
+        .map(|s| s.to_ascii_lowercase())?;
+    if SAFE_IMPORT_EXTS.contains(&ext.as_str()) {
+        Some(ext)
+    } else {
+        None
+    }
 }
 
 pub fn sniff_ext(bytes: &[u8]) -> Option<&'static str> {
@@ -420,15 +438,187 @@ pub fn mime_for_ext(ext: &str) -> &'static str {
     }
 }
 
-/// Download a URL to `dest`.
+/// Maximum bytes streamed when downloading an upstream media URL (`256 MiB`).
+pub const DOWNLOAD_URL_MAX_BYTES: usize = 256 * 1024 * 1024;
+
+fn is_disallowed_ssrf_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            let o = v4.octets();
+            let is_cgnat = o[0] == 100 && (64..=127).contains(&o[1]);
+            let is_benchmark = o[0] == 198 && (o[1] == 18 || o[1] == 19);
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || o[0] == 0
+                || is_cgnat
+                || is_benchmark
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_disallowed_ssrf_ip(std::net::IpAddr::V4(v4));
+            }
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+            v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() || is_ula || is_link_local
+        }
+    }
+}
+
+/// Fetch a caller-supplied `data:` or external `http(s):` media URL safely on the host:
+/// - Decodes `data:` URLs inline (capped at `max_bytes`).
+/// - Rejects loopback, RFC1918 private LAN, link-local / cloud metadata (`169.254.0.0/16`),
+///   CGNAT, and multicast targets, pins resolved `SocketAddr`s with redirects disabled so
+///   DNS rebinding and `302 -> 127.0.0.1` SSRF cannot reach local colony services, and
+///   streams response chunks up to `max_bytes`.
+pub async fn fetch_safe_external_media_url(
+    url_str: &str,
+    fallback_mime: &str,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, String)> {
+    let trimmed = url_str.trim();
+    if trimmed.starts_with("data:") {
+        if estimate_b64_decoded_len(trimmed) > max_bytes {
+            return Err(Error::invalid_mode(format!(
+                "data URL exceeds maximum size ({max_bytes} bytes)"
+            )));
+        }
+        let (bytes, ext) = decode_data_url_or_b64(trimmed)?;
+        if bytes.len() > max_bytes {
+            return Err(Error::invalid_mode(format!(
+                "decoded data URL exceeds maximum size ({max_bytes} bytes)"
+            )));
+        }
+        return Ok((bytes, mime_for_ext(&ext).to_string()));
+    }
+
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|e| Error::invalid_mode(format!("invalid media URL '{trimmed}': {e}")))?;
+    match parsed.scheme() {
+        "http" | "https" => {}
+        other => {
+            return Err(Error::invalid_mode(format!(
+                "unsupported media URL scheme '{other}' (expected http, https, data:, or library:{{job_id}})"
+            )));
+        }
+    }
+    let host_str = parsed
+        .host_str()
+        .ok_or_else(|| Error::invalid_mode("media URL missing host"))?
+        .to_string();
+    let port = parsed
+        .port_or_known_default()
+        .ok_or_else(|| Error::invalid_mode("media URL missing port"))?;
+
+    let lookup_host = host_str.trim_matches(|c| c == '[' || c == ']').to_string();
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((lookup_host.as_str(), port))
+        .await
+        .map_err(|e| Error::other(format!("resolve media URL host '{lookup_host}': {e}")))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(Error::other(format!(
+            "media URL host '{lookup_host}' resolved to zero addresses"
+        )));
+    }
+    for sa in &addrs {
+        if is_disallowed_ssrf_ip(sa.ip()) {
+            return Err(Error::Forbidden(format!(
+                "refusing node-side fetch of internal/private IP '{}' for media URL (import local assets via library:{{job_id}} instead)",
+                sa.ip()
+            )));
+        }
+    }
+
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(90));
+    if lookup_host.parse::<std::net::IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(&lookup_host, &addrs);
+    }
+    let pinned_client = builder
+        .build()
+        .map_err(|e| Error::other(format!("build SSRF-guarded HTTP client: {e}")))?;
+
+    let mut resp = pinned_client.get(parsed).send().await?;
+    if !resp.status().is_success() {
+        return Err(Error::Upstream {
+            status: resp.status().as_u16(),
+            body: format!(
+                "failed to fetch external media URL (HTTP {})",
+                resp.status()
+            ),
+        });
+    }
+    if let Some(cl) = resp.content_length() {
+        if cl as usize > max_bytes {
+            return Err(Error::invalid_mode(format!(
+                "remote media Content-Length ({cl} bytes) exceeds maximum ({max_bytes} bytes)"
+            )));
+        }
+    }
+    let mime = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(';').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_mime)
+        .to_string();
+
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(Error::invalid_mode(format!(
+                "remote media response exceeded maximum size ({max_bytes} bytes)"
+            )));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    if buf.is_empty() {
+        return Err(Error::Upstream {
+            status: 200,
+            body: "remote media URL returned 0 bytes".into(),
+        });
+    }
+    Ok((buf, mime))
+}
+
+/// Download a provider asset URL to `dest` with a bounded streaming byte ceiling (`256 MiB`).
 pub async fn download_url(client: &reqwest::Client, url: &str, dest: &Path) -> Result<u64> {
+    use std::io::Write as _;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let resp = client.get(url).send().await?.error_for_status()?;
-    let bytes = resp.bytes().await?;
-    let len = bytes.len() as u64;
-    std::fs::write(dest, &bytes)?;
+    let mut resp = client.get(url).send().await?.error_for_status()?;
+    if let Some(cl) = resp.content_length() {
+        if cl as usize > DOWNLOAD_URL_MAX_BYTES {
+            return Err(Error::other(format!(
+                "upstream download Content-Length ({cl} bytes) exceeds {} MiB limit",
+                DOWNLOAD_URL_MAX_BYTES / (1024 * 1024)
+            )));
+        }
+    }
+    let mut f = std::fs::File::create(dest)?;
+    let mut total: usize = 0;
+    while let Some(chunk) = resp.chunk().await? {
+        total = total.saturating_add(chunk.len());
+        if total > DOWNLOAD_URL_MAX_BYTES {
+            let _ = std::fs::remove_file(dest);
+            return Err(Error::other(format!(
+                "upstream download exceeded {} MiB safety limit",
+                DOWNLOAD_URL_MAX_BYTES / (1024 * 1024)
+            )));
+        }
+        f.write_all(&chunk)?;
+    }
+    let len = total as u64;
     info!(path = %dest.display(), bytes = len, "downloaded asset");
     Ok(len)
 }

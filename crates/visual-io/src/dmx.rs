@@ -130,9 +130,10 @@ fn build_rgb_payload(req: &LightingSendRequest) -> Vec<u8> {
 
 /// Transmit an Art-Net 4 DMX512 `ArtOutput` packet over UDP (default port `6454`).
 pub fn send_artnet_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<LightingSendResult> {
+    let dst = crate::resolve_lan_udp_target(target, Some(6454))?;
     let mut dmx = vec![0u8; channels.len().clamp(2, 512)];
-    for (dst, &src) in dmx.iter_mut().zip(channels.iter()) {
-        *dst = src;
+    for (dst_b, &src) in dmx.iter_mut().zip(channels.iter()) {
+        *dst_b = src;
     }
     let port_addr = PortAddress::try_from(universe.min(32767))
         .map_err(|e| anyhow!("invalid Art-Net universe {universe}: {e}"))?;
@@ -145,15 +146,18 @@ pub fn send_artnet_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<L
         .write_to_buffer()
         .map_err(|e| anyhow!("serialize Art-Net packet failed: {e}"))?;
 
-    let sock = UdpSocket::bind("0.0.0.0:0").context("bind UDP socket for Art-Net")?;
-    let _ = sock.set_broadcast(true);
+    let bind_addr = if dst.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let sock = UdpSocket::bind(bind_addr).context("bind UDP socket for Art-Net")?;
+    if matches!(dst.ip(), IpAddr::V4(v4) if v4.octets()[3] == 255) {
+        let _ = sock.set_broadcast(true);
+    }
     let bytes_sent = sock
-        .send_to(&packet, target)
-        .with_context(|| format!("send Art-Net UDP packet to '{target}'"))?;
+        .send_to(&packet, dst)
+        .with_context(|| format!("send Art-Net UDP packet to '{dst}'"))?;
 
     Ok(LightingSendResult {
         protocol: "artnet".into(),
-        target: target.to_string(),
+        target: dst.to_string(),
         universe,
         bytes_sent,
         channels_written: dmx.len(),
@@ -162,9 +166,7 @@ pub fn send_artnet_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<L
 
 /// Transmit an ANSI E1.31 sACN universe packet over UDP (default port `5568`).
 pub fn send_sacn_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<LightingSendResult> {
-    let dst: SocketAddr = target
-        .parse()
-        .with_context(|| format!("invalid sACN target SocketAddr '{target}' (expected ip:port)"))?;
+    let dst = crate::resolve_lan_udp_target(target, Some(5568))?;
     let univ = universe.clamp(1, 63999);
     let mut payload = Vec::with_capacity(1 + channels.len().min(512));
     payload.push(0u8); // ANSI E1.31 DMX start code 0x00
@@ -197,6 +199,7 @@ pub fn send_sacn_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<Lig
 /// - Bytes 4..8: 32-bit big-endian byte offset (`0`)
 /// - Bytes 8..10: 16-bit big-endian payload length (`rgb_bytes.len()`)
 pub fn send_wled_ddp(target: &str, rgb_bytes: &[u8]) -> Result<LightingSendResult> {
+    let dst = crate::resolve_lan_udp_target(target, Some(4048))?;
     let payload_len = rgb_bytes.len().min(1440);
     let mut pkt = Vec::with_capacity(10 + payload_len);
     pkt.push(0x41); // V1 | PUSH
@@ -207,14 +210,15 @@ pub fn send_wled_ddp(target: &str, rgb_bytes: &[u8]) -> Result<LightingSendResul
     pkt.extend_from_slice(&(payload_len as u16).to_be_bytes());
     pkt.extend_from_slice(&rgb_bytes[..payload_len]);
 
-    let sock = UdpSocket::bind("0.0.0.0:0").context("bind UDP socket for WLED DDP")?;
+    let bind_addr = if dst.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+    let sock = UdpSocket::bind(bind_addr).context("bind UDP socket for WLED DDP")?;
     let bytes_sent = sock
-        .send_to(&pkt, target)
-        .with_context(|| format!("send WLED DDP packet to '{target}'"))?;
+        .send_to(&pkt, dst)
+        .with_context(|| format!("send WLED DDP packet to '{dst}'"))?;
 
     Ok(LightingSendResult {
         protocol: "wled_ddp".into(),
-        target: target.to_string(),
+        target: dst.to_string(),
         universe: 0,
         bytes_sent,
         channels_written: payload_len,

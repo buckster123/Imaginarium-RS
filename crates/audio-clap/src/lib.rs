@@ -24,8 +24,8 @@ pub use scanner::{
 pub use unified::{
     build_external_plugin_fx, build_external_plugin_synth, filter_and_paginate_params,
     inspect_external_plugin, inspect_plugin_in_process, probe_bundle_in_process,
-    run_sandboxed_worker_cmd, scan_external_plugins, ExternalInspectResult, ExternalParamInfo,
-    ExternalPluginInfo, ExternalScanReport, PluginFormat,
+    run_sandboxed_worker_cmd, scan_external_plugins, validate_confined_plugin_path,
+    ExternalInspectResult, ExternalParamInfo, ExternalPluginInfo, ExternalScanReport, PluginFormat,
 };
 pub use vst3_host::{
     default_vst3_search_paths, discover_vst3_bundles, hex_to_tuid, inspect_vst3_bundle_descriptors,
