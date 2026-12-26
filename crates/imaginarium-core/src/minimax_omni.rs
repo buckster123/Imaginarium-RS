@@ -36,8 +36,12 @@ use crate::models::{
 };
 use crate::provider::MediaProvider;
 use crate::types::{
-    Asset, AssetId, AssetKind, AudioReference, ControlConditioning, JobId, JobMode, JobResult,
-    JobStatus, MediaRef, TimelineGuide, UsageInfo, MAX_H3_TIMELINE_GUIDES, MAX_H3_TIMELINE_UPLOADS,
+    Asset, AssetId, AssetKind, AudioReference, ControlConditioning, H3AudioMode, H3LatentSeamEdit,
+    H3OmniOptions, H3SamplerKind, JobId, JobMode, JobResult, JobStatus, MediaRef, TimelineGuide,
+    UsageInfo, VideoLoraSpec, MAX_H3_REQUEST_LORAS, MAX_H3_TIMELINE_GUIDES,
+};
+use crate::video_forge::{
+    build_h3_seam_noise_masks, floor_h3_frames, resolve_remote_vllm_lora_path, H3SeamMaskSpec,
 };
 use crate::visual_bridge;
 
@@ -63,6 +67,8 @@ pub struct MinimaxOmniClient {
     default_steps: u32,
     default_flow_shift: f32,
     default_audio_flow_shift: f32,
+    omni_cfg: crate::config::MinimaxOmniConfig,
+    loras_dir: std::path::PathBuf,
     auto_download: bool,
     poll_interval: Duration,
     poll_timeout: Duration,
@@ -86,6 +92,8 @@ impl MinimaxOmniClient {
             default_steps: cfg.minimax_omni.default_steps.max(1),
             default_flow_shift: cfg.minimax_omni.default_flow_shift,
             default_audio_flow_shift: cfg.minimax_omni.default_audio_flow_shift,
+            omni_cfg: cfg.minimax_omni.clone(),
+            loras_dir: cfg.loras_dir(),
             auto_download: cfg.storage.auto_download,
             poll_interval: Duration::from_millis(cfg.poll.interval_ms.max(500)),
             poll_timeout: Duration::from_secs(timeout_s),
@@ -110,6 +118,8 @@ impl MinimaxOmniClient {
             default_steps: 30,
             default_flow_shift: 5.0,
             default_audio_flow_shift: 3.0,
+            omni_cfg: cfg.minimax_omni.clone(),
+            loras_dir: cfg.loras_dir(),
             auto_download: cfg.storage.auto_download,
             poll_interval: Duration::from_millis(cfg.poll.interval_ms.max(500)),
             poll_timeout: Duration::from_secs(timeout_s),
@@ -205,8 +215,8 @@ impl MinimaxOmniClient {
         Ok(model_id)
     }
 
-    /// Validate and normalize `timeline_guides` for `vLLM-Omni` MiniMax H3 beat-pinned keyframes
-    /// (max 8 entries, `upload_index < 16`, sorted ascending by `frame_index`).
+    /// Validate and normalize `timeline_guides` for `vLLM-Omni 0.34+` MiniMax H3 beat-pinned or
+    /// two-sided clip seam anchors (max 8 entries, `upload_index < 16`, sorted ascending by `frame_index`).
     pub fn validate_timeline_guides(guides: &[TimelineGuide]) -> Result<Vec<TimelineGuide>> {
         if guides.len() > MAX_H3_TIMELINE_GUIDES {
             return Err(Error::invalid_mode(format!(
@@ -214,18 +224,163 @@ impl MinimaxOmniClient {
                 guides.len()
             )));
         }
+        let mut normalized = Vec::with_capacity(guides.len());
         for g in guides {
-            if g.upload_index >= MAX_H3_TIMELINE_UPLOADS {
+            normalized.push(g.normalized()?);
+        }
+        normalized.sort_by_key(|g| {
+            (
+                g.frame_index,
+                g.image.map(|s| s.upload_index),
+                g.video.map(|s| s.upload_index),
+                g.audio.map(|s| s.upload_index),
+            )
+        });
+        Ok(normalized)
+    }
+
+    fn build_lora_wire_json(&self, loras: &[VideoLoraSpec]) -> Result<Option<String>> {
+        if loras.is_empty() {
+            return Ok(None);
+        }
+        if loras.len() > MAX_H3_REQUEST_LORAS {
+            return Err(Error::invalid_mode(format!(
+                "vLLM-Omni supports at most {MAX_H3_REQUEST_LORAS} request-time LoRAs (got {})",
+                loras.len()
+            )));
+        }
+        let mut arr = Vec::with_capacity(loras.len());
+        for spec in loras {
+            let name = spec.name.trim();
+            if name.is_empty() {
+                return Err(Error::invalid_mode("LoRA adapter name cannot be empty"));
+            }
+            if !spec.scale.is_finite() {
                 return Err(Error::invalid_mode(format!(
-                    "timeline_guide upload_index {} exceeds vLLM-Omni H3 limit ({})",
-                    g.upload_index,
-                    MAX_H3_TIMELINE_UPLOADS - 1
+                    "LoRA '{}' scale must be finite",
+                    name
                 )));
             }
+            let local_path =
+                resolve_remote_vllm_lora_path(&self.omni_cfg, &self.loras_dir, &spec.filename)?;
+            arr.push(json!({
+                "name": name,
+                "local_path": local_path,
+                "scale": spec.scale,
+            }));
         }
-        let mut sorted = guides.to_vec();
-        sorted.sort_by_key(|g| (g.frame_index, g.upload_index));
-        Ok(sorted)
+        serde_json::to_string(&arr)
+            .map(Some)
+            .map_err(|e| Error::other(format!("serialize vLLM-Omni lora payload: {e}")))
+    }
+
+    fn resolve_continue_from_id(raw: &str, store: Option<&JobStore>) -> Result<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(Error::invalid_mode("continue_from cannot be empty"));
+        }
+        let candidate = crate::library::parse_library_ref(trimmed)
+            .map(|(id, _)| id)
+            .unwrap_or_else(|| trimmed.to_string());
+        if let Some(s) = store {
+            if let Some(prior) = s.get(&JobId(candidate.clone()))? {
+                if let Ok(m) = ModelId::parse(&prior.model) {
+                    if !matches!(m.provider(), ProviderId::MinimaxOmni | ProviderId::VllmOmni) {
+                        return Err(Error::invalid_mode(format!(
+                            "continue_from job '{candidate}' was generated by provider '{}' ({}), not vLLM-Omni",
+                            m.provider(),
+                            prior.model
+                        )));
+                    }
+                }
+                return prior.upstream_request_id.ok_or_else(|| {
+                    Error::invalid_mode(format!(
+                        "continue_from job '{candidate}' has no recorded vLLM-Omni upstream_request_id"
+                    ))
+                });
+            }
+        }
+        if crate::library::parse_library_ref(trimmed).is_some() {
+            return Err(Error::invalid_mode(format!(
+                "continue_from '{trimmed}' was not found in the local job store"
+            )));
+        }
+        Ok(candidate)
+    }
+
+    async fn attach_seam_edit_parts(
+        &self,
+        mut form: Form,
+        seam: &H3LatentSeamEdit,
+        duration_s: u32,
+        lock_all_audio: bool,
+    ) -> Result<Form> {
+        let src_vid = self
+            .read_media_part(&seam.source_video, "source_video.mp4", "video/mp4")
+            .await?;
+        form = form.part("source_video", src_vid);
+
+        if let Some(src_aud) = &seam.source_audio {
+            let aud_part = self
+                .read_audio_part_with_duration_guard(src_aud, "source_audio.wav")
+                .await?;
+            form = form.part("source_audio", aud_part);
+        }
+
+        let default_window = floor_h3_frames((duration_s as usize) * 24);
+        let generated_masks = match (&seam.custom_video_noise_mask, &seam.custom_audio_noise_mask) {
+            (Some(_), Some(_)) => None,
+            _ => {
+                let mut spec = seam.seam_mask_spec.clone().unwrap_or(H3SeamMaskSpec {
+                    window_frames: default_window,
+                    locked_prefix_frames: 5,
+                    ramp_prefix_frames: 17,
+                    locked_suffix_frames: 5,
+                    ramp_suffix_frames: 17,
+                    lock_all_audio,
+                });
+                if lock_all_audio {
+                    spec.lock_all_audio = true;
+                }
+                Some(build_h3_seam_noise_masks(&spec)?)
+            }
+        };
+
+        let vmask_json = match &seam.custom_video_noise_mask {
+            Some(custom) => serde_json::to_vec(custom),
+            None => serde_json::to_vec(
+                &generated_masks
+                    .as_ref()
+                    .expect("generated seam masks")
+                    .video_noise_mask,
+            ),
+        }
+        .map_err(|e| Error::other(format!("serialize video_noise_mask.json: {e}")))?;
+
+        let amask_json = match &seam.custom_audio_noise_mask {
+            Some(custom) => serde_json::to_vec(custom),
+            None => serde_json::to_vec(
+                &generated_masks
+                    .as_ref()
+                    .expect("generated seam masks")
+                    .audio_noise_mask,
+            ),
+        }
+        .map_err(|e| Error::other(format!("serialize audio_noise_mask.json: {e}")))?;
+
+        let v_part = Part::bytes(vmask_json)
+            .file_name("video_noise_mask.json")
+            .mime_str("application/json")
+            .map_err(|e| Error::other(format!("video_noise_mask mime: {e}")))?;
+        let a_part = Part::bytes(amask_json)
+            .file_name("audio_noise_mask.json")
+            .mime_str("application/json")
+            .map_err(|e| Error::other(format!("audio_noise_mask mime: {e}")))?;
+
+        form = form
+            .part("video_noise_mask", v_part)
+            .part("audio_noise_mask", a_part);
+        Ok(form)
     }
 
     fn auth_headers(&self) -> Result<HeaderMap> {
@@ -249,7 +404,13 @@ impl MinimaxOmniClient {
             || !req.reference_audios.is_empty()
         {
             "ref2va"
-        } else if req.image.is_some() || req.last_frame.is_some() {
+        } else if req.image.is_some()
+            || req.last_frame.is_some()
+            || req
+                .h3_omni
+                .as_ref()
+                .is_some_and(|o| o.seam_edit.is_some() || !o.guide_files.is_empty())
+        {
             "fl2va"
         } else {
             "t2va"
@@ -721,6 +882,11 @@ impl MinimaxOmniClient {
             _ => {}
         }
 
+        if let Some(h3_opts) = &req.h3_omni {
+            if let Some(lora_json) = self.build_lora_wire_json(&h3_opts.loras)? {
+                form = form.text("lora", lora_json);
+            }
+        }
         if let Some(seed) = req.seed {
             form = form.text("seed", seed.to_string());
         }
@@ -735,16 +901,50 @@ impl MinimaxOmniClient {
         req: &VideoGenerateRequest,
         normalized_prompt: &str,
         task: &str,
+        store: Option<&JobStore>,
     ) -> Result<Form> {
         let model_name = self.resolve_model_name().await?;
         let duration = req.duration.unwrap_or(8).clamp(4, 15);
         let (width, height) =
             h3_dimensions_for(req.resolution.as_deref(), req.aspect_ratio.as_deref());
+        let default_h3_opts = H3OmniOptions::default();
+        let h3_opts = req.h3_omni.as_ref().unwrap_or(&default_h3_opts);
+
+        let preset_shifts = h3_opts.sigma_preset.map(|p| p.shifts());
+        let flow_shift = h3_opts
+            .flow_shift
+            .or_else(|| preset_shifts.map(|(sv, _)| sv))
+            .unwrap_or(self.default_flow_shift);
+        let audio_flow_shift = h3_opts
+            .audio_flow_shift
+            .or_else(|| preset_shifts.map(|(_, sa)| sa))
+            .unwrap_or(self.default_audio_flow_shift);
+
         let mut extra_params = json!({
             "task": task,
             "duration": f64::from(duration),
-            "audio_flow_shift": self.default_audio_flow_shift,
+            "audio_flow_shift": audio_flow_shift,
         });
+
+        if let Some(cont_raw) = &h3_opts.continue_from {
+            let resolved_id = Self::resolve_continue_from_id(cont_raw, store)?;
+            let overlap = floor_h3_frames(h3_opts.continue_overlap_frames.unwrap_or(22) as usize);
+            extra_params["continue_from"] = json!(resolved_id);
+            extra_params["continue_overlap_frames"] = json!(overlap);
+        }
+        if let Some(audio_mode) = h3_opts.audio_mode {
+            if audio_mode != H3AudioMode::Auto {
+                extra_params["audio_mode"] = json!(audio_mode.as_str());
+            }
+        }
+        let mut require_lossless_quality = false;
+        if let Some(sampler) = h3_opts.sampler {
+            extra_params["sampler"] = json!(sampler.as_str());
+            if sampler == H3SamplerKind::Heun {
+                require_lossless_quality = true;
+            }
+        }
+
         let h3_ctrl_type: Option<&'static str> = req.control.as_ref().map(|ctrl| {
             // vLLM-Omni 0.34 H3 ControlNet modes: canny | depth | hed | mlsd | pose | inpaint
             match ctrl.control_type {
@@ -761,14 +961,31 @@ impl MinimaxOmniClient {
                 "control_context_scale": ctrl.control_context_scale.unwrap_or(1.0),
             });
         }
+
+        let lora_wire_json = self.build_lora_wire_json(&h3_opts.loras)?;
+
         let validated_guides = if !req.timeline_guides.is_empty() {
+            if model_name.to_ascii_lowercase().contains("fasth3") {
+                return Err(Error::invalid_mode(
+                    "vLLM-Omni H3 timeline_guides require Base MiniMax-H3 (quality=lossless) and are rejected by FastH3 distilled checkpoints",
+                ));
+            }
+            if lora_wire_json.is_some() {
+                return Err(Error::invalid_mode(
+                    "vLLM-Omni H3 timeline_guides cannot be combined with request-time LoRAs in vLLM-Omni 0.34",
+                ));
+            }
+            require_lossless_quality = true;
             Some(Self::validate_timeline_guides(&req.timeline_guides)?)
         } else {
             None
         };
 
-        let steps = Self::effective_steps(&model_name, self.default_steps);
-        if steps != self.default_steps {
+        let steps = match h3_opts.num_inference_steps {
+            Some(explicit_steps) => explicit_steps.clamp(1, 100),
+            None => Self::effective_steps(&model_name, self.default_steps),
+        };
+        if h3_opts.num_inference_steps.is_none() && steps != self.default_steps {
             debug!(
                 model = %model_name,
                 configured_steps = self.default_steps,
@@ -784,17 +1001,70 @@ impl MinimaxOmniClient {
             .text("height", height.to_string())
             .text("fps", "24")
             .text("num_inference_steps", steps.to_string())
-            .text("flow_shift", format!("{:.2}", self.default_flow_shift))
+            .text("flow_shift", format!("{flow_shift:.2}"))
             .text("extra_params", extra_params.to_string());
 
+        if let Some(lora_json) = lora_wire_json {
+            form = form.text("lora", lora_json);
+        }
+
         if let Some(guides) = validated_guides {
-            form = form
-                .text("timeline_guides", serde_json::to_string(&guides)?)
-                .text("quality", "lossless");
+            let wire_guides: Vec<Value> = guides
+                .iter()
+                .map(TimelineGuide::to_vllm_omni_wire_json)
+                .collect::<Result<Vec<_>>>()?;
+
+            // Determine guide_files upload source: explicit `h3_omni.guide_files`, or legacy fallback to `reference_images` when all guides are image-only.
+            let guide_sources: &[MediaRef] = if !h3_opts.guide_files.is_empty() {
+                &h3_opts.guide_files
+            } else if guides.iter().all(TimelineGuide::is_image_only)
+                && !req.reference_images.is_empty()
+            {
+                &req.reference_images
+            } else {
+                return Err(Error::invalid_mode(
+                    "timeline_guides require attached h3_omni.guide_files uploads (or reference_images for image-only guides)",
+                ));
+            };
+
+            let max_idx = guides
+                .iter()
+                .filter_map(TimelineGuide::max_upload_index)
+                .max()
+                .unwrap_or(0) as usize;
+            if max_idx >= guide_sources.len() {
+                return Err(Error::invalid_mode(format!(
+                    "timeline_guides reference upload_index {max_idx}, but only {} guide_files were attached",
+                    guide_sources.len()
+                )));
+            }
+
+            form = form.text("timeline_guides", serde_json::to_string(&wire_guides)?);
+            for (g_i, g_ref) in guide_sources.iter().enumerate() {
+                let part = self
+                    .read_media_part(
+                        g_ref,
+                        &format!("guide_file_{g_i}.bin"),
+                        "application/octet-stream",
+                    )
+                    .await?;
+                form = form.part("guide_files", part);
+            }
+        }
+
+        if require_lossless_quality {
+            form = form.text("quality", "lossless");
         }
 
         if let Some(seed) = req.seed {
             form = form.text("seed", seed.to_string());
+        }
+
+        if let Some(seam) = &h3_opts.seam_edit {
+            let lock_audio = h3_opts.audio_mode == Some(H3AudioMode::LockSource);
+            form = self
+                .attach_seam_edit_parts(form, seam, duration, lock_audio)
+                .await?;
         }
 
         if let (Some(ctrl), Some(wire_type)) = (&req.control, h3_ctrl_type) {
@@ -1169,13 +1439,18 @@ impl MediaProvider for MinimaxOmniClient {
                 )));
             }
         }
+        let has_seam_or_guides = req
+            .h3_omni
+            .as_ref()
+            .is_some_and(|o| o.seam_edit.is_some() || !o.guide_files.is_empty());
         if raw_prompt.is_empty()
             && req.image.is_none()
             && req.last_frame.is_none()
             && req.control.is_none()
+            && !has_seam_or_guides
         {
             return Err(Error::invalid_mode(format!(
-                "{} requires a non-empty prompt unless first/last frames or control_reference are provided",
+                "{} requires a non-empty prompt unless first/last frames, control_reference, guide_files, or seam_edit are provided",
                 model.as_str()
             )));
         }
@@ -1233,7 +1508,7 @@ impl MediaProvider for MinimaxOmniClient {
         }
 
         let form = match if is_h3 {
-            self.build_multipart_form(&req, &normalized_prompt, task)
+            self.build_multipart_form(&req, &normalized_prompt, task, store)
                 .await
         } else {
             self.build_open_video_multipart_form(model, &req, &normalized_prompt)
@@ -1354,6 +1629,7 @@ impl MediaProvider for MinimaxOmniClient {
             enable_transcription: None,
             control: Some(ctrl),
             timeline_guides: Vec::new(),
+            h3_omni: None,
         };
         self.video_generate(gen_req, library, store, wait).await
     }
@@ -1859,6 +2135,7 @@ mod tests {
                     enable_transcription: None,
                     control: None,
                     timeline_guides: vec![],
+                    h3_omni: None,
                 },
                 &lib,
                 Some(&store),
@@ -1978,6 +2255,7 @@ mod tests {
                     enable_transcription: None,
                     control: None,
                     timeline_guides: vec![],
+                    h3_omni: None,
                 },
                 &lib,
                 None,
@@ -2034,6 +2312,7 @@ mod tests {
                     enable_transcription: None,
                     control: None,
                     timeline_guides: vec![],
+                    h3_omni: None,
                 },
                 &lib,
                 None,
@@ -2070,6 +2349,7 @@ mod tests {
                     enable_transcription: None,
                     control: None,
                     timeline_guides: vec![],
+                    h3_omni: None,
                 },
                 &lib,
                 None,
@@ -2088,36 +2368,161 @@ mod tests {
     #[test]
     fn timeline_guides_validate_sort_and_enforce_limits() {
         let sorted = MinimaxOmniClient::validate_timeline_guides(&[
-            TimelineGuide {
-                frame_index: 96,
-                upload_index: 2,
-            },
-            TimelineGuide {
-                frame_index: 24,
-                upload_index: 0,
-            },
+            TimelineGuide::image(96, 2),
+            TimelineGuide::video_audio(-22, 1, Some(2)),
+            TimelineGuide::image(0, 0),
         ])
         .unwrap();
-        assert_eq!(sorted[0].frame_index, 24);
-        assert_eq!(sorted[1].frame_index, 96);
+        assert_eq!(sorted[0].frame_index, -22);
+        assert_eq!(sorted[1].frame_index, 0);
+        assert_eq!(sorted[2].frame_index, 96);
 
         // > 8 guides rejected
         let too_many: Vec<TimelineGuide> = (0..9)
-            .map(|i| TimelineGuide {
-                frame_index: i * 12,
-                upload_index: i,
-            })
+            .map(|i| TimelineGuide::image(i * 12, i as u32))
             .collect();
         assert!(MinimaxOmniClient::validate_timeline_guides(&too_many).is_err());
 
         // upload_index >= 16 rejected
         assert!(
-            MinimaxOmniClient::validate_timeline_guides(&[TimelineGuide {
-                frame_index: 0,
-                upload_index: 16,
-            }])
-            .is_err()
+            MinimaxOmniClient::validate_timeline_guides(&[TimelineGuide::image(0, 16)]).is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn vllm_omni_superpowers_lora_continue_from_guide_files_and_seam_masks() {
+        let (base, captured) = spawn_mock_vllm_omni().await;
+        let tmp = tempfile::tempdir().unwrap();
+
+        // Seed a prior completed vLLM-Omni job in JobStore to verify `library:{job_id}` -> `upstream_request_id` resolution!
+        let store = JobStore::open(&tmp.path().join("jobs.db")).unwrap();
+        let mut prior = jobs::pending_job(
+            JobMode::VideoGenerate,
+            ModelId::MinimaxH3Omni.as_str(),
+            Some("prior shot".into()),
+        );
+        prior.status = JobStatus::Done;
+        prior.ok = true;
+        prior.upstream_request_id = Some("upstream-vid-prior-99".into());
+        store.upsert_result(&prior).unwrap();
+
+        let mut cfg = Config {
+            data_home: tmp.path().to_path_buf(),
+            ..Default::default()
+        };
+        cfg.minimax_omni.base_url = base;
+        cfg.minimax_omni.model = "MiniMaxAI/MiniMax-H3".into();
+        cfg.minimax_omni.remote_lora_dir = Some("/workspace/models/loras".into());
+        cfg.poll.interval_ms = 500;
+        let client = MinimaxOmniClient::from_config(&cfg).unwrap();
+        let lib = Library::new(tmp.path().join("lib"));
+
+        // 1. Test multi-LoRA stacking + continue_from + audio_mode=lock_source + H3SigmaPreset shifts
+        let res1 = client
+            .video_generate(
+                VideoGenerateRequest {
+                    prompt: Some("Camera glides past rain-lit copper arches".into()),
+                    model: Some(ModelId::MinimaxH3Omni),
+                    explicit_model: true,
+                    duration: Some(6),
+                    aspect_ratio: Some("16:9".into()),
+                    resolution: Some("768p".into()),
+                    h3_omni: Some(H3OmniOptions {
+                        loras: vec![
+                            VideoLoraSpec {
+                                name: "anim".into(),
+                                filename: "animatediff_v2.safetensors".into(),
+                                scale: 0.85,
+                            },
+                            VideoLoraSpec {
+                                name: "late_mlp".into(),
+                                filename: "regen_2k_late_mlp.safetensors".into(),
+                                scale: 0.6,
+                            },
+                        ],
+                        continue_from: Some(format!("library:{}", prior.job_id.0)),
+                        continue_overlap_frames: Some(25), // snaps to 22 (5 + 17*1)
+                        audio_mode: Some(H3AudioMode::LockSource),
+                        sigma_preset: Some(crate::video_forge::H3SigmaPreset::T2vBalanced7),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                &lib,
+                Some(&store),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res1.status, JobStatus::Done);
+        let post1 = captured.lock().unwrap().clone();
+        assert!(post1.contains("name=\"lora\""));
+        assert!(post1.contains("/workspace/models/loras/animatediff_v2.safetensors"));
+        assert!(post1.contains("/workspace/models/loras/regen_2k_late_mlp.safetensors"));
+        assert!(post1.contains("\"continue_from\":\"upstream-vid-prior-99\""));
+        assert!(post1.contains("\"continue_overlap_frames\":22"));
+        assert!(post1.contains("\"audio_mode\":\"lock_source\""));
+        assert!(post1.contains("name=\"flow_shift\"\r\n\r\n7.00\r\n"));
+
+        // 2. Test signed two-sided clip `timeline_guides` (`0` and `-22`) + `guide_files` + `seam_edit`
+        let clip_a = tmp.path().join("tail_a.mp4");
+        let clip_b = tmp.path().join("head_b.mp4");
+        let seam_mp4 = tmp.path().join("seam_window.mp4");
+        std::fs::write(&clip_a, b"TAIL_A_22F").unwrap();
+        std::fs::write(&clip_b, b"HEAD_B_22F").unwrap();
+        std::fs::write(&seam_mp4, b"SEAM_WINDOW_MP4").unwrap();
+
+        let res2 = client
+            .video_generate(
+                VideoGenerateRequest {
+                    prompt: Some("Seamless orbital bridge across the cathedral floor".into()),
+                    model: Some(ModelId::MinimaxH3Omni),
+                    explicit_model: true,
+                    duration: Some(4),
+                    timeline_guides: vec![
+                        TimelineGuide::video_audio(0, 0, None),
+                        TimelineGuide::video_audio(-22, 1, None),
+                    ],
+                    h3_omni: Some(H3OmniOptions {
+                        guide_files: vec![
+                            MediaRef::Path {
+                                path: clip_a.display().to_string(),
+                            },
+                            MediaRef::Path {
+                                path: clip_b.display().to_string(),
+                            },
+                        ],
+                        sampler: Some(H3SamplerKind::Heun),
+                        seam_edit: Some(H3LatentSeamEdit {
+                            source_video: MediaRef::Path {
+                                path: seam_mp4.display().to_string(),
+                            },
+                            source_audio: None,
+                            seam_mask_spec: None,
+                            custom_video_noise_mask: None,
+                            custom_audio_noise_mask: None,
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                &lib,
+                Some(&store),
+                true,
+            )
+            .await
+            .unwrap();
+        assert_eq!(res2.status, JobStatus::Done);
+        let post2 = captured.lock().unwrap().clone();
+        assert!(post2.contains("name=\"guide_files\""));
+        assert!(post2.contains("TAIL_A_22F"));
+        assert!(post2.contains("HEAD_B_22F"));
+        assert!(post2.contains("\"frame_index\":-22"));
+        assert!(post2.contains("\"video\":{\"upload_index\":1}"));
+        assert!(post2.contains("name=\"quality\"\r\n\r\nlossless\r\n"));
+        assert!(post2.contains("video_noise_mask.json"));
+        assert!(post2.contains("audio_noise_mask.json"));
+        assert!(post2.contains("SEAM_WINDOW_MP4"));
     }
 
     #[test]

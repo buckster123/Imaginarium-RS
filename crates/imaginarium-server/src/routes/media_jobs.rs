@@ -631,6 +631,7 @@ pub(super) async fn video_gen(
                 enable_transcription: body.enable_transcription,
                 control,
                 timeline_guides: body.timeline_guides,
+                h3_omni: None,
             },
             &state.library,
             Some(&jobs),

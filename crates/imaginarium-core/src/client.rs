@@ -131,7 +131,7 @@ pub struct VideoKeyframe {
     pub timestamp_s: f64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VideoGenerateRequest {
     pub prompt: Option<String>,
     /// If None, auto-selected (generate modes → video-1.5).
@@ -157,8 +157,10 @@ pub struct VideoGenerateRequest {
     pub enable_transcription: Option<bool>,
     /// Optional Visual Forge Mk2 5-pass ControlBridge conditioning (`wan-vace-14b`, `minimax-h3-omni` ControlNet).
     pub control: Option<crate::types::ControlConditioning>,
-    /// Optional beat-pinned `timeline_guides` (`frame_index`, `upload_index`) for `vLLM-Omni` MiniMax H3 (max 8 entries).
+    /// Optional beat-pinned or two-sided clip `timeline_guides` for `vLLM-Omni` MiniMax H3 (max 8 entries).
     pub timeline_guides: Vec<crate::types::TimelineGuide>,
+    /// Optional advanced self-hosted `vLLM-Omni 0.34+` options (`loras`, `continue_from`, `guide_files`, `audio_mode`, `seam_edit`).
+    pub h3_omni: Option<crate::types::H3OmniOptions>,
 }
 
 #[derive(Debug, Clone)]
@@ -1630,6 +1632,7 @@ mod tests {
             enable_transcription: None,
             control: None,
             timeline_guides: vec![],
+            h3_omni: None,
         };
 
         let payload = client
