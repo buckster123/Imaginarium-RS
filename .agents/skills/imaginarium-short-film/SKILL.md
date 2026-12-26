@@ -16,8 +16,8 @@ description: >-
 This runbook powers **both talking/lip-synced character cinema AND narrated / surreal / 2.5D–3D short films** — from 30–90s social transmissions for X/YouTube Shorts to 2–5 minute character shorts, motion comics, and mind-melting latent-space ("good slop") cinema.
 
 > **Companion references:**
-> - Base tools, 26-model / 48-tool matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
-> - **Audio Forge Mk1.2** pure-Rust film scoring, sound design &amp; Studio Smile mastering (`$0`): [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
+> - Base tools, 33-model / 52-tool matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
+> - **Audio Forge Mk2** pure-Rust film scoring, sound design &amp; Mastering v2 (`$0`): [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & `character_manifest.json`: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync / `Ref2VA` / Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
 > - MiniMax H3 `H3-Context-IR` deep prompting, `fully_copy` vs `reference` audio, multi-speaker lip-lock & camera grammar: [`imaginarium/references/minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)
@@ -45,7 +45,7 @@ This runbook powers **both talking/lip-synced character cinema AND narrated / su
 Stage 0: Concept, Mode & Aspect Ratio (9:16 Shorts · 1:1 square · 16:9 YT · 21:9 cinema)
    └─ Stage 1: Script & Beat Sheet (broken into 5–12s spoken cues with natural pauses)
         └─ Stage 2: Voiceover Synthesis (imaginarium_speech_generate — lock exact audio durations FIRST!)
-             └─ Stage 3: Film Score / Ambience (Audio Forge Mk1.2 pure-Rust score, Stable Audio 3.0, or Sonus instrumental)
+             └─ Stage 3: Film Score / Ambience (Audio Forge Mk2 pure-Rust score, Lyria 4, Stable Audio 3.0, or Sonus instrumental)
                   └─ Stage 4: Visual Production (NB3 plates + Expression Kit + H3 Lip-Sync / Ref2VA / Video 1.5 / Blender / SVG overlays)
                        └─ Stage 5: 3-Tier Video QA (imaginarium_video_qa) + Contact-Sheet + Speech QC + LAN Screening Room (imaginarium_review_create)
                             └─ Stage 6: Multi-Track Assembly & Subtitles (craft_video + animated WebM SVG overlays + style.default_transition)

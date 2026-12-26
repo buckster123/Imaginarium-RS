@@ -1,7 +1,14 @@
 # Imaginarium-RS — Security Posture & Audit Findings
 
 **Original audit:** 2026-07-28 (forensic write-up below — line numbers may have drifted).
-**Live ledger:** [`BACKLOG.md`](BACKLOG.md) (rematched 2026-08-12).
+**Full 7-Lane Gemini-Era Security &amp; Codebase Audit:** [`docs/reviews/2026-12-26-FULL-REVIEW.md`](docs/reviews/2026-12-26-FULL-REVIEW.md) — **ALL findings (`C-01..C-12`, `H-01..H-24`, `M-01..M-22`, `L-01..L-07`) resolved in Slices `S0`–`S8` (`PR #91`–`#99`, 2026-12-26)**:
+- HTTP/WS `Host` DNS-rebinding &amp; `Origin`/`Sec-Fetch-Site` CSWSH guards (`auth.rs`), `2 MiB` JSON / `64 MiB` heavy-upload body limits, and `Admin`-only confined `.clap`/`.vst3` plugin roots.
+- `G1` `library:{job_id}` confinement across all network HTTP/WS routes (Reviews, Visual Forge, Audio/Sample Forge, SFZ `#define`/path confinement, `SAFE_IMPORT_EXTS`).
+- `fetch_safe_external_media_url` IP-literal SSRF/redirect guard, offline headless Chromium CDP `Fetch.enable` network interception + per-render `TempDir` profile, `Content-Security-Policy: sandbox` + `nosniff` on streamed SVGs, and LAN-confined UDP targets (`visual-io`).
+- 256-bit `/dev/urandom` CSPRNG tokens (`img_<64 hex>`), WAL SQLite (`0600`), atomic `BEGIN IMMEDIATE` `spend_ledger` reservations across primary &amp; auxiliary paid paths (`RequestAuth` write-scope check on paid escalations), and centralized bounded subprocess execution (`subprocess.rs`).
+- 100% pure `MIT OR Apache-2.0` 12-crate workspace (`crates/imaginarium-slint` GPL crate retired per `D3`; `deny.toml` enforced on every PR).
+
+**Live ledger:** [`BACKLOG.md`](BACKLOG.md).
 
 **Status after the 2026-08-12 rematch + slices a–d.** Gating items **G1–G4** and **S1–S2**
 are closed in current code: remote media gate, safe library ids, ConnectInfo loopback

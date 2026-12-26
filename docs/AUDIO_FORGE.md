@@ -1,16 +1,16 @@
-# Audio Forge Mk1.2 — Pure-Rust AI-Native DAW
+# Audio Forge Mk2 — Pure-Rust AI-Native DAW
 
-> **Deterministic 48 kHz Rust Audio OS · 20 Native Synths · Pure-Rust CLAP Host · Studio Mastering FX · MIR Acoustic Ears · Live Multiplayer Vue 3 Viewport · Closed-Loop AI-Cover Calibration**
+> **Deterministic 48 kHz Rust Audio OS · 21 Native Synths + SFZ · Crash-Isolated CLAP &amp; MIT VST3 Host · Airwindows / NAM / IR / Mastering v2 · MIR Acoustic Ears · Live Multiplayer Vue 3 Viewport · Closed-Loop AI-Cover Calibration**
 
 **Audio Forge** is Imaginarium-RS's built-in, zero-copyleft, 100% pure-Rust digital audio workstation designed from day one for **humans and AI agents to compose, sculpt, audition, and master together in real time**.
 
-Unlike traditional DAWs with AI bolted onto the side, Audio Forge exposes every musical primitive — tempo, tracks, MIDI patterns, micro-tuning, synthesizer DNA, non-destructive sample recipes, FX racks, checkpoints, and acoustic analysis — through a single **full-duplex command bus** shared by both the live browser viewport (`/ws/audio/{id}`) and **13 native MCP tools**.
+Unlike traditional DAWs with AI bolted onto the side, Audio Forge exposes every musical primitive — tempo, tracks, MIDI patterns, micro-tuning, synthesizer DNA, non-destructive sample recipes, Aux Sends, automation lanes, FX racks, checkpoints, and acoustic analysis — through a single **full-duplex command bus** shared by both the live browser viewport (`/ws/audio/{id}`) and **17 native MCP tools**.
 
 ---
 
 ## 1. Why Pure Rust + Commercial License Firewall?
 
-All five Audio Forge crates (`audio-core`, `audio-analyze`, `audio-sample-forge`, `audio-synths`, `audio-clap`) are strictly audited via [`deny.toml`](../deny.toml) (**`233/233` crates MIT / Apache-2.0 / BSD / Unlicense — zero GPL/LGPL/AGPL**), so everything you compose, synthesize, or ship is 100% commercially clean.
+All five Audio Forge crates (`audio-core`, `audio-analyze`, `audio-sample-forge`, `audio-synths`, `audio-clap`) are strictly audited via [`deny.toml`](../deny.toml) (**`500/500` workspace dependency crates MIT / Apache-2.0 / BSD / ISC / Unlicense — zero GPL/LGPL/AGPL**), so everything you compose, synthesize, or ship is 100% commercially clean.
 
 ---
 
@@ -18,11 +18,11 @@ All five Audio Forge crates (`audio-core`, `audio-analyze`, `audio-sample-forge`
 
 ```bash
 # Start the local studio (add --allow-lan-review-no-auth for big-speaker LAN review)
-imaginarium serve --bind 0.0.0.0:8791 --allow-localhost-no-auth
+imaginarium serve --bind 127.0.0.1:8791 --allow-localhost-no-auth
 
-# Create a project & list all 20 registered synths
-imaginarium forge project create "Meridian Drift" --bpm 108 --key "D dorian"
-imaginarium forge synths
+# Create a project & list all 21 registered native synths
+imaginarium forge new "Meridian Drift" --bpm 108 --key "D dorian"
+imaginarium forge synth models
 
 # Open the live multiplayer Vue 3 Forge Viewport in your browser:
 #   http://127.0.0.1:8791/#/forge/<project_id>
@@ -37,14 +37,14 @@ From any MCP agent:
 
 ---
 
-## 3. The 20 Pure-Rust Synthesizers (+ CLAP Plugins)
+## 3. The 21 Pure-Rust Synthesizers (+ SFZ, CLAP &amp; MIT VST3 Plugins)
 
 | Tier | Model IDs | Highlights |
 |---|---|---|
-| **Classic &amp; Analog (7)** | `forge37`, `juno_bbd`, `acid_diode`, `fm_6op`, `phase_warp`, `circuit_drums`, `macro24` | Moog-style ladder VA (30 presets), BBD stereo chorus poly, 303 diode acid, 6-op DX FM (with `.syx` import), PD/XY vector, analog TR drums, 24-engine macro synth |
+| **Classic, Analog &amp; Wavetable (8)** | `forge37`, `juno_bbd`, `acid_diode`, `fm_6op`, `phase_warp`, `circuit_drums`, `macro24`, `wavetable_pro` | Moog-style ladder VA (30 presets), BBD stereo chorus poly, 303 diode acid, 6-op DX FM (`.syx`), PD/XY vector, analog TR drums, 24-engine macro synth, 10-octave FFT mipmapped Wavetable-Pro (8-voice unison) |
 | **Physical, Acoustic &amp; Oddball (7)** | `airway_vox`, `westcoast_fold`, `resonator_modal`, `aether_cloud`, `chip_fm`, `subharmonic_swarm`, `chaos_attractor` | 3-singer Nordic chamber choir + vowel XY, Buchla wavefolder + Vactrol LPG, struck rosewood modal marimba/bells, granular cloud, chiptune FM, undertone drone, Lorenz/Rössler chaos |
 | **Post-Human AI-Native (4)** | `hyper_matrix`, `partial_flock`, `eigen_mesh`, `chimera_splice` | **128-param evolutionary matrix** (`rayon` breeder via `imaginarium_forge_evolve`), **256-partial Boids flock** with 512-pt FFT Zero-EQ Anti-Collision Repulsor (`repulsor:<tid>`), **32×32 2D FDTD wave tank** with orbiting stereo Doppler pickups, **4-gene sub-acoustic DNA cross-breeder** (`imaginarium_forge_chimera`) |
-| **Bridges &amp; Plugins (2 + CLAP)** | `live_dsp`, `soundfont`, `audio-clap` | Sandboxed algebraic live DSP graphs, pure-Rust `.sf2` SoundFont playback, pure-Rust `.clap` plugin scanning &amp; hosting (`imaginarium_forge_clap`) |
+| **Bridges, Samplers &amp; Plugins (2 + SFZ/CLAP/VST3)** | `live_dsp`, `soundfont`, `sfz_sampler`, `audio-clap` | Sandboxed algebraic live DSP graphs, pure-Rust `.sf2` SoundFont &amp; `.sfz` multi-layer playback, crash-isolated `.clap` &amp; MIT `.vst3` hosting (`imaginarium_forge_plugin_*`) |
 
 ### 5 Live Interactive Vue 3 Canvases
 Mounted inside the browser Forge Rack (`/ws/audio/{id}`):
@@ -91,11 +91,11 @@ Controlled 5-weight sweep (`0.10, 0.30, 0.50, 0.70, 0.85, 0.90` on identical `Me
 
 ---
 
-## 6. Deep Engineering Specs
+## 6. Historical Design Blueprints (`docs/archive/`)
 
-For crate internals, command schemas, and the upcoming Mk2 Visual-Audio Forge roadmap, see:
-- [`docs/AUDIO_FORGE_WIRING_PLAN.md`](AUDIO_FORGE_WIRING_PLAN.md)
-- [`docs/audio-forge/AUDIO_FORGE_MASTER_INDEX.md`](audio-forge/AUDIO_FORGE_MASTER_INDEX.md)
-- [`docs/audio-forge/AUDIO_FORGE_BLUEPRINT.md`](audio-forge/AUDIO_FORGE_BLUEPRINT.md)
-- [`docs/audio-forge/AUDIO_FORGE_NOVEL_INSTRUMENTS_ADDENDUM.md`](audio-forge/AUDIO_FORGE_NOVEL_INSTRUMENTS_ADDENDUM.md)
-- [`docs/audio-forge/VISUAL_FORGE_TRAILING_PLAN.md`](audio-forge/VISUAL_FORGE_TRAILING_PLAN.md)
+For archived milestone wiring plans and original instrument design notes, see:
+- [`docs/archive/AUDIO_FORGE_PRO_SOUND_ROADMAP.md`](archive/AUDIO_FORGE_PRO_SOUND_ROADMAP.md)
+- [`docs/archive/AUDIO_FORGE_WIRING_PLAN.md`](archive/AUDIO_FORGE_WIRING_PLAN.md)
+- [`docs/archive/audio-forge/AUDIO_FORGE_MASTER_INDEX.md`](archive/audio-forge/AUDIO_FORGE_MASTER_INDEX.md)
+- [`docs/archive/audio-forge/AUDIO_FORGE_BLUEPRINT.md`](archive/audio-forge/AUDIO_FORGE_BLUEPRINT.md)
+- [`docs/archive/audio-forge/AUDIO_FORGE_NOVEL_INSTRUMENTS_ADDENDUM.md`](archive/audio-forge/AUDIO_FORGE_NOVEL_INSTRUMENTS_ADDENDUM.md)

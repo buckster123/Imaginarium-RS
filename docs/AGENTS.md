@@ -1,4 +1,4 @@
-# Agent Integration &amp; 48-Tool MCP Reference
+# Agent Integration &amp; 52-Tool MCP Reference
 
 ## Antigravity CLI / Claude Code / Cursor MCP JSON
 
@@ -60,14 +60,14 @@ restart = "always"
 
 ---
 
-## All 48 MCP Tools
+## All 52 MCP Tools
 
 ### Discovery, Spend &amp; Jobs (5)
 
 | Tool | Purpose |
 |---|---|
-| `imaginarium_models` | 26-model capability matrix (xAI, Google, `fal.ai`, self-hosted `vLLM-Omni`, Open Audio, Local TTS) + live provider, Blender &amp; SVG status |
-| `imaginarium_estimate` | Rough USD estimate before spend (`kind=image\|video`, resolution-aware up to `8k`) |
+| `imaginarium_models` | 33-model capability matrix (filterable by `license_tier`: `apache2`, `indie_safe`, `custom_restricted`, `commercial_api`) + live provider, Blender, SVG &amp; Video QA status |
+| `imaginarium_estimate` | Rough USD estimate before spend (`kind=image\|video\|music\|sfx\|speech`, resolution-aware up to `8k`) |
 | `imaginarium_job_status` | One-shot poll (advances non-terminal remote video jobs) |
 | `imaginarium_job_wait` | Block until job finishes (`ping` / `tools/list` remain live) |
 | `imaginarium_jobs_list` | Recent local library jobs (default 20, max 100) |
@@ -117,19 +117,23 @@ restart = "always"
 | `imaginarium_review_create` | Publish a local LAN Screening Room batch (audio, video, images, storyboards, synced A/B compare) to `/#/screening/{id}` |
 | `imaginarium_review_wait` | Block until the human submits votes, winners, and notes from the Screening Room |
 
-### Audio Forge Mk1.2 Pure-Rust DAW (13 — `$0`)
+### Audio Forge Mk2 Pure-Rust DAW (17 — `$0`)
 
 | Tool | Purpose |
 |---|---|
 | `imaginarium_forge_project` | Create, inspect, or list deterministic 48 kHz Audio Forge projects |
-| `imaginarium_forge_command` | Dispatch ordered `AudioCommand` mutations (tempo, tracks, patterns, clips, params, mixer, FX, `LockMode`) on the full-duplex bus |
+| `imaginarium_forge_command` | Dispatch ordered `AudioCommand` mutations (tempo, tracks, patterns, clips, params, mixer, sends, automation, groove, FX, `LockMode`) on the full-duplex bus |
 | `imaginarium_forge_checkpoint` | Create, list, or rollback atomic project checkpoints |
 | `imaginarium_forge_render` | Deterministic 48 kHz 24-bit WAV render (+ optional per-track stems, full MIR report, spectrogram PNG) → `library:{job_id}` |
 | `imaginarium_forge_analyze` | Pure-Rust MIR perception (BS.1770 LUFS/LRA/True Peak, 7-band FFT, pitch/harmonicity, stem clash detector, spectrogram) on any project or `library:{job_id}` |
 | `imaginarium_forge_audition` | Sub-50 ms single-track patch audition with temporary `param_overrides`, pitch/tuning error cents, and optional library WAV export |
 | `imaginarium_forge_sample` | Sample Forge &amp; Mic lab: ingest, inspect, non-destructive `SampleOp` recipes, STFT auto-slice + BPM warp, hum-to-MIDI (`pitch-core`), bounce |
-| `imaginarium_forge_synth` | List all 20 synths, inspect `InstrumentManifest`, list/morph presets, or hot-eval sandboxed `live_dsp` algebraic scripts |
-| `imaginarium_forge_clap` | Scan local `.clap` bundles and inspect parameter schemas via pure-Rust `clack-host` |
+| `imaginarium_forge_synth` | List all 21 synths + SFZ, inspect `InstrumentManifest`, list/morph presets, or hot-eval sandboxed `live_dsp` algebraic scripts |
+| `imaginarium_forge_clap` | Scan confined `.clap` bundles and inspect parameter schemas via pure-Rust `clack-host` |
+| `imaginarium_forge_plugin_scan` | Unified crash-isolated CLAP + MIT VST3 scanner across confined OS plugin directories |
+| `imaginarium_forge_plugin_inspect` | Paginated &amp; search-filtered CLAP/VST3 parameter introspection via crash-isolated worker |
+| `imaginarium_forge_plugin_load` | Mount a confined external CLAP or VST3 plugin onto an Audio Forge track |
+| `imaginarium_forge_plugin_set` | Update parameters or opaque `state_b64` on a mounted CLAP/VST3 plugin track |
 | `imaginarium_forge_evolve` | Parallel `rayon` evolutionary sound discovery breeding novel `hyper_matrix` genomes against target acoustic profiles |
 | `imaginarium_forge_chimera` | 4-gene sub-acoustic DNA cross-breeding (`transient` + `pitch` + `body` + `overtones`) → playable `chimera_splice` instrument |
 | `imaginarium_forge_compare` | Mk1.2 seed-vs-reference acoustic X-ray (7-band + LUFS + LRA + width deltas, auto `eq3`/`air_exciter` recs) + persistent `calibration_log.jsonl` |
