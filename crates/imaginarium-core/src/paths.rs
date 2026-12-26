@@ -116,7 +116,7 @@ pub fn config_path() -> Result<PathBuf> {
 }
 
 pub fn ensure_layout(home: &Path) -> Result<()> {
-    for sub in ["library", "cache", "tokens"] {
+    for sub in ["library", "cache", "tokens", "loras", "video-forge"] {
         std::fs::create_dir_all(home.join(sub))?;
     }
     Ok(())
@@ -137,6 +137,16 @@ pub fn library_root(home: &Path) -> PathBuf {
 
 pub fn cache_root(home: &Path) -> PathBuf {
     home.join("cache")
+}
+
+/// Confined directory for surgical & composed H3 `.safetensors` LoRA artifacts (`D6`).
+pub fn loras_root(home: &Path) -> PathBuf {
+    home.join("loras")
+}
+
+/// Confined project directory for Video-Forge multi-clip chains & reroll manifests.
+pub fn video_forge_root(home: &Path) -> PathBuf {
+    home.join("video-forge")
 }
 
 /// Job asset directory: `library/YYYY/MM/DD/<job_id>/`

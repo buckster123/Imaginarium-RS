@@ -35,6 +35,7 @@ pub mod subprocess;
 pub mod svg_render;
 pub mod tokens;
 pub mod types;
+pub mod video_forge;
 pub mod video_qa;
 pub mod visual_bridge;
 pub mod visual_forge;
@@ -95,6 +96,15 @@ pub use tokens::{
 };
 pub use types::*;
 pub use types::{ControlConditioning, ControlType};
+pub use video_forge::{
+    canonical_h3_keys, compose_h3_loras, export_selective_lora, inspect_h3_lora,
+    list_confined_loras, parse_h3_lora_recipe_json, resolve_confined_lora_path,
+    resolve_remote_vllm_lora_path, validate_safe_lora_filename, H3AlphaConvention,
+    H3BlockSelection, H3LoraComposeInput, H3LoraComposeReport, H3LoraComposeRequest,
+    H3LoraExportReport, H3LoraExportRequest, H3LoraFileEntry, H3LoraInspection, H3LoraModuleInfo,
+    H3LoraPreset, H3LoraRecipe, SafetensorsDtype, H3_CANONICAL_MODULE_COUNT, H3_LINEAR_SUFFIXES,
+    H3_MAIN_BLOCKS, H3_REFINER_BLOCKS,
+};
 pub use video_qa::{
     detect_video_qa_capability, resolve_local_or_library_video, run_video_qa, QaAction,
     VideoQaCapability, VideoQaReport, VideoQaRequest,
