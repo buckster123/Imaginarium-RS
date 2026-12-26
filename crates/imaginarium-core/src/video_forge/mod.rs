@@ -12,23 +12,44 @@
 //! - [`h3_masks`]: Felzenszwalb-Huttenlocher `O(W * H)` exact 2D Euclidean Distance Transform
 //!   spatial mask profiler (`interior_gradient`, `outward_overlap`, `gaussian`, `average_inside`)
 //!   + 3-panel comparison preview PNG.
+//! - [`h3_gemini_batch`]: Stage-A/Stage-B Gemini `FFLF` & `Img2Vid` auto-prompt batcher with
+//!   per-pair WAL SQLite SHA-256 caching and `JobStore` spend-ledger accounting.
+//! - [`chain`]: Persistent `VideoForgeProject` `[S_i] ⇄ [B_k]` multi-clip chain, 4-strategy
+//!   seam bridger, non-cascading selective reroll planner, LAN Screening Room Co-Op v2
+//!   `TimelineNote` timestamp-to-slot resolver, and zero-drift `craft_video` master assembler.
 //!
 //! Attribution:
 //! Portions of the MiniMax H3 208-target LoRA key canonicalization, per-module recipe contract,
 //! alpha-absent additive rank composition, `5 + 17k` / `40 Hz` timeline & loop math, curated
-//! sigma schedules, audio-reactive `(1, 4, 4, 4, 4)` envelope pooling, and spatial mask
-//! profiling algorithms are clean-room Rust ports adapted from `ComfyUI-MiniMaxH3-Experiment`
+//! sigma schedules, audio-reactive `(1, 4, 4, 4, 4)` envelope pooling, spatial mask profiling,
+//! `FFLF`/`Img2Vid` system prompts, and non-cascading selective segment reroll algorithms are
+//! clean-room Rust ports adapted from `ComfyUI-MiniMaxH3-Experiment`
 //! (`Copyright (c) 2026 kentskooking`, MIT License).
 
+pub mod chain;
 pub mod h3_audio_envelope;
+pub mod h3_gemini_batch;
 pub mod h3_lora;
 pub mod h3_masks;
 pub mod h3_timeline;
 
+pub use chain::{
+    autoprompt_video_forge_project, build_master_video_timeline, compute_planned_slot_spans,
+    ingest_screening_verdict_for_project, plan_selective_reroll, publish_project_to_screening_room,
+    render_video_forge_project, AssembledSlotSpan, SegmentDirtyState, SegmentTake,
+    SelectiveRerollPlan, VideoBridgeSegment, VideoForgeBridgeStrategy, VideoForgeCheckpointInfo,
+    VideoForgeCreateRequest, VideoForgeCreateSourceInput, VideoForgeProject,
+    VideoForgeProjectSummary, VideoForgeRenderReport, VideoForgeStore, VideoSourceSegment,
+};
 pub use h3_audio_envelope::{
     extract_h3_audio_envelope, extract_h3_audio_envelope_from_file,
     render_audio_envelope_chart_png, H3AudioEnvelopeMode, H3AudioEnvelopeReport,
     H3AudioEnvelopeSpec,
+};
+pub use h3_gemini_batch::{
+    apply_stage_b_h3_wrappers, compose_gemini_pair_instruction, compute_gemini_pair_cache_key,
+    resolve_gemini_autoprompt_model, run_h3_gemini_autoprompt_batch, H3GeminiBatchReport,
+    H3GeminiBatchRequest, H3GeminiPairPrompt, H3SystemPromptPreset,
 };
 pub use h3_lora::{
     canonical_h3_keys, compose_h3_loras, export_selective_lora, inspect_h3_lora,
