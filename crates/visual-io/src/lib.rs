@@ -24,6 +24,90 @@ pub use osc::{
 };
 pub use stage::{io_capabilities, ProtocolStatus, VisualIoCapabilities};
 
+/// Validate and parse a local/LAN UDP target (`ip:port`, `[ipv6]:port`, `localhost:port`, or bare `ip`
+/// when `default_port` is provided) without blocking DNS lookups or allowing public WAN UDP SSRF.
+///
+/// Permitted destinations by default:
+/// - Loopback (`127.0.0.0/8`, `::1`, `localhost`)
+/// - Private RFC1918 LAN (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) & IPv6 ULA (`fc00::/7`)
+/// - ANSI E1.31 sACN multicast (`239.255.0.0/16`) & Art-Net local broadcast (`255.255.255.255`)
+///
+/// Public WAN addresses, cloud metadata (`169.254.0.0/16`), unspecified (`0.0.0.0`), and arbitrary
+/// DNS hostnames are rejected unless `IMAGINARIUM_ALLOW_WAN_UDP=1` is explicitly set.
+pub fn resolve_lan_udp_target(
+    target: &str,
+    default_port: Option<u16>,
+) -> anyhow::Result<std::net::SocketAddr> {
+    use anyhow::bail;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+
+    let raw = target.trim();
+    if raw.is_empty() {
+        bail!("UDP target cannot be empty");
+    }
+
+    let normalized = if let Some(rest) = raw.strip_prefix("localhost:") {
+        format!("127.0.0.1:{rest}")
+    } else if raw.eq_ignore_ascii_case("localhost") {
+        match default_port {
+            Some(p) => format!("127.0.0.1:{p}"),
+            None => bail!("UDP target '{raw}' is missing ':port'"),
+        }
+    } else {
+        raw.to_string()
+    };
+
+    let sock: SocketAddr = match normalized.parse::<SocketAddr>() {
+        Ok(sa) => sa,
+        Err(_) => {
+            if let (Ok(ip), Some(port)) = (normalized.parse::<IpAddr>(), default_port) {
+                SocketAddr::new(ip, port)
+            } else {
+                bail!(
+                    "invalid UDP target '{raw}': expected literal LAN IP:port (DNS hostnames are rejected to prevent SSRF)"
+                );
+            }
+        }
+    };
+
+    if sock.port() == 0 {
+        bail!("UDP target '{raw}' must specify a non-zero port");
+    }
+
+    let allow_wan = std::env::var("IMAGINARIUM_ALLOW_WAN_UDP")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if allow_wan {
+        return Ok(sock);
+    }
+
+    let allowed = match sock.ip() {
+        IpAddr::V4(v4) => {
+            if v4.is_unspecified() || v4.octets()[0] == 169 && v4.octets()[1] == 254 {
+                false
+            } else {
+                let oct = v4.octets();
+                let is_sacn_mcast = oct[0] == 239 && oct[1] == 255;
+                v4.is_loopback() || v4.is_private() || v4 == Ipv4Addr::BROADCAST || is_sacn_mcast
+            }
+        }
+        IpAddr::V6(v6) => {
+            let seg0 = v6.segments()[0];
+            let is_ula = (seg0 & 0xfe00) == 0xfc00;
+            v6.is_loopback() || is_ula
+        }
+    };
+
+    if !allowed {
+        bail!(
+            "refusing UDP transmission to non-LAN address '{}' (only loopback, RFC1918 private LAN, sACN 239.255.0.0/16, or Art-Net broadcast are allowed)",
+            sock
+        );
+    }
+
+    Ok(sock)
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::UdpSocket;
@@ -150,5 +234,33 @@ mod tests {
         assert!(caps.sacn.available);
         assert!(caps.wled_ddp.available);
         assert!(caps.lan_tv_stage.available);
+        assert!(!caps.omt.available);
+    }
+
+    #[test]
+    fn udp_target_validator_blocks_wan_metadata_and_dns_while_allowing_lan_defaults() {
+        assert!(resolve_lan_udp_target("8.8.8.8:9000", None).is_err());
+        assert!(resolve_lan_udp_target("169.254.169.254:80", None).is_err());
+        assert!(resolve_lan_udp_target("evil.example.com:9000", None).is_err());
+        assert!(resolve_lan_udp_target("0.0.0.0:6454", None).is_err());
+
+        assert_eq!(
+            resolve_lan_udp_target("192.168.1.50", Some(4048))
+                .unwrap()
+                .port(),
+            4048
+        );
+        assert_eq!(
+            resolve_lan_udp_target("localhost:9000", None)
+                .unwrap()
+                .to_string(),
+            "127.0.0.1:9000"
+        );
+        assert_eq!(
+            resolve_lan_udp_target("239.255.0.1", Some(5568))
+                .unwrap()
+                .port(),
+            5568
+        );
     }
 }

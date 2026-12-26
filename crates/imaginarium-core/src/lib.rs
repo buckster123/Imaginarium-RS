@@ -46,10 +46,10 @@ pub use audio_forge::{
     morph_forge37_into_track, open_forge_store, parse_audition_phrase_str,
     parse_audition_phrase_value, plugin_inspect_external, plugin_load_track, plugin_scan_external,
     plugin_set_params, read_calibration_history, render_project_to_library,
-    render_project_to_library_with_analysis, ForgeAuditionLibraryResult, ForgeCalibrationHistory,
-    ForgeChimeraBreedRequest, ForgeChimeraBreedResult, ForgeCompareReferenceRequest,
-    ForgeEvolveCandidateExport, ForgeEvolveLibraryResult, ForgeLiveDspResult,
-    ForgeRenderLibraryResult, ForgeStemExport,
+    render_project_to_library_with_analysis, validate_confined_audio_asset_path,
+    ForgeAuditionLibraryResult, ForgeCalibrationHistory, ForgeChimeraBreedRequest,
+    ForgeChimeraBreedResult, ForgeCompareReferenceRequest, ForgeEvolveCandidateExport,
+    ForgeEvolveLibraryResult, ForgeLiveDspResult, ForgeRenderLibraryResult, ForgeStemExport,
 };
 pub use audio_gen::{
     build_acestep_cpp_lm_payload, build_acestep_python_payload, build_music3_payload,

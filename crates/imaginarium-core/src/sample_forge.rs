@@ -568,9 +568,12 @@ fn ensure_wav_bytes(raw: &[u8], path_hint: Option<&Path>) -> Result<Vec<u8>> {
     };
 
     let out = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
+        .args(["-nostdin", "-v", "error", "-i"])
         .arg(src_path)
-        .args(["-ar", "48000", "-ac", "2", "-f", "wav", "pipe:1"])
+        .args([
+            "-t", "300", "-ar", "48000", "-ac", "2", "-f", "wav", "pipe:1",
+        ])
+        .stdin(std::process::Stdio::null())
         .output()
         .map_err(|e| Error::other(format!("spawn ffmpeg for sample ingest: {e}")))?;
 

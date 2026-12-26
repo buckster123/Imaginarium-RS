@@ -1605,7 +1605,7 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 async fn read_local_or_url_audio(
-    client: &Client,
+    _client: &Client,
     media: &MediaRef,
 ) -> Result<(Vec<u8>, String, String)> {
     match media {
@@ -1622,20 +1622,12 @@ async fn read_local_or_url_audio(
             Ok((data, name, library::mime_for_ext(ext).to_string()))
         }
         MediaRef::Url { url } => {
-            let resp = client.get(url).send().await?;
-            if !resp.status().is_success() {
-                return Err(Error::Upstream {
-                    status: resp.status().as_u16(),
-                    body: format!("failed to fetch audio reference {url}"),
-                });
-            }
-            let ct = resp
-                .headers()
-                .get(CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("audio/wav")
-                .to_string();
-            let data = resp.bytes().await?.to_vec();
+            let (data, ct) = library::fetch_safe_external_media_url(
+                url,
+                "audio/wav",
+                library::IMPORT_MAX_BYTES,
+            )
+            .await?;
             let ext = detect_audio_ext(&data, &ct);
             Ok((
                 data,

@@ -77,6 +77,60 @@ pub struct ForgeAuditionLibraryResult {
     pub spectrogram_local_path: Option<String>,
 }
 
+/// Verify that a project-referenced audio asset (`.sfz`, `.sf2`, `.nam`, `.wav` IR, wavetable, `.syx`)
+/// does not traverse via `..` and resolves inside `project_dir`, sibling `audio-forge`/`library` roots,
+/// or standard system SoundFont directories (`/usr/share/sounds/sf2`, `/usr/share/soundfonts`).
+pub fn validate_confined_audio_asset_path(
+    project_dir: &std::path::Path,
+    raw_path: &str,
+) -> anyhow::Result<PathBuf> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("empty audio asset path");
+    }
+    let p = PathBuf::from(trimmed);
+    if p.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        anyhow::bail!("audio asset path '{trimmed}' must not contain '..'");
+    }
+    let candidate = if p.is_absolute() {
+        p
+    } else {
+        project_dir.join(p)
+    };
+    let canon = std::fs::canonicalize(&candidate).map_err(|e| {
+        anyhow::anyhow!(
+            "audio asset '{}' does not exist or cannot be resolved: {e}",
+            candidate.display()
+        )
+    })?;
+
+    let mut allowed_roots: Vec<PathBuf> = vec![project_dir.to_path_buf()];
+    if let Some(forge_root) = project_dir.parent() {
+        allowed_roots.push(forge_root.to_path_buf());
+        if let Some(data_home) = forge_root.parent() {
+            allowed_roots.push(data_home.join("library"));
+            allowed_roots.push(data_home.join("assets"));
+        }
+    }
+    allowed_roots.push(PathBuf::from("/usr/share/sounds/sf2"));
+    allowed_roots.push(PathBuf::from("/usr/share/soundfonts"));
+
+    let ok = allowed_roots.iter().any(|r| {
+        std::fs::canonicalize(r)
+            .map(|cr| canon.starts_with(&cr))
+            .unwrap_or(false)
+    });
+    if !ok {
+        anyhow::bail!(
+            "refusing to read unconfined audio asset '{}' outside project/library directories",
+            canon.display()
+        );
+    }
+    Ok(canon)
+}
+
 /// Composite plugin factory combining `audio-synths` (Classic Fleet, Macro-24, Live DSP,
 /// SoundFont, `fundsp` FX + sidechains) and `audio-clap` (offline `clack-host` CLAP plugins)
 /// without introducing circular crate dependencies.
@@ -91,11 +145,9 @@ impl audio_core::AudioPluginFactory for CompositePluginFactory {
     ) -> Option<anyhow::Result<Box<dyn audio_core::UniversalSynth>>> {
         if let audio_core::SoundSource::SfzInstrument { sfz_path, params } = &track.source {
             use audio_core::UniversalSynth as _;
-            let p = PathBuf::from(sfz_path);
-            let full = if p.is_absolute() {
-                p
-            } else {
-                project_dir.join(p)
+            let full = match validate_confined_audio_asset_path(project_dir, sfz_path) {
+                Ok(p) => p,
+                Err(e) => return Some(Err(e)),
             };
             return Some(
                 audio_sample_forge::SfzSamplerSynth::from_sfz_file(&full).map(|mut synth| {
@@ -106,19 +158,22 @@ impl audio_core::AudioPluginFactory for CompositePluginFactory {
                 }),
             );
         }
+        if let audio_core::SoundSource::SoundFont { sf2_path, .. } = &track.source {
+            if let Err(e) = validate_confined_audio_asset_path(project_dir, sf2_path) {
+                return Some(Err(e));
+            }
+        }
         if let audio_core::SoundSource::NativeSynth {
             model_id,
-            preset: Some(sfz_path),
+            preset: Some(preset_str),
             params,
         } = &track.source
         {
             if model_id.eq_ignore_ascii_case("sfz_sampler") {
                 use audio_core::UniversalSynth as _;
-                let p = PathBuf::from(sfz_path);
-                let full = if p.is_absolute() {
-                    p
-                } else {
-                    project_dir.join(p)
+                let full = match validate_confined_audio_asset_path(project_dir, preset_str) {
+                    Ok(p) => p,
+                    Err(e) => return Some(Err(e)),
                 };
                 return Some(
                     audio_sample_forge::SfzSamplerSynth::from_sfz_file(&full).map(|mut synth| {
@@ -129,6 +184,20 @@ impl audio_core::AudioPluginFactory for CompositePluginFactory {
                         Box::new(synth) as Box<dyn audio_core::UniversalSynth>
                     }),
                 );
+            }
+            if let Some(syx_rel) = preset_str.strip_prefix("syx:") {
+                if let Err(e) = validate_confined_audio_asset_path(project_dir, syx_rel) {
+                    return Some(Err(e));
+                }
+            }
+            if model_id.eq_ignore_ascii_case("wavetable_pro")
+                && (preset_str.contains('/')
+                    || preset_str.contains('\\')
+                    || preset_str.ends_with(".wav"))
+            {
+                if let Err(e) = validate_confined_audio_asset_path(project_dir, preset_str) {
+                    return Some(Err(e));
+                }
             }
         }
         if let audio_core::SoundSource::ClapPlugin {
@@ -154,6 +223,15 @@ impl audio_core::AudioPluginFactory for CompositePluginFactory {
         slot: &audio_core::FxSlot,
         sample_rate: u32,
     ) -> Option<Box<dyn audio_core::TrackFx>> {
+        if let Some(ref asset_p) = slot.asset_path {
+            let p = std::path::Path::new(asset_p.trim());
+            if p.components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                tracing::warn!(fx_id = %slot.id, path = %asset_p, "rejecting FX asset_path with parent traversal");
+                return None;
+            }
+        }
         audio_synths::BuiltinSynthFactory.build_fx(slot, sample_rate)
     }
 }
@@ -234,6 +312,9 @@ pub fn plugin_load_track(
     params: BTreeMap<String, f64>,
     bus_id: Option<String>,
 ) -> Result<audio_core::AudioProject> {
+    let (canon_plugin, _) =
+        audio_clap::validate_confined_plugin_path(std::path::Path::new(plugin_path), &[])
+            .map_err(|e| Error::Forbidden(format!("load plugin track: {e}")))?;
     let store = open_forge_store(cfg)?;
     let (project, _) = store
         .apply_commands(
@@ -243,7 +324,7 @@ pub fn plugin_load_track(
                 track_id: track_id.to_string(),
                 name: name.unwrap_or(track_id).to_string(),
                 source: audio_core::SoundSource::ClapPlugin {
-                    plugin_path: plugin_path.to_string(),
+                    plugin_path: canon_plugin.to_string_lossy().into_owned(),
                     plugin_id: plugin_id.to_string(),
                     state_b64,
                     params,
@@ -315,7 +396,9 @@ pub fn clap_inspect_plugin_params(
     plugin_path: &std::path::Path,
     plugin_id: &str,
 ) -> Result<audio_clap::ClapInspectResult> {
-    audio_clap::inspect_clap_plugin_params(plugin_path, plugin_id)
+    let (canon, _) = audio_clap::validate_confined_plugin_path(plugin_path, &[])
+        .map_err(|e| Error::Forbidden(format!("inspect CLAP plugin: {e}")))?;
+    audio_clap::inspect_clap_plugin_params(&canon, plugin_id)
         .map_err(|e| Error::other(format!("inspect CLAP plugin: {e}")))
 }
 

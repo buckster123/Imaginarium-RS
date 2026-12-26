@@ -32,18 +32,68 @@ pub enum PluginFormat {
 }
 
 impl PluginFormat {
+    /// Classify a path that has already been validated, or fall back by extension.
     pub fn from_path(path: &Path) -> Self {
-        if path
+        Self::try_from_path(path).unwrap_or(Self::Clap)
+    }
+
+    /// Strict plugin bundle format check: accepts ONLY `.clap` or `.vst3` files/bundles
+    /// (including inner binaries inside a `<Bundle>.vst3/` directory) and rejects bare `.so`/`.dll` files.
+    pub fn try_from_path(path: &Path) -> Result<Self> {
+        let ext = path
             .extension()
             .and_then(|e| e.to_str())
-            .map(|e| e.eq_ignore_ascii_case("vst3"))
-            .unwrap_or(false)
-        {
-            Self::Vst3
-        } else {
-            Self::Clap
+            .map(|e| e.to_ascii_lowercase());
+        match ext.as_deref() {
+            Some("vst3") => return Ok(Self::Vst3),
+            Some("clap") => return Ok(Self::Clap),
+            _ => {}
         }
+        for anc in path.ancestors().skip(1) {
+            if anc
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+            {
+                return Ok(Self::Vst3);
+            }
+        }
+        Err(anyhow!(
+            "unsupported external plugin path '{}' (only .clap and .vst3 bundles are permitted)",
+            path.display()
+        ))
     }
+}
+
+/// Canonicalize `plugin_path`, require a valid `.clap` or `.vst3` bundle extension, and enforce
+/// containment inside standard OS plugin search directories (or explicit `extra_allowed_roots`).
+pub fn validate_confined_plugin_path(
+    plugin_path: &Path,
+    extra_allowed_roots: &[PathBuf],
+) -> Result<(PathBuf, PluginFormat)> {
+    let fmt = PluginFormat::try_from_path(plugin_path)?;
+    let canon = std::fs::canonicalize(plugin_path).with_context(|| {
+        format!(
+            "plugin bundle '{}' does not exist or is not accessible",
+            plugin_path.display()
+        )
+    })?;
+    let mut roots = crate::scanner::default_clap_search_paths();
+    roots.extend(crate::vst3_host::default_vst3_search_paths());
+    roots.extend_from_slice(extra_allowed_roots);
+
+    let allowed = roots.iter().any(|root| {
+        std::fs::canonicalize(root)
+            .map(|cr| canon.starts_with(&cr))
+            .unwrap_or(false)
+    });
+    if !allowed {
+        return Err(anyhow!(
+            "refusing to load external plugin '{}' outside approved CLAP/VST3 plugin directories",
+            canon.display()
+        ));
+    }
+    Ok((canon, fmt))
 }
 
 /// Unified descriptor for a discovered `.clap` or `.vst3` plugin.
@@ -406,7 +456,8 @@ pub fn scan_external_plugins(
 }
 
 /// Inspect a `.clap` or `.vst3` plugin's parameters with pagination & search filter,
-/// optionally running inside the crash-isolated worker subprocess!
+/// running inside the crash-isolated worker subprocess when available and enforcing
+/// canonical plugin directory confinement.
 pub fn inspect_external_plugin(
     path: &Path,
     plugin_id: &str,
@@ -415,8 +466,9 @@ pub fn inspect_external_plugin(
     limit: usize,
     worker_exe: Option<&Path>,
 ) -> Result<ExternalInspectResult> {
+    let (canon_path, _) = validate_confined_plugin_path(path, &[])?;
     if let Some(exe) = worker_exe {
-        let p_str = path.to_string_lossy().into_owned();
+        let p_str = canon_path.to_string_lossy().into_owned();
         let off_str = offset.to_string();
         let lim_str = limit.clamp(1, 250).to_string();
         let mut args = vec![
@@ -439,7 +491,7 @@ pub fn inspect_external_plugin(
         serde_json::from_str::<ExternalInspectResult>(out.trim())
             .context("parse sandbox worker inspect JSON")
     } else {
-        inspect_plugin_in_process(path, plugin_id, search, offset, limit)
+        inspect_plugin_in_process(&canon_path, plugin_id, search, offset, limit)
     }
 }
 
@@ -452,12 +504,13 @@ pub fn build_external_plugin_synth(
     params: &BTreeMap<String, f64>,
 ) -> Result<Box<dyn UniversalSynth>> {
     let p = PathBuf::from(plugin_path);
-    let full = if p.is_absolute() {
+    let candidate = if p.is_absolute() {
         p
     } else {
         project_dir.join(p)
     };
-    match PluginFormat::from_path(&full) {
+    let (full, fmt) = validate_confined_plugin_path(&candidate, &[])?;
+    match fmt {
         PluginFormat::Vst3 => {
             let host = Vst3PluginHost::from_file(&full, plugin_id, state_b64, params)?;
             Ok(Box::new(host))
@@ -478,12 +531,13 @@ pub fn build_external_plugin_fx(
     params: &BTreeMap<String, f64>,
 ) -> Result<Box<dyn TrackFx>> {
     let p = PathBuf::from(plugin_path);
-    let full = if p.is_absolute() {
+    let candidate = if p.is_absolute() {
         p
     } else {
         project_dir.join(p)
     };
-    match PluginFormat::from_path(&full) {
+    let (full, fmt) = validate_confined_plugin_path(&candidate, &[])?;
+    match fmt {
         PluginFormat::Vst3 => {
             let host = Vst3PluginHost::from_file(&full, plugin_id, state_b64, params)?;
             Ok(Box::new(host))
@@ -491,5 +545,37 @@ pub fn build_external_plugin_fx(
         PluginFormat::Clap => Err(anyhow!(
             "CLAP FX hosting uses instrument track routing; use SoundSource::ClapPlugin"
         )),
+    }
+}
+
+#[cfg(test)]
+mod confinement_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_plugin_extensions_and_unconfined_paths() {
+        assert!(PluginFormat::try_from_path(Path::new("/tmp/evil.so")).is_err());
+        assert!(PluginFormat::try_from_path(Path::new("/tmp/00.bin")).is_err());
+        assert_eq!(
+            PluginFormat::try_from_path(Path::new("/usr/lib/clap/surge.clap")).unwrap(),
+            PluginFormat::Clap
+        );
+        assert_eq!(
+            PluginFormat::try_from_path(Path::new("/usr/lib/vst3/Vital.vst3")).unwrap(),
+            PluginFormat::Vst3
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let rogue = tmp.path().join("rogue.clap");
+        std::fs::write(&rogue, b"not-an-elf").unwrap();
+        let err = validate_confined_plugin_path(&rogue, &[])
+            .expect_err("plugin outside system dirs must be rejected");
+        assert!(err.to_string().contains("outside approved"));
+
+        // Explicitly allowlisted root succeeds
+        let (ok_path, fmt) =
+            validate_confined_plugin_path(&rogue, &[tmp.path().to_path_buf()]).unwrap();
+        assert_eq!(fmt, PluginFormat::Clap);
+        assert!(ok_path.ends_with("rogue.clap"));
     }
 }

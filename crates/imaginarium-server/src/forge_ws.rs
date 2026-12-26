@@ -22,9 +22,11 @@ use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
 use imaginarium_core::audio_core::{Actor, AudioCommand, AudioProject};
 use imaginarium_core::jobs::JobStore;
+use imaginarium_core::tokens::TokenScope;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::auth::RequestAuth;
 use crate::AppState;
 
 /// Broadcast message forwarded to all WebSocket subscribers watching `project_id`.
@@ -115,13 +117,17 @@ fn default_true() -> bool {
     true
 }
 
-/// WebSocket upgrade route: `GET /ws/audio/{id}` (gated by `TokenScope::Write`).
+/// WebSocket upgrade route: `GET /ws/audio/{id}` (`Read` for passive monitoring, `Write`/`Admin` for mutations).
 pub async fn ws_audio_forge(
     ws: WebSocketUpgrade,
     State(state): State<AppState>,
     Path(project_id): Path<String>,
+    auth: Option<axum::Extension<RequestAuth>>,
 ) -> Response {
-    ws.on_upgrade(move |socket| handle_forge_socket(socket, state, project_id))
+    let scope = auth
+        .map(|axum::Extension(a)| a.0.scope)
+        .unwrap_or(TokenScope::Read);
+    ws.on_upgrade(move |socket| handle_forge_socket(socket, state, project_id, scope))
 }
 
 fn build_snapshot_frame(state: &AppState, project_id: &str) -> Result<String, String> {
@@ -142,7 +148,12 @@ fn build_snapshot_frame(state: &AppState, project_id: &str) -> Result<String, St
     serde_json::to_string(&val).map_err(|e| e.to_string())
 }
 
-async fn handle_forge_socket(socket: WebSocket, state: AppState, project_id: String) {
+async fn handle_forge_socket(
+    socket: WebSocket,
+    state: AppState,
+    project_id: String,
+    scope: TokenScope,
+) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let mut bcast_rx = state.forge_tx.subscribe();
 
@@ -219,6 +230,26 @@ async fn handle_forge_socket(socket: WebSocket, state: AppState, project_id: Str
                                 }
                             }
                             Ok(ClientWsMsg::Command { actor, commands, req_id }) => {
+                                if !scope.allows(TokenScope::Write) {
+                                    let err = json!({
+                                        "type": "error",
+                                        "req_id": req_id,
+                                        "error": "insufficient token scope: write scope required for Audio Forge mutations",
+                                    })
+                                    .to_string();
+                                    let _ = ws_tx.send(Message::Text(err.into())).await;
+                                    continue;
+                                }
+                                if let Err(msg) = crate::routes::validate_remote_audio_commands(&state, &project_id, &commands, scope) {
+                                    let err = json!({
+                                        "type": "error",
+                                        "req_id": req_id,
+                                        "error": msg,
+                                    })
+                                    .to_string();
+                                    let _ = ws_tx.send(Message::Text(err.into())).await;
+                                    continue;
+                                }
                                 let st = state.clone();
                                 let pid = project_id.clone();
                                 let actor_label = match actor {
@@ -281,6 +312,16 @@ async fn handle_forge_socket(socket: WebSocket, state: AppState, project_id: Str
                                 save_to_library,
                                 req_id,
                             }) => {
+                                if !scope.allows(TokenScope::Write) {
+                                    let err = json!({
+                                        "type": "error",
+                                        "req_id": req_id,
+                                        "error": "insufficient token scope: write scope required for audition",
+                                    })
+                                    .to_string();
+                                    let _ = ws_tx.send(Message::Text(err.into())).await;
+                                    continue;
+                                }
                                 let st = state.clone();
                                 let pid = project_id.clone();
                                 let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {

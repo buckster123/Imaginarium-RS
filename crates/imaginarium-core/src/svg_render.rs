@@ -507,7 +507,9 @@ window.__setTime = function(t, dur) {{
             let pad_x = ((w as f64) * 0.07).round() as u32;
             let bar_w = w.saturating_sub(pad_x * 2);
             let bar_y = h.saturating_sub(110);
-            let lines_json = serde_json::to_string(&lines).unwrap_or_else(|_| "[]".into());
+            let lines_json = serde_json::to_string(&lines)
+                .unwrap_or_else(|_| "[]".into())
+                .replace("</", "<\\/");
             let mut text_nodes = String::new();
             for i in 0..lines.len().min(10) {
                 let ly = 165 + (i as u32) * 44;
@@ -606,7 +608,9 @@ window.__setTime = function(t, dur) {{
             } else {
                 req.cues.clone()
             };
-            let cues_json = serde_json::to_string(&cues).unwrap_or_else(|_| "[]".into());
+            let cues_json = serde_json::to_string(&cues)
+                .unwrap_or_else(|_| "[]".into())
+                .replace("</", "<\\/");
             let cx = w / 2;
             let cy = h.saturating_sub(((h as f64) * 0.14).round() as u32);
             let svg = format!(
@@ -670,8 +674,14 @@ pub fn build_svg_html_harness(
     inject_script: Option<&str>,
 ) -> String {
     let body_bg = if transparent { "transparent" } else { bg_color };
-    let extra_css = inject_css.unwrap_or("");
-    let extra_js = inject_script.unwrap_or("");
+    let extra_css = inject_css
+        .unwrap_or("")
+        .replace("</style", "/*blocked*/")
+        .replace("</STYLE", "/*blocked*/");
+    let extra_js = inject_script
+        .unwrap_or("")
+        .replace("</script", "/*blocked*/")
+        .replace("</SCRIPT", "/*blocked*/");
     format!(
         r#"<!DOCTYPE html>
 <html>
@@ -867,6 +877,12 @@ impl CdpWs {
     }
 
     async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        tokio::time::timeout(Duration::from_secs(12), self.call_inner(method, params))
+            .await
+            .map_err(|_| Error::other(format!("CDP {method} timed out after 12s")))?
+    }
+
+    async fn call_inner(&mut self, method: &str, params: Value) -> Result<Value> {
         let id = self.next_id;
         self.next_id += 1;
         let body = json!({ "id": id, "method": method, "params": params }).to_string();
@@ -875,13 +891,55 @@ impl CdpWs {
             let txt = self.read_text_message().await?;
             let msg: Value = serde_json::from_str(&txt)
                 .map_err(|e| Error::other(format!("CDP JSON parse: {e}")))?;
+            if msg.get("method").and_then(|v| v.as_str()) == Some("Fetch.requestPaused") {
+                if let Some(req_id) = msg.pointer("/params/requestId").and_then(|v| v.as_str()) {
+                    let url = msg
+                        .pointer("/params/request/url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let allow = url == "about:blank" || url.starts_with("data:");
+                    let intercept_id = self.next_id;
+                    self.next_id += 1;
+                    let reply = if allow {
+                        json!({
+                            "id": intercept_id,
+                            "method": "Fetch.continueRequest",
+                            "params": { "requestId": req_id }
+                        })
+                    } else {
+                        json!({
+                            "id": intercept_id,
+                            "method": "Fetch.failRequest",
+                            "params": { "requestId": req_id, "errorReason": "BlockedByClient" }
+                        })
+                    };
+                    let _ = self.send_frame(0x01, reply.to_string().as_bytes()).await;
+                }
+                continue;
+            }
             if msg.get("id").and_then(|v| v.as_u64()) == Some(id) {
                 if let Some(err) = msg.get("error") {
                     return Err(Error::other(format!("CDP {method} error: {err}")));
                 }
-                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+                let res = msg.get("result").cloned().unwrap_or(Value::Null);
+                if let Some(exc) = res.get("exceptionDetails") {
+                    return Err(Error::other(format!("CDP {method} JS exception: {exc}")));
+                }
+                return Ok(res);
             }
         }
+    }
+}
+
+fn svg_render_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
+struct TempDirGuard(PathBuf);
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -977,10 +1035,20 @@ pub async fn render_svg_to_library(
         inject_script.as_deref(),
     );
 
+    let _sem_permit = svg_render_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| Error::other("SVG render semaphore closed"))?;
     let total_frames = ((req.dur_s * f64::from(fps)).round() as u32).max(1);
     let port = find_free_loopback_port()?;
     let timeout = Duration::from_secs(cfg.svg.timeout_s.clamp(15, 300));
     let started = Instant::now();
+
+    let work_dir = std::env::temp_dir().join(format!("imaginarium-svg-work-{}", JobId::new()));
+    let profile_dir = work_dir.join("chrome-profile");
+    std::fs::create_dir_all(&profile_dir)
+        .map_err(|e| Error::other(format!("create SVG chrome temp profile: {e}")))?;
+    let _work_guard = TempDirGuard(work_dir.clone());
 
     info!(
         preset = req.preset.as_str(),
@@ -1000,13 +1068,17 @@ pub async fn render_svg_to_library(
             "--no-default-browser-check",
             "--disable-background-networking",
             "--disable-sync",
+            "--disable-file-system",
             "--metrics-recording-only",
             "--mute-audio",
             "--proxy-server=http://127.0.0.1:1",
+            "--proxy-bypass-list=<-loopback>",
             "--host-resolver-rules=MAP * ~NOTFOUND",
+            &format!("--user-data-dir={}", profile_dir.display()),
             &format!("--remote-debugging-port={port}"),
             "about:blank",
         ])
+        .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -1050,6 +1122,11 @@ pub async fn render_svg_to_library(
     let mut ws = CdpWs::connect(port, &ws_path).await?;
     ws.call("Page.enable", json!({})).await?;
     ws.call(
+        "Fetch.enable",
+        json!({ "patterns": [{ "urlPattern": "*" }] }),
+    )
+    .await?;
+    ws.call(
         "Emulation.setDeviceMetricsOverride",
         json!({
             "width": w,
@@ -1081,8 +1158,7 @@ pub async fn render_svg_to_library(
     tokio::time::sleep(Duration::from_millis(80)).await;
 
     let ext = if req.transparent { "webm" } else { "mp4" };
-    let out_path: PathBuf =
-        std::env::temp_dir().join(format!("imaginarium-svg-{}.{ext}", JobId::new()));
+    let out_path: PathBuf = work_dir.join(format!("out.{ext}"));
 
     let mut ff_args: Vec<String> = vec![
         "-nostdin".into(),
@@ -1141,29 +1217,47 @@ pub async fn render_svg_to_library(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| Error::other(format!("spawn ffmpeg for svg encode: {e}")))?;
-    let mut ff_stdin = ff
+    let ff_stdin = ff
         .stdin
         .take()
         .ok_or_else(|| Error::other("ffmpeg stdin pipe missing"))?;
+    let ff_stderr = ff.stderr.take();
+    let stderr_handle = std::thread::spawn(move || -> String {
+        let mut buf = Vec::new();
+        if let Some(err_pipe) = ff_stderr {
+            use std::io::Read as _;
+            let _ = err_pipe.take(65536).read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let mut ff_guard = ChildGuard(Some(ff));
+    let mut ff_stdin = Some(ff_stdin);
 
     for f in 0..total_frames {
         if started.elapsed() > timeout {
-            let _ = ff.kill();
-            let _ = std::fs::remove_file(&out_path);
             return Err(Error::other(format!(
                 "SVG animation render timed out after {}s at frame {f}/{total_frames}",
                 timeout.as_secs()
             )));
         }
         let t = f64::from(f) / f64::from(fps);
-        ws.call(
-            "Runtime.evaluate",
-            json!({
-                "expression": format!("window.__imaginariumStep({t:.6}, {:.6})", req.dur_s),
-                "returnByValue": true,
-            }),
-        )
-        .await?;
+        let eval_res = ws
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": format!(
+                        "(window.location.href === 'about:blank') ? window.__imaginariumStep({t:.6}, {:.6}) : 'NAV_BLOCKED'",
+                        req.dur_s
+                    ),
+                    "returnByValue": true,
+                }),
+            )
+            .await?;
+        if eval_res.pointer("/result/value").and_then(|v| v.as_str()) == Some("NAV_BLOCKED") {
+            return Err(Error::Forbidden(
+                "SVG animation attempted forbidden navigation away from about:blank".into(),
+            ));
+        }
         let shot = ws
             .call(
                 "Page.captureScreenshot",
@@ -1176,25 +1270,30 @@ pub async fn render_svg_to_library(
         let png = base64::engine::general_purpose::STANDARD
             .decode(b64)
             .map_err(|e| Error::other(format!("decode CDP png frame {f}: {e}")))?;
-        ff_stdin
-            .write_all(&png)
-            .map_err(|e| Error::other(format!("write png frame {f} to ffmpeg: {e}")))?;
+        if let Some(stdin) = ff_stdin.as_mut() {
+            stdin
+                .write_all(&png)
+                .map_err(|e| Error::other(format!("write png frame {f} to ffmpeg: {e}")))?;
+        }
     }
 
-    drop(ff_stdin);
-    let ff_out = ff
-        .wait_with_output()
+    drop(ff_stdin.take());
+    let mut ff_child = ff_guard
+        .0
+        .take()
+        .ok_or_else(|| Error::other("ffmpeg child missing"))?;
+    let ff_status = ff_child
+        .wait()
         .map_err(|e| Error::other(format!("wait ffmpeg svg encode: {e}")))?;
-    if !ff_out.status.success() {
-        let _ = std::fs::remove_file(&out_path);
+    let stderr_txt = stderr_handle.join().unwrap_or_default();
+    if !ff_status.success() {
         return Err(Error::other(format!(
             "ffmpeg svg encode failed: {}",
-            String::from_utf8_lossy(&ff_out.stderr).trim()
+            stderr_txt.trim()
         )));
     }
 
     let bytes = std::fs::read(&out_path)?;
-    let _ = std::fs::remove_file(&out_path);
     if bytes.is_empty() {
         return Err(Error::other("SVG animation render produced empty video"));
     }

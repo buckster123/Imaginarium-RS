@@ -1,7 +1,7 @@
 //! HTTP route handlers.
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, RANGE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -28,42 +28,73 @@ use serde_json::{json, Value};
 use std::convert::Infallible;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::auth::{health, require_auth};
-use crate::{job_content_path, AppState};
+use crate::auth::{health, require_auth, RequestAuth};
+use crate::{job_content_path, AppState, DEFAULT_JSON_BODY_LIMIT, MAX_MEDIA_BODY_LIMIT};
 
 pub fn public_router() -> Router {
     Router::new().route("/health", get(health))
 }
 
 pub fn api_router(state: AppState) -> Router {
+    let heavy_upload_limit = DefaultBodyLimit::max(MAX_MEDIA_BODY_LIMIT);
     Router::new()
         .route("/v1/models", get(models))
         .route("/v1/estimate", post(estimate_handler))
         .route("/v1/images/generations", post(image_gen))
-        .route("/v1/images/edits", post(image_edit))
-        .route("/v1/images/decompose", post(image_decompose))
-        .route("/v1/images/upscale", post(image_upscale))
-        .route("/v1/videos/generations", post(video_gen))
-        .route("/v1/videos/edits", post(video_edit))
-        .route("/v1/videos/extensions", post(video_extend))
+        .route(
+            "/v1/images/edits",
+            post(image_edit).layer(heavy_upload_limit),
+        )
+        .route(
+            "/v1/images/decompose",
+            post(image_decompose).layer(heavy_upload_limit),
+        )
+        .route(
+            "/v1/images/upscale",
+            post(image_upscale).layer(heavy_upload_limit),
+        )
+        .route(
+            "/v1/videos/generations",
+            post(video_gen).layer(heavy_upload_limit),
+        )
+        .route(
+            "/v1/videos/edits",
+            post(video_edit).layer(heavy_upload_limit),
+        )
+        .route(
+            "/v1/videos/extensions",
+            post(video_extend).layer(heavy_upload_limit),
+        )
         .route("/v1/videos/extract-frame", post(video_extract_frame))
         .route("/v1/videos/qa", post(video_qa_handler))
         .route("/v1/audio/analyze", post(audio_analyze))
         .route("/v1/audio/slice", post(audio_slice))
         .route("/v1/audio/speech", post(audio_speech))
-        .route("/v1/audio/music", post(audio_music))
-        .route("/v1/audio/sfx", post(audio_sfx))
+        .route(
+            "/v1/audio/music",
+            post(audio_music).layer(heavy_upload_limit),
+        )
+        .route("/v1/audio/sfx", post(audio_sfx).layer(heavy_upload_limit))
         .route("/v1/jobs", get(jobs_list))
         .route("/v1/jobs/{id}", get(jobs_get))
         .route("/v1/jobs/{id}/wait", post(jobs_wait))
         .route("/v1/library/{id}/content", get(library_content))
         .route("/v1/library/{id}/thumb", get(library_thumb))
-        .route("/v1/library/import", post(library_import))
-        .route("/v1/craft/video/render", post(craft_video_render))
+        .route(
+            "/v1/library/import",
+            post(library_import).layer(heavy_upload_limit),
+        )
+        .route(
+            "/v1/craft/video/render",
+            post(craft_video_render).layer(heavy_upload_limit),
+        )
         .route("/v1/craft/blender/presets", get(craft_blender_presets))
         .route("/v1/craft/blender/render", post(craft_blender_render))
         .route("/v1/craft/svg/presets", get(craft_svg_presets))
-        .route("/v1/craft/svg/render", post(craft_svg_render))
+        .route(
+            "/v1/craft/svg/render",
+            post(craft_svg_render).layer(heavy_upload_limit),
+        )
         .route("/v1/tokens", get(tokens_list).post(tokens_create))
         .route("/v1/tokens/{id}", delete(tokens_revoke))
         .route("/v1/reviews", get(reviews_list).post(reviews_create))
@@ -103,7 +134,7 @@ pub fn api_router(state: AppState) -> Router {
         )
         .route(
             "/v1/audio-forge/projects/{id}/samples/upload-mic",
-            post(forge_sample_upload_mic),
+            post(forge_sample_upload_mic).layer(heavy_upload_limit),
         )
         .route(
             "/v1/audio-forge/projects/{id}/samples/{sample_id}/inspect",
@@ -243,7 +274,181 @@ pub fn api_router(state: AppState) -> Router {
             state.clone(),
             require_auth,
         ))
+        .layer(DefaultBodyLimit::max(DEFAULT_JSON_BODY_LIMIT))
         .with_state(state)
+}
+
+/// Normalize a remote caller's library reference (`library:{job_id}[#n]` or bare safe `job_id`),
+/// rejecting bare host filesystem paths (`G1` remote media gate).
+pub(crate) fn canonical_remote_library_ref(
+    raw: &str,
+    library_root: &std::path::Path,
+) -> Result<String, String> {
+    let (_, job_id) = resolve_remote_library_ref(raw, library_root)?;
+    if let Some((_, idx)) = imaginarium_core::library::parse_library_ref(raw) {
+        if idx > 0 {
+            return Ok(format!("library:{job_id}#{idx}"));
+        }
+    }
+    Ok(format!("library:{job_id}"))
+}
+
+/// Validate ISF source over network/HTTP/WS: allow built-in ISF preset IDs, inline `/*{...}*/`
+/// ISF source strings, or simple filenames confined inside `{data_home}/visual-forge/isf/`.
+pub(crate) fn validate_remote_isf_source(
+    state: &AppState,
+    source_or_path: &str,
+) -> Result<String, String> {
+    let trimmed = source_or_path.trim();
+    if trimmed.is_empty() {
+        return Err("ISF shader source cannot be empty".into());
+    }
+    if trimmed.starts_with("/*") {
+        return Ok(source_or_path.to_string());
+    }
+    if imaginarium_core::visual_list_isf_shaders()
+        .iter()
+        .any(|b| b.id == trimmed)
+    {
+        return Ok(trimmed.to_string());
+    }
+    let p = std::path::Path::new(trimmed);
+    if p.is_absolute()
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(
+            "remote callers must supply a built-in ISF ID, inline /*{...}*/ ISF source, or a shader name in visual-forge/isf/ (host paths are not accepted)"
+                .into(),
+        );
+    }
+    let isf_root = state.cfg.data_home.join("visual-forge").join("isf");
+    let candidate = isf_root.join(p);
+    let canon_root = std::fs::canonicalize(&isf_root)
+        .map_err(|_| format!("unknown built-in ISF preset '{trimmed}'"))?;
+    let canon_file = std::fs::canonicalize(&candidate)
+        .map_err(|_| format!("ISF shader '{trimmed}' not found"))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err("ISF shader path escaped visual-forge/isf confinement".into());
+    }
+    Ok(canon_file.to_string_lossy().into_owned())
+}
+
+/// Validate `VisualCommand` list arriving over HTTP or WebSocket against `G1` local-path leaks.
+pub(crate) fn validate_remote_visual_commands(
+    state: &AppState,
+    commands: &[imaginarium_core::visual_core::VisualCommand],
+) -> Result<(), String> {
+    use imaginarium_core::visual_core::{LayerSource, VisualCommand};
+    let lib_root = state.cfg.library_dir();
+    for cmd in commands {
+        match cmd {
+            VisualCommand::LinkAudio {
+                audio_source: Some(src),
+                ..
+            } if !src.trim().is_empty() => {
+                let _ = resolve_remote_library_ref(src, &lib_root)?;
+            }
+            VisualCommand::LoadIsfShader { isf_path, .. } => {
+                let _ = validate_remote_isf_source(state, isf_path)?;
+            }
+            VisualCommand::UpsertLayer { layer } => {
+                if let LayerSource::IsfShader { ref isf_path, .. } = layer.source {
+                    let _ = validate_remote_isf_source(state, isf_path)?;
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Validate `AudioCommand` list arriving over HTTP or WebSocket:
+/// - Rejects external `RegisterSample` (arbitrary `SampleAsset.file_path` injection).
+/// - Requires `TokenScope::Admin` + confined plugin root for `SoundSource::ClapPlugin`.
+/// - Confines `SfzInstrument`, `SoundFont`, `wavetable_pro`, `syx:`, and `FxSlot.asset_path`
+///   to canonical project/library directories.
+pub(crate) fn validate_remote_audio_commands(
+    state: &AppState,
+    project_id: &str,
+    commands: &[imaginarium_core::audio_core::AudioCommand],
+    scope: TokenScope,
+) -> Result<(), String> {
+    use imaginarium_core::audio_core::{AudioCommand, SoundSource};
+    let store = imaginarium_core::open_forge_store(&state.cfg).map_err(|e| e.to_string())?;
+    let project_dir = store.project_dir(project_id).map_err(|e| e.to_string())?;
+
+    for cmd in commands {
+        match cmd {
+            AudioCommand::RegisterSample { .. } => {
+                return Err(
+                    "RegisterSample is reserved for internal sample-forge ingest/upload/bounce; use /samples/ingest or /samples/upload-mic"
+                        .into(),
+                );
+            }
+            AudioCommand::CreateTrack { source, .. } => match source {
+                SoundSource::ClapPlugin { plugin_path, .. } => {
+                    if !scope.allows(TokenScope::Admin) {
+                        return Err(
+                            "loading external CLAP/VST3 plugins requires admin token scope".into(),
+                        );
+                    }
+                    imaginarium_core::audio_clap::validate_confined_plugin_path(
+                        std::path::Path::new(plugin_path),
+                        &[],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+                SoundSource::SfzInstrument { sfz_path, .. } => {
+                    imaginarium_core::validate_confined_audio_asset_path(&project_dir, sfz_path)
+                        .map_err(|e| e.to_string())?;
+                }
+                SoundSource::SoundFont { sf2_path, .. } => {
+                    imaginarium_core::validate_confined_audio_asset_path(&project_dir, sf2_path)
+                        .map_err(|e| e.to_string())?;
+                }
+                SoundSource::NativeSynth {
+                    model_id,
+                    preset: Some(preset_str),
+                    ..
+                } => {
+                    if model_id.eq_ignore_ascii_case("sfz_sampler") {
+                        imaginarium_core::validate_confined_audio_asset_path(
+                            &project_dir,
+                            preset_str,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    } else if let Some(syx_rel) = preset_str.strip_prefix("syx:") {
+                        imaginarium_core::validate_confined_audio_asset_path(&project_dir, syx_rel)
+                            .map_err(|e| e.to_string())?;
+                    } else if model_id.eq_ignore_ascii_case("wavetable_pro")
+                        && (preset_str.contains('/')
+                            || preset_str.contains('\\')
+                            || preset_str.ends_with(".wav"))
+                    {
+                        imaginarium_core::validate_confined_audio_asset_path(
+                            &project_dir,
+                            preset_str,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
+                _ => {}
+            },
+            AudioCommand::UpsertTrackFx { slot, .. } | AudioCommand::UpsertMasterFx { slot } => {
+                if let Some(ref ap) = slot.asset_path {
+                    if !ap.trim().is_empty() {
+                        imaginarium_core::validate_confined_audio_asset_path(&project_dir, ap)
+                            .map_err(|e| e.to_string())?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn err_response(status: StatusCode, msg: impl ToString) -> Response {
@@ -1079,19 +1284,28 @@ fn resolve_remote_library_ref(
 
 async fn audio_analyze(
     State(state): State<AppState>,
-    identity: Option<axum::Extension<imaginarium_core::AuthIdentity>>,
+    identity: Option<axum::Extension<RequestAuth>>,
     Json(body): Json<AudioAnalyzeBody>,
 ) -> Response {
     let want_semantic = body.semantic.unwrap_or(false)
         || body.lyrics.as_deref().is_some_and(|s| !s.trim().is_empty())
         || body.model.as_deref().is_some_and(|s| !s.trim().is_empty());
     if want_semantic {
-        if let Some(axum::Extension(id)) = identity {
-            if !id.scope.allows(TokenScope::Write) {
-                return err_response(
-                    StatusCode::FORBIDDEN,
-                    "semantic audio analysis requires write scope (makes a Google Gemini API call)",
-                );
+        let Some(axum::Extension(RequestAuth(id))) = identity else {
+            return err_response(
+                StatusCode::FORBIDDEN,
+                "semantic audio analysis requires write scope (makes a Google Gemini API call)",
+            );
+        };
+        if !id.scope.allows(TokenScope::Write) {
+            return err_response(
+                StatusCode::FORBIDDEN,
+                "semantic audio analysis requires write scope (makes a Google Gemini API call)",
+            );
+        }
+        if let (Some(lim), Some(key)) = (state.rate_limiter.as_ref(), id.rate_key()) {
+            if let Err(imaginarium_core::Error::RateLimit { retry_after_s }) = lim.check(&key) {
+                return crate::auth::rate_limit_response(retry_after_s);
             }
         }
     }
@@ -1424,13 +1638,14 @@ async fn video_extract_frame(
 
 async fn video_qa_handler(
     State(state): State<AppState>,
-    identity: Option<axum::Extension<imaginarium_core::AuthIdentity>>,
+    identity: Option<axum::Extension<RequestAuth>>,
     Json(body): Json<imaginarium_core::VideoQaRequest>,
 ) -> Response {
-    let want_vlm = body
-        .escalate_vlm
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
+    let want_vlm = body.always_run_vlm
+        || body
+            .escalate_vlm
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
         || state
             .cfg
             .video_qa
@@ -1438,12 +1653,21 @@ async fn video_qa_handler(
             .as_deref()
             .is_some_and(|s| !s.trim().is_empty());
     if want_vlm {
-        if let Some(axum::Extension(id)) = identity {
-            if !id.scope.allows(TokenScope::Write) {
-                return err_response(
-                    StatusCode::FORBIDDEN,
-                    "video QA with VLM escalation requires write scope (makes a Google Gemini API call)",
-                );
+        let Some(axum::Extension(RequestAuth(id))) = identity else {
+            return err_response(
+                StatusCode::FORBIDDEN,
+                "video QA with VLM escalation requires write scope (makes a Google Gemini API call)",
+            );
+        };
+        if !id.scope.allows(TokenScope::Write) {
+            return err_response(
+                StatusCode::FORBIDDEN,
+                "video QA with VLM escalation requires write scope (makes a Google Gemini API call)",
+            );
+        }
+        if let (Some(lim), Some(key)) = (state.rate_limiter.as_ref(), id.rate_key()) {
+            if let Err(imaginarium_core::Error::RateLimit { retry_after_s }) = lim.check(&key) {
+                return crate::auth::rate_limit_response(retry_after_s);
             }
         }
     }
@@ -1608,6 +1832,23 @@ async fn library_content(
     }
 }
 
+fn attach_safe_media_headers(headers: &mut HeaderMap, content_type: &str) {
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
+    if content_type.eq_ignore_ascii_case("image/svg+xml")
+        || content_type.eq_ignore_ascii_case("application/octet-stream")
+    {
+        headers.insert(
+            "content-security-policy",
+            HeaderValue::from_static(
+                "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox",
+            ),
+        );
+    }
+}
+
 /// Stream a library file in chunks. Never slurp the whole asset into RAM.
 async fn stream_file(path: &std::path::Path, content_type: &'static str) -> Response {
     let meta = match tokio::fs::metadata(path).await {
@@ -1622,6 +1863,7 @@ async fn stream_file(path: &std::path::Path, content_type: &'static str) -> Resp
     *res.status_mut() = StatusCode::OK;
     res.headers_mut()
         .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    attach_safe_media_headers(res.headers_mut(), content_type);
     if let Ok(len) = HeaderValue::from_str(&meta.len().to_string()) {
         res.headers_mut().insert(CONTENT_LENGTH, len);
     }
@@ -1970,17 +2212,32 @@ async fn reviews_list(
 
 async fn reviews_create(
     State(state): State<AppState>,
-    Json(body): Json<imaginarium_core::reviews::CreateReviewRequest>,
+    Json(mut body): Json<imaginarium_core::reviews::CreateReviewRequest>,
 ) -> Response {
+    let lib_root = state.cfg.library_dir();
+    for item in &mut body.items {
+        if let Some(ref src) = item.source {
+            if !src.trim().is_empty() {
+                match canonical_remote_library_ref(src, &lib_root) {
+                    Ok(canon_ref) => item.source = Some(canon_ref),
+                    Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+                }
+            }
+        }
+    }
     let store = match imaginarium_core::reviews::ReviewStore::open(&state.cfg.db_path()) {
         Ok(s) => s,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match store.create(body, &state.cfg.library_dir()) {
+    match store.create(body, &lib_root) {
         Ok(rec) => {
-            let _ = state.review_tx.send(format!("created:{}", rec.review_id));
+            let review_id = rec.review_id.clone();
+            let screening_path = format!("/#/screening/{review_id}");
+            let _ = state.review_tx.send(format!("created:{review_id}"));
             Json(json!({
                 "ok": true,
+                "review_id": review_id,
+                "screening_path": screening_path,
                 "review": imaginarium_core::reviews::redact_for_client(rec),
             }))
             .into_response()
@@ -2125,6 +2382,7 @@ async fn stream_file_range(
             *res.status_mut() = StatusCode::PARTIAL_CONTENT;
             res.headers_mut()
                 .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+            attach_safe_media_headers(res.headers_mut(), content_type);
             res.headers_mut()
                 .insert(ACCEPT_RANGES, HeaderValue::from_static("bytes"));
             if let Ok(v) = HeaderValue::from_str(&len.to_string()) {
@@ -2322,8 +2580,15 @@ async fn forge_project_get(State(state): State<AppState>, Path(id): Path<String>
 async fn forge_project_commands(
     State(state): State<AppState>,
     Path(id): Path<String>,
+    identity: Option<axum::Extension<RequestAuth>>,
     Json(body): Json<ForgeCommandsBody>,
 ) -> Response {
+    let scope = identity
+        .map(|axum::Extension(a)| a.0.scope)
+        .unwrap_or(TokenScope::Write);
+    if let Err(msg) = validate_remote_audio_commands(&state, &id, &body.commands, scope) {
+        return err_response(StatusCode::BAD_REQUEST, msg);
+    }
     let store = match imaginarium_core::open_forge_store(&state.cfg) {
         Ok(s) => s,
         Err(e) => return client_err(e),
@@ -2487,6 +2752,10 @@ async fn forge_analyze_source(
     State(state): State<AppState>,
     Json(body): Json<ForgeAnalyzeSourceBody>,
 ) -> Response {
+    let canon_source = match canonical_remote_library_ref(&body.source, &state.cfg.library_dir()) {
+        Ok(s) => s,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
     let jobs = match JobStore::open(&state.cfg.db_path()) {
         Ok(j) => j,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -2496,7 +2765,7 @@ async fn forge_analyze_source(
     let res = tokio::task::spawn_blocking(move || {
         imaginarium_core::analyze_audio_source_to_library(
             &cfg,
-            &body.source,
+            &canon_source,
             body.spectrogram,
             &library,
             &jobs,
@@ -2670,13 +2939,17 @@ async fn forge_sample_ingest(
     Path(id): Path<String>,
     Json(body): Json<ForgeSampleIngestBody>,
 ) -> Response {
+    let canon_source = match canonical_remote_library_ref(&body.source, &state.cfg.library_dir()) {
+        Ok(s) => s,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
     let cfg = state.cfg.clone();
     let res = tokio::task::spawn_blocking(move || {
         imaginarium_core::ingest_sample_to_project(
             &cfg,
             &id,
             &body.sample_id,
-            &body.source,
+            &canon_source,
             body.note.as_deref(),
             body.auto_trim_mic,
         )
@@ -2753,17 +3026,28 @@ async fn forge_sample_audio(
         );
     };
     let p = std::path::PathBuf::from(&asset.file_path);
-    let full = if p.is_absolute() {
-        p
-    } else {
-        match store.project_dir(&id) {
-            Ok(dir) => dir.join(p),
-            Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-        }
+    let proj_dir = match store.project_dir(&id) {
+        Ok(dir) => dir,
+        Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    if !full.is_file() {
+    let full = if p.is_absolute() { p } else { proj_dir.join(p) };
+    let Ok(canon_full) = std::fs::canonicalize(&full) else {
         return err_response(StatusCode::NOT_FOUND, "sample audio file missing on disk");
+    };
+    let lib_dir = state.cfg.library_dir();
+    let in_proj = std::fs::canonicalize(&proj_dir)
+        .map(|cp| canon_full.starts_with(&cp))
+        .unwrap_or(false);
+    let in_lib = std::fs::canonicalize(&lib_dir)
+        .map(|cl| canon_full.starts_with(&cl))
+        .unwrap_or(false);
+    if !in_proj && !in_lib {
+        return err_response(
+            StatusCode::FORBIDDEN,
+            "sample audio path escaped project/library confinement",
+        );
     }
+    let full = canon_full;
     let range = headers
         .get(axum::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
@@ -3024,16 +3308,13 @@ struct ForgeClapInspectBody {
 }
 
 async fn forge_clap_scan(Query(q): Query<ForgeClapScanQuery>) -> Response {
-    let extra: Vec<std::path::PathBuf> = q
-        .dirs
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .collect();
-    let res =
-        tokio::task::spawn_blocking(move || imaginarium_core::clap_scan_plugins(&extra)).await;
+    if q.dirs.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return err_response(
+            StatusCode::FORBIDDEN,
+            "custom plugin scan directories (?dirs=) are not accepted over HTTP",
+        );
+    }
+    let res = tokio::task::spawn_blocking(move || imaginarium_core::clap_scan_plugins(&[])).await;
     match res {
         Ok(report) => Json(json!({ "ok": true, "scan": report })).into_response(),
         Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -3063,21 +3344,19 @@ struct ForgePluginsScanQuery {
 }
 
 async fn forge_plugins_scan(Query(q): Query<ForgePluginsScanQuery>) -> Response {
-    let extra: Vec<std::path::PathBuf> = q
-        .dirs
-        .unwrap_or_default()
-        .split(',')
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from)
-        .collect();
+    if q.dirs.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        return err_response(
+            StatusCode::FORBIDDEN,
+            "custom plugin scan directories (?dirs=) are not accepted over HTTP",
+        );
+    }
     let fmt_filter = match q.format.as_deref().map(str::to_ascii_lowercase).as_deref() {
         Some("clap") => Some(imaginarium_core::audio_clap::PluginFormat::Clap),
         Some("vst3") => Some(imaginarium_core::audio_clap::PluginFormat::Vst3),
         _ => None,
     };
     let res = tokio::task::spawn_blocking(move || {
-        imaginarium_core::plugin_scan_external(&extra, fmt_filter)
+        imaginarium_core::plugin_scan_external(&[], fmt_filter)
     })
     .await;
     match res {
@@ -3268,10 +3547,30 @@ struct ForgeChimeraBody {
     mount_track_id: Option<String>,
 }
 
+fn validate_remote_chimera_donor(raw: &str, lib_root: &std::path::Path) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with("synth:") {
+        return Ok(trimmed.to_string());
+    }
+    canonical_remote_library_ref(trimmed, lib_root)
+}
+
 async fn forge_chimera_breed(
     State(state): State<AppState>,
-    Json(body): Json<ForgeChimeraBody>,
+    Json(mut body): Json<ForgeChimeraBody>,
 ) -> Response {
+    let lib_root = state.cfg.library_dir();
+    for slot in [
+        &mut body.req.transient_from,
+        &mut body.req.pitch_from,
+        &mut body.req.body_from,
+        &mut body.req.overtones_from,
+    ] {
+        match validate_remote_chimera_donor(slot, &lib_root) {
+            Ok(s) => *slot = s,
+            Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+        }
+    }
     let jobs = match JobStore::open(&state.cfg.db_path()) {
         Ok(j) => j,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -3316,8 +3615,17 @@ async fn forge_chimera_breed(
 
 async fn forge_compare_reference(
     State(state): State<AppState>,
-    Json(req): Json<imaginarium_core::ForgeCompareReferenceRequest>,
+    Json(mut req): Json<imaginarium_core::ForgeCompareReferenceRequest>,
 ) -> Response {
+    let lib_root = state.cfg.library_dir();
+    req.seed_source = match canonical_remote_library_ref(&req.seed_source, &lib_root) {
+        Ok(s) => s,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
+    req.reference_source = match canonical_remote_library_ref(&req.reference_source, &lib_root) {
+        Ok(s) => s,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
     let jobs = match JobStore::open(&state.cfg.db_path()) {
         Ok(j) => j,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -3378,9 +3686,16 @@ struct VisualIsfTranspileBody {
     source: String,
 }
 
-async fn visual_isf_transpile(Json(body): Json<VisualIsfTranspileBody>) -> Response {
+async fn visual_isf_transpile(
+    State(state): State<AppState>,
+    Json(body): Json<VisualIsfTranspileBody>,
+) -> Response {
+    let safe_source = match validate_remote_isf_source(&state, &body.source) {
+        Ok(s) => s,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
     let res =
-        tokio::task::spawn_blocking(move || imaginarium_core::visual_transpile_isf(&body.source))
+        tokio::task::spawn_blocking(move || imaginarium_core::visual_transpile_isf(&safe_source))
             .await;
     match res {
         Ok(Ok(tr)) => Json(json!({ "ok": true, "transpile": tr })).into_response(),
@@ -3403,6 +3718,10 @@ async fn visual_project_load_isf(
     Path(id): Path<String>,
     Json(body): Json<VisualLoadIsfBody>,
 ) -> Response {
+    let safe_source = match validate_remote_isf_source(&state, &body.source) {
+        Ok(s) => s,
+        Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+    };
     let actor = match body.actor.as_deref() {
         Some("human") => imaginarium_core::audio_core::Actor::Human,
         _ => imaginarium_core::audio_core::Actor::Agent,
@@ -3410,7 +3729,7 @@ async fn visual_project_load_isf(
     let cfg = state.cfg.clone();
     let pid = id.clone();
     let res = tokio::task::spawn_blocking(move || {
-        imaginarium_core::visual_load_isf_on_layer(&cfg, &pid, &body.layer_id, &body.source, actor)
+        imaginarium_core::visual_load_isf_on_layer(&cfg, &pid, &body.layer_id, &safe_source, actor)
     })
     .await;
     match res {
@@ -3444,8 +3763,16 @@ async fn visual_projects_list(State(state): State<AppState>) -> Response {
 
 async fn visual_projects_create(
     State(state): State<AppState>,
-    Json(req): Json<imaginarium_core::VisualCreateProjectRequest>,
+    Json(mut req): Json<imaginarium_core::VisualCreateProjectRequest>,
 ) -> Response {
+    if let Some(ref src) = req.audio_source {
+        if !src.trim().is_empty() {
+            match canonical_remote_library_ref(src, &state.cfg.library_dir()) {
+                Ok(canon) => req.audio_source = Some(canon),
+                Err(msg) => return err_response(StatusCode::BAD_REQUEST, msg),
+            }
+        }
+    }
     match imaginarium_core::visual_create_project(&state.cfg, &req) {
         Ok(project) => Json(json!({ "ok": true, "project": project })).into_response(),
         Err(e) => client_err(e),
@@ -3483,6 +3810,9 @@ async fn visual_project_commands(
     }
     if body.commands.is_empty() {
         return err_response(StatusCode::BAD_REQUEST, "command or commands required");
+    }
+    if let Err(msg) = validate_remote_visual_commands(&state, &body.commands) {
+        return err_response(StatusCode::BAD_REQUEST, msg);
     }
     match imaginarium_core::visual_apply_commands(&state.cfg, &id, actor, &body.commands) {
         Ok(res) => {
@@ -3747,18 +4077,26 @@ async fn visual_io_midi() -> Response {
 async fn visual_io_osc_send(
     Json(req): Json<imaginarium_core::visual_io::OscSendRequest>,
 ) -> Response {
-    match imaginarium_core::visual_io::send_osc_message(&req) {
-        Ok(osc) => Json(json!({ "ok": true, "osc": osc })).into_response(),
-        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    let res =
+        tokio::task::spawn_blocking(move || imaginarium_core::visual_io::send_osc_message(&req))
+            .await;
+    match res {
+        Ok(Ok(osc)) => Json(json!({ "ok": true, "osc": osc })).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
 async fn visual_io_dmx_send(
     Json(req): Json<imaginarium_core::visual_io::LightingSendRequest>,
 ) -> Response {
-    match imaginarium_core::visual_io::send_lighting_frame(&req) {
-        Ok(lighting) => Json(json!({ "ok": true, "lighting": lighting })).into_response(),
-        Err(e) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+    let res =
+        tokio::task::spawn_blocking(move || imaginarium_core::visual_io::send_lighting_frame(&req))
+            .await;
+    match res {
+        Ok(Ok(lighting)) => Json(json!({ "ok": true, "lighting": lighting })).into_response(),
+        Ok(Err(e)) => err_response(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -3839,19 +4177,44 @@ async fn visual_project_audio_stream(
         Ok(Err(e)) => return client_err(e),
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    let mime = match path
+    let Ok(canon_audio) = std::fs::canonicalize(&path) else {
+        return err_response(StatusCode::NOT_FOUND, "linked audio file missing on disk");
+    };
+    let lib_dir = state.cfg.library_dir();
+    let forge_dir = state.cfg.data_home.join("audio-forge");
+    let visual_dir = state.cfg.data_home.join("visual-forge");
+    let in_allowed = [&lib_dir, &forge_dir, &visual_dir, &std::env::temp_dir()]
+        .iter()
+        .any(|root| {
+            std::fs::canonicalize(root)
+                .map(|cr| canon_audio.starts_with(&cr))
+                .unwrap_or(false)
+        });
+    if !in_allowed {
+        return err_response(
+            StatusCode::FORBIDDEN,
+            "linked audio path escaped library/forge confinement",
+        );
+    }
+    let path = canon_audio;
+    let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("")
-        .to_ascii_lowercase()
-        .as_str()
-    {
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
         "mp3" => "audio/mpeg",
         "flac" => "audio/flac",
         "ogg" => "audio/ogg",
         "m4a" => "audio/mp4",
         "opus" => "audio/opus",
-        _ => "audio/wav",
+        "wav" => "audio/wav",
+        _ => {
+            return err_response(
+                StatusCode::FORBIDDEN,
+                "linked visual audio source is not an audio file",
+            );
+        }
     };
     let range = headers
         .get(axum::http::header::RANGE)
@@ -3898,5 +4261,128 @@ mod tests {
         );
         let got = to_bytes(res.into_body(), usize::MAX).await.unwrap();
         assert_eq!(&got[..], &data[100..200]);
+    }
+
+    #[tokio::test]
+    async fn inline_svg_streams_carry_sandbox_csp_and_nosniff() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("00.svg");
+        std::fs::write(&path, b"<svg xmlns='http://www.w3.org/2000/svg'/>").unwrap();
+
+        let res = stream_file(&path, "image/svg+xml").await;
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(
+            res.headers()
+                .get("x-content-type-options")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "nosniff"
+        );
+        let csp = res
+            .headers()
+            .get("content-security-policy")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(csp.contains("sandbox"), "missing sandbox in CSP: {csp}");
+    }
+
+    #[tokio::test]
+    async fn s1_security_gates_block_bare_paths_read_paid_escalation_and_write_plugin_load() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = imaginarium_core::Config {
+            data_home: dir.path().to_path_buf(),
+            config_path: dir.path().join("config.toml"),
+            ..imaginarium_core::Config::default()
+        };
+        cfg.upstream.api_key_env = "__NO_XAI__".into();
+        cfg.google.api_key_env = "__NO_GEMINI__".into();
+        cfg.fal.api_key_env = "__NO_FAL__".into();
+        imaginarium_core::paths::ensure_layout(&cfg.data_home).unwrap();
+
+        let opts = crate::ServeOptions {
+            bind: "127.0.0.1:8791".into(),
+            allow_localhost_no_auth: false,
+            allow_lan_review_no_auth: false,
+        };
+        let state = crate::build_app_state(cfg, &opts, Some("admin-node-tok".into())).unwrap();
+        let (read_tok, write_tok) = {
+            let store = state.tokens.lock().await;
+            let r = store
+                .mint("tv-read", imaginarium_core::tokens::TokenScope::Read)
+                .unwrap()
+                .token;
+            let w = store
+                .mint("agent-write", imaginarium_core::tokens::TokenScope::Write)
+                .unwrap()
+                .token;
+            (r, w)
+        };
+        let app = api_router(state);
+
+        // 1. Read token trying paid semantic audio_analyze -> 403 FORBIDDEN (H-01 fix!)
+        let req_sem = Request::builder()
+            .method("POST")
+            .uri("/v1/audio/analyze")
+            .header("authorization", format!("Bearer {read_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"source":"01ABC","semantic":true}"#))
+            .unwrap();
+        let res_sem = app.clone().oneshot(req_sem).await.unwrap();
+        assert_eq!(res_sem.status(), StatusCode::FORBIDDEN);
+
+        // 2. Write token trying bare host path in POST /v1/reviews -> 400 BAD_REQUEST (C-01 G1 fix!)
+        let req_rev = Request::builder()
+            .method("POST")
+            .uri("/v1/reviews")
+            .header("authorization", format!("Bearer {write_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"title":"Leak","items":[{"id":"a","label":"a","source":"/etc/passwd"}]}"#,
+            ))
+            .unwrap();
+        let res_rev = app.clone().oneshot(req_rev).await.unwrap();
+        assert_eq!(res_rev.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Write token trying bare host path in POST /v1/visual-forge/projects -> 400 BAD_REQUEST
+        let req_vf = Request::builder()
+            .method("POST")
+            .uri("/v1/visual-forge/projects")
+            .header("authorization", format!("Bearer {write_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"name":"Leak","audio_source":"/etc/passwd"}"#,
+            ))
+            .unwrap();
+        let res_vf = app.clone().oneshot(req_vf).await.unwrap();
+        assert_eq!(res_vf.status(), StatusCode::BAD_REQUEST);
+
+        // 4. Write token trying external plugin load -> 403 FORBIDDEN (requires Admin, C-02 fix!)
+        let req_plug = Request::builder()
+            .method("POST")
+            .uri("/v1/audio-forge/plugins/load")
+            .header("authorization", format!("Bearer {write_tok}"))
+            .header("content-type", "application/json")
+            .body(Body::from(
+                r#"{"project_id":"p1","track_id":"t1","plugin_path":"/tmp/evil.so","plugin_id":"x"}"#,
+            ))
+            .unwrap();
+        let res_plug = app.clone().oneshot(req_plug).await.unwrap();
+        assert_eq!(res_plug.status(), StatusCode::FORBIDDEN);
+
+        // 5. DNS rebinding Host header -> 403 FORBIDDEN (C-03 fix!)
+        let req_rebind = Request::builder()
+            .method("GET")
+            .uri("/v1/models")
+            .header("host", "evil.attacker.com:8791")
+            .header("authorization", format!("Bearer {read_tok}"))
+            .body(Body::empty())
+            .unwrap();
+        let res_rebind = app.oneshot(req_rebind).await.unwrap();
+        assert_eq!(res_rebind.status(), StatusCode::FORBIDDEN);
     }
 }
