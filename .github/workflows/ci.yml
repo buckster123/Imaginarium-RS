@@ -9,19 +9,56 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
+  rust-and-ui:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Install system packages (ALSA, libclang, ffmpeg, Vulkan)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libasound2-dev \
+            libclang-dev \
+            ffmpeg \
+            mesa-vulkan-drivers
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+
       - uses: Swatinem/rust-cache@v2
-      - name: fmt
+
+      - name: cargo fmt
         run: cargo fmt --all -- --check
-      - name: clippy
-        run: cargo clippy -p imaginarium-core -p imaginarium-cli -p imaginarium-mcp -p imaginarium-server -- -D warnings
-      - name: test
-        run: cargo test -p imaginarium-core -p imaginarium-cli -p imaginarium-mcp -p imaginarium-server
-      - name: build
-        run: cargo build -p imaginarium-cli
+
+      - name: cargo clippy (workspace --all-targets)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo clippy (--features midi)
+        run: cargo clippy -p imaginarium-cli --features midi --all-targets --locked -- -D warnings
+
+      - name: cargo test (all 12 crates)
+        run: cargo test --workspace --locked
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: ui-web/package-lock.json
+
+      - name: Verify ui-web builds cleanly and embedded dist/ is up to date
+        run: |
+          cd ui-web
+          npm ci
+          npm run build
+          git diff --exit-code dist/
+
+  license-firewall:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses bans sources

@@ -1,18 +1,19 @@
 [package]
 name = "imaginarium-server"
 version.workspace = true
-edition = "2021"
+edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "Imaginarium LAN HTTP API + embedded browser UI"
+description = "Imaginarium LAN HTTP/WS API + embedded Vue 3 Studio+ & Screening Room"
 
 [dependencies]
 imaginarium-core.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 tower.workspace = true
 tower-http.workspace = true
 tracing.workspace = true
@@ -20,7 +21,6 @@ serde.workspace = true
 serde_json.workspace = true
 rust-embed.workspace = true
 futures-util.workspace = true
-tokio-util = { version = "0.7", default-features = false, features = ["io"] }
 
 [dev-dependencies]
-tempfile = "3"
+tempfile.workspace = true

@@ -1,46 +1,47 @@
 # Licensing
 
-## Headless Stack, Audio Forge &amp; Visual Forge (Default)
+## 100% Dual `MIT OR Apache-2.0` Repository
 
-All twelve headless studio, Audio Forge, and Visual Forge crates — `audio-core`,
-`audio-analyze`, `audio-sample-forge`, `audio-synths`, `audio-clap`,
-`visual-core`, `visual-engine`, `visual-io`, `imaginarium-core`,
-`imaginarium-cli`, `imaginarium-mcp`, `imaginarium-server` — plus the Vue 3
-Studio+ / Audio Forge / Visual Forge VJ Deck / Screening Room assets embedded by
-the server are dual-licensed under:
+Every crate in `Imaginarium-RS` — `audio-core`, `audio-analyze`, `audio-sample-forge`,
+`audio-synths`, `audio-clap`, `visual-core`, `visual-engine`, `visual-io`,
+`imaginarium-core`, `imaginarium-cli`, `imaginarium-mcp`, and `imaginarium-server` —
+together with the embedded zero-CDN Vue 3 Studio+, Audio Forge DAW, Visual Forge
+VJ Deck, and LAN Screening Room (`ui-web/`) is dual-licensed under:
 
 - **MIT** ([`LICENSE-MIT`](../LICENSE-MIT))
 - **Apache-2.0** ([`LICENSE-APACHE`](../LICENSE-APACHE))
 
-You may choose either license.
+You may choose either license. Third-party permissive DSP and model attributions
+are recorded in [`NOTICE`](../NOTICE).
 
-### Commercial License Firewall (Audio Forge + Visual Forge)
-All `audio-*` and `visual-*` crates enforce a strict permissive-only dependency
-policy via [`deny.toml`](../deny.toml) (MIT / Apache-2.0 / BSD / ISC / Zlib /
-CC0 / Unlicense — **zero GPL/LGPL/AGPL**, explicitly banning copyleft/proprietary
-VJ traps like `ableton-link`, `ndi`, `hydra-synth`, `ghost-arcade`, and
-unmaintained `isf`), ensuring commercial music, visuals, and lighting workflows
-built with Imaginarium-RS remain clean.
+*(Note: The early standalone GPL-3.0 `imaginarium-slint` desktop prototype was
+retired in Dec 2026; native Slint kiosk/desktop integration lives in sibling
+`ApexOS-RS` talking to Imaginarium over its HTTP API.)*
 
-## Native Slint App
+## Commercial License Firewall (`deny.toml`)
 
-`crates/imaginarium-slint` (`imaginarium-app`) is **GPL-3.0-only**
-(text: [`LICENSE-GPL`](../LICENSE-GPL)).
+All 12 workspace crates (including optional `--all-features`) enforce a strict
+permissive-only dependency policy via [`deny.toml`](../deny.toml) (`MIT`,
+`Apache-2.0`, `BSD-2/3-Clause`, `ISC`, `Zlib`, `CC0-1.0`, `Unlicense`, `BSL-1.0`,
+`Unicode-3.0`, `CDLA-Permissive-2.0` — **zero GPL, LGPL, AGPL, or MPL-2.0 crates**),
+explicitly blocking copyleft or proprietary audio/VJ traps (`aubio`, `rubberband`,
+`vst3-sys`, `pitch-core/pesto`, `ableton-link`, `ndi`, `hydra-synth`, `ghost-arcade`).
 
-Distributing the native GUI binary carries GPL-3.0 compliance obligations.
-Distributing only the headless stack (`imaginarium` CLI / MCP / HTTP server /
-Audio Forge without `imaginarium-slint`) does **not** pull GPL obligations, as
-`imaginarium-slint` is excluded from default workspace members.
+## 4-Tier Model `LicenseTier` Metadata & User Asset Responsibility
 
-## Third-Party APIs &amp; Optional Open-Weight Models
+Models in `imaginarium-core::models` carry explicit `LicenseTier` tags filterable via
+`imaginarium models --license-tier <tier>` and `GET /v1/models?license_tier=<tier>`:
 
-- **Cloud APIs (BYOK):** Usage of xAI Imagine, Google Gemini, or `fal.ai` is
-  governed by your own API keys and each provider's terms of service.
-  Imaginarium-RS is an independent client and is not affiliated with xAI, Google,
-  fal.ai, or MiniMax.
-- **Optional Self-Hosted Open-Weight Audio/Video Models:** Downloaded and run
-  separately by the user under each upstream model's license (e.g., **ACE-Step
-  1.5/XL**: MIT; **MiniMax-Music3**: MiniMax Community License free `<$20M/yr`;
-  **[ACE Music](https://acemusic.ai) v1 Flash**: ACE Music Community License
-  free `<$500k/yr` with attribution; **Stable Audio 3.0**: Stability Community
-  License free `<$1M/yr`).
+1. **`apache2`:** Pure Apache-2.0 / MIT open-weight models (`Wan 2.2`, `Wan-VACE 14B`,
+   `Wan-Animate-2`, `ACE-Step 1.5 / 1.5-XL`, local `Kokoro-82M` TTS, Blender, SVG).
+2. **`indie-safe`:** Revenue-threshold commercial community licenses (`Lightricks LTX-2.5`
+   `<$10M/yr`, `Stable Audio 3.0` `<$1M/yr`, `ACE Music v1 Flash` `<$500k/yr` w/ attribution).
+3. **`custom-restricted`:** Custom community terms requiring review before commercial
+   deployment (`MiniMax-H3` open weights, `MiniMax-Music3` `<$20M/yr`).
+4. **`commercial-api`:** BYOK hosted cloud APIs (`xAI Grok Imagine`, `Google Gemini /
+   Nano Banana 3 / Lyria 4`, `fal.ai`), governed by your own API keys and each
+   provider's commercial terms of service.
+
+User-loaded external plugins (`.clap`, `.vst3`), neural amp captures (`.nam`),
+impulse responses (`.wav`), and sample banks (`.sfz`, `.sf2`) remain governed by
+their respective asset authors' licenses.

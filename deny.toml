@@ -1,24 +1,18 @@
-# Imaginarium-RS — Commercial License & Supply-Chain Firewall (Mk1 Audio + Mk2 Visual)
+# Imaginarium-RS — 100% Permissive Commercial License & Supply-Chain Firewall
 #
-# Run against all MIT/Apache-2.0 headless crates (excluding the optional GPL Slint desktop app):
-#   cargo deny check --exclude imaginarium-slint
-# (Or once default-members includes audio-*, `cargo deny check` respects `exclude` below.)
+# Run against all 12 MIT/Apache-2.0 workspace crates (including optional features like `midi`):
+#   cargo deny check licenses bans sources
 
 [graph]
-all-features = false
+all-features = true
 no-default-features = false
-# Optional GPL desktop UI crate lives outside default-members; keep it isolated from the
-# MIT/Apache-2.0 headless workspace firewall.
-exclude = [
-    "imaginarium-slint",
-]
 
 [advisories]
 ignore = []
 
 [licenses]
 # Explicit permissive allowlist. Anything not listed here (GPL, AGPL, LGPL,
-# SSPL, CC-BY-NC, CC-BY-SA, unlicensed) is automatically DENIED.
+# MPL-2.0, SSPL, CC-BY-NC, CC-BY-SA, unlicensed) is automatically DENIED.
 allow = [
     "MIT",
     "Apache-2.0",
@@ -31,59 +25,39 @@ allow = [
     "Zlib",
     "BSL-1.0",
     "Unicode-3.0",
-    "CDLA-Permissive-2.0", # Common in Rust TLS/root-cert crates (e.g. webpki-roots)
+    "CDLA-Permissive-2.0", # Rust TLS/root-cert crates (webpki-roots)
 ]
 confidence-threshold = 0.8
 unused-allowed-license = "allow"
-
-# Weak file-level copyleft (MPL-2.0) is NEVER globally allowed;
-# permit it ONLY for unmodified Symphonia audio decoding crates.
-# (Remove these exceptions if switching to pure-Apache/MIT hound + claxon + lewton.)
-exceptions = [
-    { crate = "symphonia", allow = ["MPL-2.0"] },
-    { crate = "symphonia-core", allow = ["MPL-2.0"] },
-    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
-    { crate = "symphonia-utils-xiph", allow = ["MPL-2.0"] },
-    { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
-    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
-    { crate = "symphonia-codec-aac", allow = ["MPL-2.0"] },
-    { crate = "symphonia-codec-alac", allow = ["MPL-2.0"] },
-    { crate = "symphonia-codec-pcm", allow = ["MPL-2.0"] },
-    { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
-    { crate = "symphonia-format-isomp4", allow = ["MPL-2.0"] },
-    { crate = "symphonia-format-mkv", allow = ["MPL-2.0"] },
-    { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
-    { crate = "symphonia-format-riff", allow = ["MPL-2.0"] },
-]
+exceptions = []
 
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
 highlight = "all"
 
-# Explicitly banned audio & visual crates (copyleft, proprietary SDKs, or licensing friction)
+# Explicitly banned audio & visual crates (copyleft, proprietary SDKs, or C++ SDK licensing friction)
 deny = [
-    # --- Audio Forge Mk1 Exclusions ---
+    # --- Audio Forge Exclusions ---
     { crate = "aubio", reason = "GPL-3.0; use handrolled realfft spectral-flux slicer instead." },
     { crate = "aubio-rs", reason = "GPL-3.0 bindings; use handrolled realfft slicer instead." },
     { crate = "aubio-sys", reason = "GPL-3.0 C library; use handrolled realfft slicer instead." },
     { crate = "rubberband", reason = "GPL-2.0; use MIT signalsmith-stretch instead.", use-instead = "signalsmith-stretch" },
     { crate = "rubberband-sys", reason = "GPL-2.0; use MIT signalsmith-stretch instead.", use-instead = "signalsmith-stretch" },
-    { crate = "vst3-sys", reason = "Steinberg VST3 SDK licensing friction; stay CLAP-first via clack-host.", use-instead = "clack-host" },
-    { crate = "vst3", reason = "Steinberg VST3 SDK licensing friction; stay CLAP-first via clack-host.", use-instead = "clack-host" },
+    { crate = "vst3-sys", reason = "Legacy Steinberg C++ SDK bindings; use clean-room MIT coupler-rs `vst3` 0.3+ instead.", use-instead = "vst3" },
 
-    # --- Visual Forge Mk2 Exclusions ---
+    # --- Visual Forge Exclusions ---
     { crate = "ableton-link", reason = "GPL-2.0+/GPL-3.0 without commercial Ableton license; use OSC/MIDI/WS beat clock." },
     { crate = "ableton-link-rs", reason = "GPL-2.0+/GPL-3.0 without commercial Ableton license; use OSC/MIDI/WS beat clock." },
     { crate = "rusty_link", reason = "GPL-2.0+/GPL-3.0 without commercial Ableton license; use OSC/MIDI/WS beat clock." },
-    { crate = "ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport instead.", use-instead = "openmediatransport" },
-    { crate = "grafton-ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport instead.", use-instead = "openmediatransport" },
+    { crate = "ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport or LAN TV Stage instead." },
+    { crate = "grafton-ndi", reason = "Proprietary NDI SDK; use MIT openmediatransport or LAN TV Stage instead." },
     { crate = "hydra-synth", reason = "AGPL-3.0; write original MIT/Apache WGSL shaders instead." },
     { crate = "ghost-arcade", reason = "AGPL-3.0; write original MIT/Apache wgpu pipelines instead." },
     { crate = "isf", reason = "Unmaintained since 2020 (0.1.0); use internal pure-Rust ISF v2.0 JSON + naga glsl-in transpiler." },
 ]
 
-# Hard-block LGPL-3.0 PESTO weights in `pitch-core` (Phase 3 commercial firewall):
+# Hard-block LGPL-3.0 PESTO weights in `pitch-core`:
 [[bans.features]]
 crate = "pitch-core"
 deny = ["pesto"]
