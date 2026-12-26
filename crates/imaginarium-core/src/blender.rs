@@ -7,10 +7,9 @@
 //! network, encoding H.264 `yuv420p` streams directly into `library:{job_id}` so
 //! renders chain seamlessly into `video_edit`, `keyframes`, and `craft_video`.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -29,6 +28,19 @@ const TEMPLATE_AUDIO_REACTIVE: &str = include_str!("blender_templates/audio_reac
 const TEMPLATE_EMBLEM_3D: &str = include_str!("blender_templates/emblem_3d.py");
 
 const MAX_PARALLAX_LAYERS: u32 = 16;
+
+/// Process-wide mutex serializing headless `blender --background` renders (`D10`, `H-11`).
+/// Acquired *before* starting the per-render timeout timer so queued requests never burn
+/// their render timeout budget waiting on a sibling Blender job.
+static BLENDER_LOCK: Mutex<()> = Mutex::new(());
+
+struct BlenderWorkDirGuard(PathBuf);
+
+impl Drop for BlenderWorkDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -293,12 +305,14 @@ pub fn presets_catalog() -> Vec<BlenderPresetInfo> {
 
 /// Probe `blender --version` without failing if Blender is absent.
 pub fn probe_version(binary: &str) -> Option<String> {
-    let out = Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+    let out = crate::subprocess::run_command_bounded(
+        binary,
+        ["--version"],
+        Duration::from_secs(10),
+        64 * 1024,
+        64 * 1024,
+    )
+    .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -555,6 +569,7 @@ pub fn render_to_library(
     }
 
     let work = std::env::temp_dir().join(format!("imaginarium-blender-{}", ulid::Ulid::new()));
+    let _work_guard = BlenderWorkDirGuard(work.clone());
     let beauty_dir = work.join("beauty");
     let depth_dir = work.join("depth");
     let normal_dir = work.join("normal");
@@ -622,6 +637,8 @@ pub fn render_to_library(
         let params_path = work.join("params.json");
         std::fs::write(&params_path, serde_json::to_vec_pretty(&params)?)?;
 
+        // Serialize headless Blender renders (`D10`) BEFORE starting the timeout clock!
+        let _blender_guard = BLENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let timeout = Duration::from_secs(cfg.blender.timeout_s.max(30));
         info!(
             preset = req.preset.as_str(),
@@ -633,6 +650,7 @@ pub fn render_to_library(
             "launching headless Blender render"
         );
         run_blender(&binary, &script_path, &params_path, timeout)?;
+        drop(_blender_guard);
 
         // Encode beauty + any extra passes into normalized H.264 yuv420p MP4s
         let mut encoded_files: Vec<(String, PathBuf)> = Vec::new();
@@ -722,7 +740,6 @@ pub fn render_to_library(
         Ok(job)
     })();
 
-    let _ = std::fs::remove_dir_all(&work);
     result
 }
 
@@ -737,59 +754,26 @@ fn has_png_frames(dir: &Path) -> bool {
 }
 
 fn run_blender(binary: &str, script: &Path, params: &Path, timeout: Duration) -> Result<()> {
-    let mut child = Command::new(binary)
-        .args([
-            "--background",
-            "--factory-startup",
-            "--python-exit-code",
-            "1",
-            "--python",
-        ])
-        .arg(script)
-        .arg("--")
-        .arg(params)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| Error::other(format!("failed to spawn blender '{binary}': {e}")))?;
-
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let t_out = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(ref mut p) = out_pipe {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
-    let t_err = std::thread::spawn(move || {
-        let mut s = String::new();
-        if let Some(ref mut p) = err_pipe {
-            let _ = p.read_to_string(&mut s);
-        }
-        s
-    });
-
-    let start = Instant::now();
-    let status = loop {
-        if let Some(st) = child.try_wait()? {
-            break st;
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Error::other(format!(
-                "blender render timed out after {}s",
-                timeout.as_secs()
-            )));
-        }
-        std::thread::sleep(Duration::from_millis(120));
-    };
-
-    let stdout = t_out.join().unwrap_or_default();
-    let stderr = t_err.join().unwrap_or_default();
-    if !status.success() {
+    let args = vec![
+        std::ffi::OsString::from("--background"),
+        std::ffi::OsString::from("--factory-startup"),
+        std::ffi::OsString::from("--python-exit-code"),
+        std::ffi::OsString::from("1"),
+        std::ffi::OsString::from("--python"),
+        script.as_os_str().to_os_string(),
+        std::ffi::OsString::from("--"),
+        params.as_os_str().to_os_string(),
+    ];
+    let out = crate::subprocess::run_command_bounded(
+        binary,
+        args,
+        timeout,
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+        crate::subprocess::DEFAULT_MAX_STDERR_BYTES,
+    )?;
+    if !out.status.success() {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
         let tail: String = stderr
             .lines()
             .chain(stdout.lines())
@@ -801,7 +785,8 @@ fn run_blender(binary: &str, script: &Path, params: &Path, timeout: Duration) ->
             .collect::<Vec<_>>()
             .join("\n");
         return Err(Error::other(format!(
-            "blender exited with {status}:\n{tail}"
+            "blender exited with {}:\n{tail}",
+            out.status
         )));
     }
     Ok(())
@@ -812,35 +797,52 @@ fn encode_png_seq(dir: &Path, fps: u32, out_mp4: &Path) -> Result<()> {
     let pattern = dir.join("frame_%04d.png");
     let use_pattern = dir.join("frame_0001.png").is_file();
 
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]);
-    cmd.args(["-framerate", &fps.to_string()]);
+    let mut args: Vec<std::ffi::OsString> = [
+        "-nostdin",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-framerate",
+    ]
+    .into_iter()
+    .map(std::ffi::OsString::from)
+    .collect();
+    args.push(std::ffi::OsString::from(fps.to_string()));
     if use_pattern {
-        cmd.arg("-i").arg(&pattern);
+        args.push(std::ffi::OsString::from("-i"));
+        args.push(pattern.into_os_string());
     } else {
-        cmd.args(["-pattern_type", "glob", "-i"])
-            .arg(dir.join("*.png"));
+        args.push(std::ffi::OsString::from("-pattern_type"));
+        args.push(std::ffi::OsString::from("glob"));
+        args.push(std::ffi::OsString::from("-i"));
+        args.push(dir.join("*.png").into_os_string());
     }
-    cmd.args([
-        "-c:v",
-        "libx264",
-        "-profile:v",
-        "high",
-        "-pix_fmt",
-        "yuv420p",
-        "-crf",
-        "18",
-        "-movflags",
-        "+faststart",
-        "-video_track_timescale",
-        "90000",
-    ])
-    .arg(out_mp4);
+    args.extend(
+        [
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "18",
+            "-movflags",
+            "+faststart",
+            "-video_track_timescale",
+            "90000",
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+    );
+    args.push(out_mp4.as_os_str().to_os_string());
 
-    let out = cmd
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|e| Error::other(format!("failed to spawn ffmpeg for blender encode: {e}")))?;
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        Duration::from_secs(180),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
     if !out.status.success() {
         let msg = String::from_utf8_lossy(&out.stderr);
         return Err(Error::other(format!(

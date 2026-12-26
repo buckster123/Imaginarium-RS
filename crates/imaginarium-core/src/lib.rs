@@ -31,6 +31,7 @@ pub mod rate_limit;
 pub mod reviews;
 pub mod sample_forge;
 pub mod speech;
+pub mod subprocess;
 pub mod svg_render;
 pub mod tokens;
 pub mod types;

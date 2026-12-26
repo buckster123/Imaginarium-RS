@@ -25,10 +25,8 @@
 //! segment-local. Both render on every segment they touch — the historic
 //! "overlays only on clip 0" defect is unrepresentable in this pipeline.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -430,19 +428,13 @@ pub fn ffprobe_available() -> bool {
 }
 
 fn tool_available(bin: &str) -> bool {
-    std::process::Command::new(bin)
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
+    crate::subprocess::run_command_bounded(bin, ["-version"], Duration::from_secs(5), 4096, 4096)
+        .map(|o| o.status.success())
         .unwrap_or(false)
 }
 
 fn ffmpeg_version_line() -> String {
-    std::process::Command::new("ffmpeg")
-        .arg("-version")
-        .output()
+    crate::subprocess::run_ffmpeg_bounded(["-version"], Duration::from_secs(5), 16 * 1024)
         .ok()
         .and_then(|o| {
             String::from_utf8_lossy(&o.stdout)
@@ -754,20 +746,18 @@ fn parse_ffprobe_json(body: &str) -> Result<MediaProbe> {
 
 /// Probe a media file with ffprobe (real duration/dims/fps — never guessed).
 pub fn probe_media(path: &Path) -> Result<MediaProbe> {
-    let output = std::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_format",
-            "-show_streams",
-        ])
-        .arg(path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffprobe: {e}")))?;
+    let output = crate::subprocess::run_ffprobe_bounded(
+        [
+            std::ffi::OsStr::new("-v"),
+            std::ffi::OsStr::new("error"),
+            std::ffi::OsStr::new("-print_format"),
+            std::ffi::OsStr::new("json"),
+            std::ffi::OsStr::new("-show_format"),
+            std::ffi::OsStr::new("-show_streams"),
+            path.as_os_str(),
+        ],
+        Duration::from_secs(30),
+    )?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(Error::other(format!(
@@ -1422,32 +1412,29 @@ fn detect_audio_onset_peaks(
     max_peaks: usize,
     min_gap_s: f64,
 ) -> Result<Vec<f64>> {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-ss",
-        &format!("{:.3}", start_s.max(0.0)),
-        "-t",
-        &format!("{:.3}", dur_s.max(0.1)),
-        "-i",
-        &audio_path.display().to_string(),
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-f",
-        "s16le",
-        "pipe:1",
-    ]);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let output = cmd
-        .output()
-        .map_err(|e| Error::other(format!("onset ffmpeg spawn failed: {e}")))?;
+    let output = crate::subprocess::run_ffmpeg_bounded(
+        [
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            &format!("{:.3}", start_s.max(0.0)),
+            "-t",
+            &format!("{:.3}", dur_s.max(0.1)),
+            "-i",
+            &audio_path.display().to_string(),
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "s16le",
+            "pipe:1",
+        ],
+        Duration::from_secs(60),
+        crate::subprocess::PCM_MAX_STDOUT_BYTES,
+    )?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(Error::other(format!(
@@ -1532,23 +1519,41 @@ fn resolve_clip_fx(
         ts.truncate(16);
         ts
     } else if let Some((music_path, music_tr)) = music {
-        let audio_start = (music_tr.in_s + (plan.start_master - music_tr.start_s)).max(0.0);
-        detect_audio_onset_peaks(
-            music_path,
-            audio_start,
-            plan.dur,
-            spec.max_peaks,
-            spec.min_gap_s,
-        )?
+        // Account for delayed music beds (`music_tr.start_s > plan.start_master`) so
+        // segment-local FX triggers align accurately to the master-clock audio offset!
+        let seg_offset = (music_tr.start_s - plan.start_master).max(0.0);
+        if seg_offset >= plan.dur - 0.1 {
+            Vec::new()
+        } else {
+            let audio_start =
+                (music_tr.in_s + (plan.start_master - music_tr.start_s).max(0.0)).max(0.0);
+            let window = (plan.dur - seg_offset).max(0.1);
+            detect_audio_onset_peaks(
+                music_path,
+                audio_start,
+                window,
+                spec.max_peaks,
+                spec.min_gap_s,
+            )?
+            .into_iter()
+            .map(|t| ((t + seg_offset) * 1000.0).round() / 1000.0)
+            .filter(|&t| t >= 0.0 && t < plan.dur)
+            .collect()
+        }
     } else if plan.has_audio {
         if let Some(src) = &plan.src {
+            let spd = plan.speed.clamp(0.5, 2.0);
             detect_audio_onset_peaks(
                 src,
                 plan.in_s,
                 plan.src_window,
                 spec.max_peaks,
-                spec.min_gap_s,
+                spec.min_gap_s * spd,
             )?
+            .into_iter()
+            .map(|t_src| ((t_src / spd) * 1000.0).round() / 1000.0)
+            .filter(|&t| t >= 0.0 && t < plan.dur)
+            .collect()
         } else {
             Vec::new()
         }
@@ -2370,9 +2375,43 @@ fn segment_cache_key(plan: &SegmentPlan, canvas: Canvas) -> String {
     hex::encode(hasher.finalize())
 }
 
-/// Serializes prune + cache hit/miss so two concurrent renders cannot unlink
-/// a file the other has already listed in concat.txt.
-static SEGMENT_CACHE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Tracks active in-flight cached segment files so `SEGMENT_CACHE_LOCK` is held
+/// only for microsecond bookkeeping/pruning instead of serializing multi-minute
+/// `ffmpeg` encodes across concurrent `craft_video` renders!
+static SEGMENT_CACHE_LOCK: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, usize>>> =
+    std::sync::Mutex::new(None);
+
+struct SegmentCachePinGuard(Vec<PathBuf>);
+
+impl SegmentCachePinGuard {
+    fn pin_and_prune(cache: &Path, paths: &[PathBuf]) -> Self {
+        let mut guard = SEGMENT_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let map = guard.get_or_insert_with(std::collections::HashMap::new);
+        for p in paths {
+            *map.entry(p.clone()).or_insert(0) += 1;
+        }
+        let keep: std::collections::HashSet<PathBuf> = map.keys().cloned().collect();
+        prune_segment_cache(cache, SEGMENT_CACHE_MAX_BYTES, &keep);
+        Self(paths.to_vec())
+    }
+}
+
+impl Drop for SegmentCachePinGuard {
+    fn drop(&mut self) {
+        let mut guard = SEGMENT_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = guard.as_mut() {
+            for p in &self.0 {
+                if let Some(cnt) = map.get_mut(p) {
+                    if *cnt <= 1 {
+                        map.remove(p);
+                    } else {
+                        *cnt -= 1;
+                    }
+                }
+            }
+        }
+    }
+}
 
 fn touch_mtime(path: &Path) {
     let now = std::time::SystemTime::now();
@@ -2645,9 +2684,7 @@ fn render_plans(
         .iter()
         .map(|plan| cache.join(format!("{}.mp4", segment_cache_key(plan, canvas))))
         .collect();
-    let keep: std::collections::HashSet<PathBuf> = cached_paths.iter().cloned().collect();
-    let _cache_guard = SEGMENT_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    prune_segment_cache(cache, SEGMENT_CACHE_MAX_BYTES, &keep);
+    let _cache_pin = SegmentCachePinGuard::pin_and_prune(cache, &cached_paths);
 
     for (plan, cached) in plans.iter().zip(cached_paths.iter()) {
         if !cached.is_file() {
@@ -2656,7 +2693,12 @@ fn render_plans(
             let key = segment_cache_key(plan, canvas);
             let tmp = cache.join(format!("{key}.{}.part.mp4", ulid::Ulid::new()));
             run_ffmpeg(&segment_args(plan, canvas, &tmp))?;
-            std::fs::rename(&tmp, cached)?;
+            let _lock = SEGMENT_CACHE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            if !cached.is_file() {
+                std::fs::rename(&tmp, cached)?;
+            } else {
+                let _ = std::fs::remove_file(&tmp);
+            }
         } else {
             touch_mtime(cached);
             info!(key = %cached.file_stem().unwrap_or_default().to_string_lossy(), "craft segment cache hit");
@@ -2815,39 +2857,13 @@ fn run_ffmpeg(args: &[String]) -> Result<()> {
 /// encode is killed after [`FFMPEG_TIMEOUT`] so a Write token cannot hang the node.
 fn run_ffmpeg_capture(args: &[String]) -> Result<String> {
     info!(?args, "ffmpeg craft");
-    let mut child = Command::new("ffmpeg")
-        .args(args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| Error::other(format!("spawn ffmpeg: {e}")))?;
-    let mut stderr_pipe = child
-        .stderr
-        .take()
-        .ok_or_else(|| Error::other("ffmpeg stderr pipe missing"))?;
-    let drain = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stderr_pipe.read_to_end(&mut buf);
-        buf
-    });
-    let start = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break st,
-            Ok(None) if start.elapsed() >= FFMPEG_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Error::other(format!(
-                    "ffmpeg timed out after {}s",
-                    FFMPEG_TIMEOUT.as_secs()
-                )));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
-            Err(e) => return Err(Error::other(format!("wait ffmpeg: {e}"))),
-        }
-    };
-    let stderr = String::from_utf8_lossy(&drain.join().unwrap_or_default()).into_owned();
-    if !status.success() {
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        FFMPEG_TIMEOUT,
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    if !out.status.success() {
         warn!(err = %stderr, "ffmpeg failed");
         return Err(Error::other(format!(
             "ffmpeg failed: {}",

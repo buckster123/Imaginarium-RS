@@ -3,7 +3,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::process::Command;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -1213,13 +1212,24 @@ pub fn audition_track_to_library(
     })
 }
 
-fn decode_via_ffmpeg_wav(path: &PathBuf) -> Result<Vec<u8>> {
-    let output = Command::new("ffmpeg")
-        .args(["-v", "error", "-i"])
-        .arg(path)
-        .args(["-ar", "48000", "-ac", "2", "-f", "wav", "pipe:1"])
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffmpeg for audio decode: {e}")))?;
+fn decode_via_ffmpeg_wav(path: &std::path::Path) -> Result<Vec<u8>> {
+    let mut args = vec![
+        std::ffi::OsString::from("-nostdin"),
+        std::ffi::OsString::from("-v"),
+        std::ffi::OsString::from("error"),
+        std::ffi::OsString::from("-i"),
+        path.as_os_str().to_os_string(),
+    ];
+    args.extend(
+        ["-ar", "48000", "-ac", "2", "-f", "wav", "pipe:1"]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+    );
+    let output = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        std::time::Duration::from_secs(120),
+        crate::subprocess::PCM_MAX_STDOUT_BYTES,
+    )?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(Error::other(format!(

@@ -8,7 +8,6 @@
 //! Center/Side vocal-pause valleys.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -30,8 +29,9 @@ use crate::types::UsageInfo;
 /// and expressive facial/acting cues at ~$0.05/song).
 pub const DEFAULT_AUDIO_ANALYSIS_MODEL: &str = "gemini-4-neon";
 
-/// Inline base64 ceiling before auto-transcoding to compact 128 kbps MP3.
-const MAX_INLINE_AUDIO_BYTES: u64 = 18 * 1024 * 1024;
+/// Inline raw-audio ceiling before auto-transcoding to compact MP3
+/// (`12 MiB` raw = `16 MiB` base64, safely inside Gemini's `20 MB` REST body cap).
+const MAX_INLINE_AUDIO_BYTES: u64 = 12 * 1024 * 1024;
 
 /// Maximum optional lyrics text length accepted by Stage 2.
 const MAX_LYRICS_CHARS: usize = 16_000;
@@ -154,7 +154,7 @@ NEVER drop the colon. NEVER exceed "{dur_tc}". Always separate instrumental turn
 Transition selection guidance:
 - Use "dip_black" (0.18–0.35s) for dark, moody, nocturnal, or intimate cuts.
 - Use "flash_white" (0.18–0.30s) for explosive bass drops, bright light bursts, or climax entries.
-- Use "dissolve" only for dreamy instrumental B-roll handoffs.
+- Use "fade" only for dreamy instrumental B-roll handoffs (avoid noisy stipple "dissolve").
 - Use "cut" only for sharp intentional rhythmic snap-cuts.
 
 Return ONLY valid JSON matching this exact schema:
@@ -176,7 +176,7 @@ Return ONLY valid JSON matching this exact schema:
       "intensity_0_10": 3,
       "facial_expression_cue": "specific expressive face/brow/eye/head acting cue (avoid stiff neutral faces on intense passages)",
       "recommended_shot_type": "lipsync_cu|lipsync_med|ref2va_orbit|broll_narrative|v2v_visualizer",
-      "recommended_transition_in": "dip_black|flash_white|dissolve|cut",
+      "recommended_transition_in": "dip_black|flash_white|fade|cut",
       "recommended_transition_dur_s": 0.25
     }}
   ],
@@ -219,7 +219,8 @@ fn detect_inline_audio_mime(path: &Path) -> Option<&'static str> {
 }
 
 /// Read audio bytes directly when small & native audio, or transcode to compact
-/// 128 kbps MP3 via `ffmpeg` when input is video or >18 MiB.
+/// 128 kbps MP3 (falling back to 64 kbps mono on very long tracks) via `ffmpeg`
+/// when input is video or >12 MiB (`16 MiB` base64 < `20 MB` Gemini inline cap).
 fn prepare_audio_for_gemini(path: &Path) -> Result<(Vec<u8>, &'static str)> {
     let meta = std::fs::metadata(path)?;
     if let Some(mime) = detect_inline_audio_mime(path) {
@@ -227,43 +228,49 @@ fn prepare_audio_for_gemini(path: &Path) -> Result<(Vec<u8>, &'static str)> {
             return Ok((std::fs::read(path)?, mime));
         }
     }
-    let tmp = std::env::temp_dir().join(format!(
-        "imaginarium-gemini-audio-{}.mp3",
-        crate::types::JobId::new()
-    ));
-    let out = Command::new("ffmpeg")
-        .args([
-            "-nostdin",
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            &path.display().to_string(),
-            "-vn",
-            "-c:a",
-            "libmp3lame",
-            "-b:a",
-            "128k",
-            &tmp.display().to_string(),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffmpeg for Gemini audio transcode: {e}")))?;
-    if !out.status.success() {
+    for (bitrate, channels) in [("128k", "2"), ("64k", "1")] {
+        let tmp = std::env::temp_dir().join(format!(
+            "imaginarium-gemini-audio-{}.mp3",
+            crate::types::JobId::new()
+        ));
+        let out = crate::subprocess::run_ffmpeg_bounded(
+            [
+                "-nostdin",
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-i",
+                &path.display().to_string(),
+                "-vn",
+                "-ac",
+                channels,
+                "-c:a",
+                "libmp3lame",
+                "-b:a",
+                bitrate,
+                &tmp.display().to_string(),
+            ],
+            Duration::from_secs(120),
+            crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+        )?;
+        if !out.status.success() {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(Error::other(format!(
+                "ffmpeg audio transcode failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+        let bytes = std::fs::read(&tmp)?;
         let _ = std::fs::remove_file(&tmp);
-        return Err(Error::other(format!(
-            "ffmpeg audio transcode failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        if bytes.is_empty() {
+            return Err(Error::other("transcoded audio for Gemini is empty"));
+        }
+        if (bytes.len() as u64) <= MAX_INLINE_AUDIO_BYTES || bitrate == "64k" {
+            return Ok((bytes, "audio/mpeg"));
+        }
     }
-    let bytes = std::fs::read(&tmp)?;
-    let _ = std::fs::remove_file(&tmp);
-    if bytes.is_empty() {
-        return Err(Error::other("transcoded audio for Gemini is empty"));
-    }
-    Ok((bytes, "audio/mpeg"))
+    Err(Error::other("failed to prepare inline audio for Gemini"))
 }
 
 /// Strip optional ```json ... ``` fences if a model wraps JSON text.

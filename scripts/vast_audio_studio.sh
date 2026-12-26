@@ -2,9 +2,9 @@
 # Headless 3-Engine Open-Weight Audio Studio bootstrap for CUDA GPUs (80-96 GB single GPU or 2x96 GB).
 #
 # Launches three isolated `uv` virtualenvs on loopback ports (tunnel via SSH `-L 8814..8816`):
-#   :8814  MiniMax-Music3        (SGLang-Omni, BF16 8B AR + FP32 DiT/DAV, 32 kHz stereo)
-#   :8815  ACE-Step 1.5 XL       (acestep-v15-xl-turbo 4B DiT + 4B LM, 48 kHz stereo)
-#   :8816  Stable Audio 3.0      (sa3_server.py + Flash Attention 2, medium + small-sfx, 44.1 kHz stereo)
+#   :8814  MiniMax-Music3        [CustomRestricted] (SGLang-Omni, BF16 8B AR + FP32 DiT/DAV, 32 kHz stereo)
+#   :8815  ACE-Step 1.5 XL       [Apache-2.0]       (acestep-v15-xl-turbo 4B DiT + 4B LM, 48 kHz stereo)
+#   :8816  Stable Audio 3.0      [CustomRestricted] (sa3_server.py + Flash Attention 2, medium + small-sfx, 44.1 kHz stereo)
 #
 # Usage (on a CUDA 12.8 Ubuntu 22.04/24.04 Vast.ai host, e.g. A100 80GB / RTX PRO 6000 96GB):
 #   HF_TOKEN=hf_... bash vast_audio_studio.sh install
@@ -102,6 +102,7 @@ cmd_install() {
 
 cmd_start() {
   sync_hf_token
+  echo "[audio-studio] LICENSE NOTICE: MiniMax-Music3 (:8814) & Stable Audio 3.0 (:8816) carry CustomRestricted weights; ACE-Step 1.5 XL (:8815) is Apache-2.0 commercial-safe."
 
   if [[ ! -f "${SA3_SERVER_PY}" ]]; then
     echo "[audio-studio] ERROR: sa3_server.py not found at ${SA3_SERVER_PY}" >&2

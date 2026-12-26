@@ -9,7 +9,7 @@
 
 use std::f32::consts::PI;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -299,8 +299,9 @@ pub struct RawEmotionalPeak {
 /// can shorten via `lipsync_max_shot_s`).
 pub const DEFAULT_LIPSYNC_MAX_SHOT_S: f64 = 24.0;
 
-/// Decode an audio (or video-with-audio) file using `ffmpeg` and run full beat,
-/// energy, section, and shot-cut analysis.
+/// Decode an audio (or video-with-audio) file in a single stereo `ffmpeg` pass,
+/// downmix to mono in pure Rust for beat/energy/section analysis, and compute
+/// stereo Center/Side vocal-pause valleys from the same buffer.
 pub fn analyze_audio_file(path: &Path, opts: &AudioAnalysisOptions) -> Result<AudioAnalysis> {
     if !path.is_file() {
         return Err(Error::other(format!(
@@ -314,12 +315,23 @@ pub fn analyze_audio_file(path: &Path, opts: &AudioAnalysisOptions) -> Result<Au
         ));
     }
 
-    let pcm = decode_mono_f32(path, ANALYSIS_SAMPLE_RATE)?;
-    let mut analysis = analyze_pcm(&pcm, ANALYSIS_SAMPLE_RATE, opts)?;
-    if let Ok(stereo) = decode_stereo_f32(path, ANALYSIS_SAMPLE_RATE) {
-        analysis.vocal_pauses = detect_vocal_pauses_stereo(&stereo, ANALYSIS_SAMPLE_RATE);
+    match decode_stereo_f32(path, ANALYSIS_SAMPLE_RATE) {
+        Ok(stereo) => {
+            let mono: Vec<f32> = stereo
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[l, r]| 0.5 * (l + r))
+                .collect();
+            let mut analysis = analyze_pcm(&mono, ANALYSIS_SAMPLE_RATE, opts)?;
+            analysis.vocal_pauses = detect_vocal_pauses_stereo(&stereo, ANALYSIS_SAMPLE_RATE);
+            Ok(analysis)
+        }
+        Err(_) => {
+            let pcm = decode_mono_f32(path, ANALYSIS_SAMPLE_RATE)?;
+            analyze_pcm(&pcm, ANALYSIS_SAMPLE_RATE, opts)
+        }
     }
-    Ok(analysis)
 }
 
 /// Output format for [`slice_audio_to_library`].
@@ -403,39 +415,43 @@ pub fn slice_audio_to_library(
     );
     let tmp_path = std::env::temp_dir().join(tmp_name);
 
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-nostdin",
-        "-y",
-        "-v",
-        "error",
-        "-ss",
-        &format!("{:.3}", req.start_s),
-        "-i",
-        &src_path.display().to_string(),
-        "-t",
-        &format!("{:.3}", req.duration_s),
-        "-vn",
-        "-ac",
-        "2",
-        "-ar",
-        "44100",
-    ]);
+    let mut args: Vec<String> = vec![
+        "-nostdin".into(),
+        "-y".into(),
+        "-v".into(),
+        "error".into(),
+        "-ss".into(),
+        format!("{:.3}", req.start_s),
+        "-i".into(),
+        src_path.display().to_string(),
+        "-t".into(),
+        format!("{:.3}", req.duration_s),
+        "-vn".into(),
+        "-ac".into(),
+        "2".into(),
+        "-ar".into(),
+        "44100".into(),
+    ];
     match req.format {
         AudioSliceFormat::Wav => {
-            cmd.args(["-c:a", "pcm_s16le"]);
+            args.extend(["-c:a".into(), "pcm_s16le".into()]);
         }
         AudioSliceFormat::Mp3 => {
-            cmd.args(["-c:a", "libmp3lame", "-b:a", "192k"]);
+            args.extend([
+                "-c:a".into(),
+                "libmp3lame".into(),
+                "-b:a".into(),
+                "192k".into(),
+            ]);
         }
     }
-    cmd.arg(&tmp_path);
+    args.push(tmp_path.display().to_string());
 
-    let out = cmd
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| Error::other(format!("failed to launch ffmpeg: {e}")))?;
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        &args,
+        Duration::from_secs(120),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&tmp_path);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -479,8 +495,8 @@ pub fn slice_audio_to_library(
 }
 
 fn decode_mono_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
-    let output = Command::new("ffmpeg")
-        .args([
+    let output = crate::subprocess::run_ffmpeg_bounded(
+        [
             "-nostdin",
             "-v",
             "error",
@@ -496,11 +512,10 @@ fn decode_mono_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
             "-f",
             "f32le",
             "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffmpeg for audio decode: {e}")))?;
+        ],
+        Duration::from_secs(120),
+        crate::subprocess::PCM_MAX_STDOUT_BYTES,
+    )?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -669,8 +684,8 @@ pub fn analyze_pcm(
 }
 
 fn decode_stereo_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
-    let output = Command::new("ffmpeg")
-        .args([
+    let output = crate::subprocess::run_ffmpeg_bounded(
+        [
             "-nostdin",
             "-v",
             "error",
@@ -686,11 +701,10 @@ fn decode_stereo_f32(path: &Path, sample_rate: u32) -> Result<Vec<f32>> {
             "-f",
             "f32le",
             "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffmpeg for stereo decode: {e}")))?;
+        ],
+        Duration::from_secs(120),
+        crate::subprocess::PCM_MAX_STDOUT_BYTES,
+    )?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -825,8 +839,10 @@ pub fn detect_vocal_pauses_stereo(interleaved: &[f32], sample_rate: u32) -> Vec<
         .into_iter()
         .map(|(c, s)| {
             if is_stereo {
-                // Suppress wide non-vocal side wash while keeping mono-centered vocals sharp.
-                (c - 0.55 * s).max(0.0)
+                // Soft mid-dominance weighting suppresses wide non-vocal side wash without
+                // crushing stereo-chorused or lushly reverbed lead vocals to zero!
+                let mid_ratio = c / (c + 0.65 * s + 1e-9);
+                c * mid_ratio
             } else {
                 c
             }
@@ -1084,7 +1100,8 @@ fn normalize_transition_kind(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "flash_white" | "white_flash" | "flash" => "flash_white",
         "dip_black" | "fade_black" | "fadeblack" => "dip_black",
-        "dissolve" | "crossfade" | "fade" => "dissolve",
+        // Map `dissolve` -> clean linear `fade` (FFmpeg `xfade=dissolve` is pixel-stipple dither).
+        "dissolve" | "crossfade" | "fade" => "fade",
         "cut" | "hard_cut" => "cut",
         _ => "dip_black",
     }

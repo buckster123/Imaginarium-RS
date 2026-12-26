@@ -10,8 +10,9 @@
 //!   binary luminance mask MP4s (`white = regenerate`, `black = preserve`) when passed as
 //!   `mask_reference`.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::Duration;
 
 use crate::error::{Error, Result};
 use crate::types::ControlType;
@@ -54,7 +55,23 @@ pub fn alpha_webm_to_luma_mask_vf(target_w: u32, target_h: u32, fps: u32) -> Str
     )
 }
 
-/// True if the file path looks like an alpha-bearing WebM (`beauty_alpha.webm` or `.webm`).
+fn has_alpha_pix_fmt(pix_fmt: &str) -> bool {
+    let p = pix_fmt.trim().to_ascii_lowercase();
+    p.starts_with("yuva")
+        || p.starts_with("rgba")
+        || p.starts_with("bgra")
+        || p.starts_with("argb")
+        || p.starts_with("abgr")
+        || p.starts_with("gbrap")
+        || p == "ya8"
+        || p == "ya16le"
+        || p == "ya16be"
+        || p == "pal8"
+}
+
+/// True if `path` carries an alpha plane: probes actual `pix_fmt` via `ffprobe` when
+/// `path` exists on disk (preventing opaque `yuv420p` `.webm` files from turning solid-white
+/// under `alphaextract`), falling back to `.webm` / `*alpha*` path heuristics when synthetic.
 pub fn is_alpha_webm_path(path: &Path) -> bool {
     let ext_webm = path
         .extension()
@@ -66,6 +83,39 @@ pub fn is_alpha_webm_path(path: &Path) -> bool {
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase().contains("alpha"))
         .unwrap_or(false);
+    if path.is_file() {
+        if let Ok(out) = crate::subprocess::run_ffprobe_bounded(
+            [
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=pix_fmt,tags",
+                "-of",
+                "default=nw=1:nk=1",
+                &path.display().to_string(),
+            ],
+            Duration::from_secs(10),
+        ) {
+            if out.status.success() {
+                let text = String::from_utf8_lossy(&out.stdout);
+                // Check explicit alpha pixel format OR WebM VP9 `alpha_mode=1` stream tag
+                let lines: Vec<&str> = text
+                    .lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .collect();
+                if let Some(first) = lines.first() {
+                    if has_alpha_pix_fmt(first) || text.contains("alpha_mode") && text.contains('1')
+                    {
+                        return true;
+                    }
+                    return false;
+                }
+            }
+        }
+    }
     ext_webm || name_alpha
 }
 
@@ -91,35 +141,43 @@ pub fn prepare_control_video(
         ulid::Ulid::new()
     ));
     let vf = control_pass_vf(control_type, target_w, target_h, fps.max(1));
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i"])
-        .arg(src);
+    let mut args: Vec<OsString> = ["-nostdin", "-y", "-hide_banner", "-loglevel", "error", "-i"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+    args.push(src.as_os_str().to_os_string());
     if let Some(dur) = max_duration_s.filter(|d| *d > 0.1) {
-        cmd.args(["-t", &format!("{dur:.3}")]);
+        args.push(OsString::from("-t"));
+        args.push(OsString::from(format!("{dur:.3}")));
     }
-    cmd.args([
-        "-an",
-        "-vf",
-        &vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "14",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(&out_path);
+    args.extend(
+        [
+            "-an",
+            "-vf",
+            &vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "14",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    args.push(out_path.as_os_str().to_os_string());
 
-    let out = cmd.output().map_err(|e| {
-        Error::other(format!(
-            "failed to invoke ffmpeg for control pass prep: {e}"
-        ))
-    })?;
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        Duration::from_secs(180),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
     if !out.status.success() {
+        let _ = std::fs::remove_file(&out_path);
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(Error::other(format!(
             "ffmpeg control pass prep failed for {}: {}",
@@ -182,37 +240,49 @@ pub fn prepare_mask_reference(
         control_pass_vf(ControlType::Inpaint, target_w, target_h, fps.max(1))
     };
 
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]);
+    let mut args: Vec<OsString> = ["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
     if ext == "webm" {
         // Explicit libvpx-vp9 decoder guarantees alpha plane decoding on VP9 yuva420p WebM.
-        cmd.args(["-c:v", "libvpx-vp9"]);
+        args.push(OsString::from("-c:v"));
+        args.push(OsString::from("libvpx-vp9"));
     }
-    cmd.arg("-i").arg(src);
+    args.push(OsString::from("-i"));
+    args.push(src.as_os_str().to_os_string());
     if let Some(dur) = max_duration_s.filter(|d| *d > 0.1) {
-        cmd.args(["-t", &format!("{dur:.3}")]);
+        args.push(OsString::from("-t"));
+        args.push(OsString::from(format!("{dur:.3}")));
     }
-    cmd.args([
-        "-an",
-        "-vf",
-        &vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "fast",
-        "-crf",
-        "12",
-        "-pix_fmt",
-        "yuv420p",
-        "-movflags",
-        "+faststart",
-    ])
-    .arg(&out_path);
+    args.extend(
+        [
+            "-an",
+            "-vf",
+            &vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "12",
+            "-pix_fmt",
+            "yuv420p",
+            "-movflags",
+            "+faststart",
+        ]
+        .into_iter()
+        .map(OsString::from),
+    );
+    args.push(out_path.as_os_str().to_os_string());
 
-    let out = cmd
-        .output()
-        .map_err(|e| Error::other(format!("failed to invoke ffmpeg for mask prep: {e}")))?;
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        Duration::from_secs(180),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
     if !out.status.success() {
+        let _ = std::fs::remove_file(&out_path);
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(Error::other(format!(
             "ffmpeg mask prep failed for {}: {}",
