@@ -180,6 +180,11 @@ pub struct MinimaxOmniConfig {
     /// Optional informational hourly GPU rate (e.g. `0.836`) shown in estimates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hourly_usd_hint: Option<f64>,
+    /// Optional remote directory on the `vLLM-Omni` GPU worker where `.safetensors` LoRAs live
+    /// when `:8813` is tunneled to a Vast.ai / LAN GPU node (e.g. `"/workspace/models/loras"`).
+    /// Maps validated leaf filenames (`foo.safetensors`) without exposing arbitrary host paths.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_lora_dir: Option<String>,
 }
 
 impl Default for MinimaxOmniConfig {
@@ -194,6 +199,7 @@ impl Default for MinimaxOmniConfig {
             default_flow_shift: default_minimax_omni_flow_shift(),
             default_audio_flow_shift: default_minimax_omni_audio_flow_shift(),
             hourly_usd_hint: None,
+            remote_lora_dir: None,
         }
     }
 }
@@ -1408,6 +1414,14 @@ impl Config {
 
     pub fn tokens_db_path(&self) -> PathBuf {
         paths::tokens_db_path(&self.data_home)
+    }
+
+    pub fn loras_dir(&self) -> PathBuf {
+        paths::loras_root(&self.data_home)
+    }
+
+    pub fn video_forge_dir(&self) -> PathBuf {
+        paths::video_forge_root(&self.data_home)
     }
 
     /// Shared node/admin token (env), ApexOS AGENTD_TOKEN style.
