@@ -3,6 +3,73 @@
 // and falls back seamlessly to WebGL2 (`naga 30` GLSL ES 3.00) on plain-HTTP LAN devices!
 
 const UNIFORM_FLOATS = 40 // 160 bytes = 10 * vec4<f32>, bit-identical to Rust `FrameUniforms` (incl. probes[2])
+const MAX_STAGE_PIXELS = 1920 * 1080 // Cap stage FBO area at 1080p so 4K TVs & Pi-5 hold locked 60fps
+
+// Browser-side ITU-R BT.1702 / WCAG 2.3.1 Photosensitivity Governor matching `visual-core::safety`.
+class BrowserPhotosensitivityGovernor {
+  constructor() {
+    this.nowS = 0
+    this.anchor = null
+    this.extremum = 0
+    this.dir = 0
+    this.flashTimes = []
+    this.exposureGain = 1.0
+    this.clamped = false
+  }
+
+  step(energyProxy, policy, dtMs) {
+    const val = Number.isFinite(energyProxy) ? Math.max(0, Math.min(1, energyProxy)) : 0
+    const dtS = Number.isFinite(dtMs) ? Math.max(1 / 240, Math.min(1.0, dtMs * 0.001)) : 1 / 60
+    const maxFlashes = Math.max(1, Math.min(2, policy?.max_flashes_per_sec ?? 2))
+    const threshold = Math.max(0.05, Math.min(0.10, policy?.min_luma_flash_delta ?? 0.10))
+    const floorGain = Math.max(0.15, Math.min(0.65, policy?.clamp_floor_gain ?? 0.35))
+
+    this.nowS += dtS
+    const cutoff = this.nowS - 1.0
+    while (this.flashTimes.length > 0 && this.flashTimes[0] < cutoff) {
+      this.flashTimes.shift()
+    }
+
+    let flashed = false
+    if (this.anchor === null) {
+      this.anchor = val
+      this.extremum = val
+    } else if (this.dir === 0) {
+      const delta = val - this.anchor
+      if (Math.abs(delta) >= threshold && Math.min(val, this.anchor) < 0.80) {
+        this.dir = delta > 0 ? 1 : -1
+        this.extremum = val
+      }
+    } else if (this.dir > 0) {
+      if (val > this.extremum) {
+        this.extremum = val
+      } else if (this.extremum - val >= threshold && val < 0.80) {
+        this.dir = -1
+        this.anchor = this.extremum
+        this.extremum = val
+        flashed = true
+      }
+    } else if (val < this.extremum) {
+      this.extremum = val
+    } else if (val - this.extremum >= threshold && this.extremum < 0.80) {
+      this.dir = 1
+      this.anchor = this.extremum
+      this.extremum = val
+      flashed = true
+    }
+
+    if (flashed) this.flashTimes.push(this.nowS)
+    const over = this.flashTimes.length > maxFlashes
+    this.clamped = over
+    if (over) {
+      this.exposureGain = Math.max(floorGain, this.exposureGain * 0.65)
+    } else {
+      const alpha = Math.max(0, Math.min(1, dtS / 0.6))
+      this.exposureGain = Math.min(1.0, this.exposureGain + (1.0 - this.exposureGain) * alpha)
+    }
+    return this.exposureGain
+  }
+}
 
 // 7 perceptual audio band edges (Hz), matching `audio-analyze`
 const BAND_EDGES = [
@@ -98,6 +165,20 @@ export class LiveAudioTelemetry {
   setMode(mode) {
     if (mode !== 'mic') this.disableMic()
     this.mode = mode
+  }
+
+  destroy() {
+    this.disableMic()
+    if (this.mediaSource) {
+      try { this.mediaSource.disconnect() } catch {}
+      this.mediaSource = null
+    }
+    this._connectedAudioEl = null
+    if (this.ctx) {
+      try { this.ctx.close() } catch {}
+      this.ctx = null
+      this.analyser = null
+    }
   }
 
   sample(timeSec) {
@@ -205,6 +286,9 @@ export class BrowserVisualStage {
     this.frameCount = 0
     this.fpsTickMs = performance.now()
     this.uniformData = new Float32Array(UNIFORM_FLOATS)
+    this.blitGainData = new Float32Array([1.0, 0.0, 0.0, 0.0])
+    this.governor = new BrowserPhotosensitivityGovernor()
+    this.exposureGain = 1.0
 
     // Backend handles
     this.gpu = null
@@ -232,6 +316,10 @@ export class BrowserVisualStage {
               bgl: null,
               uniformBuf: device.createBuffer({
                 size: UNIFORM_FLOATS * 4,
+                usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+              }),
+              blitGainBuf: device.createBuffer({
+                size: 16,
                 usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
               }),
               sampler: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }),
@@ -288,6 +376,7 @@ export class BrowserVisualStage {
     const { device, format } = this.gpu
     const blitWgsl = `
 struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+struct BlitGain { gain_pad: vec4<f32> };
 @vertex fn vs(@builtin(vertex_index) vid: u32) -> Out {
   var pos = array<vec2<f32>, 3>(vec2(-1.0, -3.0), vec2(-1.0, 1.0), vec2(3.0, 1.0));
   var o: Out;
@@ -298,8 +387,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 }
 @group(0) @binding(0) var tex: texture_2d<f32>;
 @group(0) @binding(1) var samp: sampler;
+@group(0) @binding(2) var<uniform> bg: BlitGain;
 @fragment fn fs(in: Out) -> @location(0) vec4<f32> {
-  return textureSample(tex, samp, in.uv);
+  let c = textureSample(tex, samp, in.uv);
+  let g = clamp(bg.gain_pad.x, 0.15, 1.0);
+  return vec4<f32>(c.rgb * g, c.a);
 }
 `
     const mod = device.createShaderModule({ code: blitWgsl })
@@ -353,12 +445,14 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         ]
       }
       const blitLayout = blitPipeline.getBindGroupLayout(0)
+      const { blitGainBuf } = this.gpu
       this.gpu.blitBindGroups = [
         device.createBindGroup({
           layout: blitLayout,
           entries: [
             { binding: 0, resource: v0 },
             { binding: 1, resource: sampler },
+            { binding: 2, resource: { buffer: blitGainBuf } },
           ],
         }),
         device.createBindGroup({
@@ -366,6 +460,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
           entries: [
             { binding: 0, resource: v1 },
             { binding: 1, resource: sampler },
+            { binding: 2, resource: { buffer: blitGainBuf } },
           ],
         }),
       ]
@@ -488,11 +583,21 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
   _fillUniforms(timeSec, dtMs, w, h) {
     this.audio.sample(timeSec)
+    // Evaluate live browser ITU-R BT.1702 photosensitivity governor on rapid audio-driven energy swings
+    const flashProxy = Math.max(
+      this.audio.peak,
+      0.5 * (this.audio.bands[0] + this.audio.bands[5])
+    )
+    this.exposureGain = this.governor.step(flashProxy, this.project?.safety, dtMs)
+    this.blitGainData[0] = this.exposureGain
+
     const u = this.uniformData
     u[0] = timeSec
     u[1] = this.audio.beatPos
     u[2] = this.audio.bpm
-    u[3] = 1.0 // exposure gain
+    // Keep shader `u_gain()` at 1.0 and apply post-compositor `exposureGain` in blit/canvas
+    // so rogue shaders ignoring `u_gain()` are clamped without double-darkening honest shaders.
+    u[3] = 1.0
 
     u[4] = w
     u[5] = h
@@ -586,8 +691,16 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5)
     const rect = this.canvas.getBoundingClientRect()
-    const w = Math.max(160, Math.floor(rect.width * dpr) & ~1)
-    const h = Math.max(90, Math.floor(rect.height * dpr) & ~1)
+    let rawW = Math.max(160, rect.width * dpr)
+    let rawH = Math.max(90, rect.height * dpr)
+    const pxArea = rawW * rawH
+    if (pxArea > MAX_STAGE_PIXELS) {
+      const scale = Math.sqrt(MAX_STAGE_PIXELS / pxArea)
+      rawW *= scale
+      rawH *= scale
+    }
+    const w = Math.max(160, Math.floor(rawW) & ~1)
+    const h = Math.max(90, Math.floor(rawH) & ~1)
     if (this.canvas.width !== w || this.canvas.height !== h) {
       this.canvas.width = w
       this.canvas.height = h
@@ -597,8 +710,9 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
     if (this.backend === 'webgpu' && this.gpu && this.gpu.pipeline) {
       this._ensureTargets(w, h)
-      const { device, context, pipeline, blitPipeline, uniformBuf, views, bindGroups, blitBindGroups } = this.gpu
+      const { device, context, pipeline, blitPipeline, uniformBuf, blitGainBuf, views, bindGroups, blitBindGroups } = this.gpu
       device.queue.writeBuffer(uniformBuf, 0, this.uniformData)
+      device.queue.writeBuffer(blitGainBuf, 0, this.blitGainData)
       const dst = this.curDst
       const enc = device.createCommandEncoder()
       {
@@ -653,11 +767,15 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
       gl.drawArrays(gl.TRIANGLES, 0, 3)
 
-      // Blit ping-pong FBO straight to screen canvas!
+      // Blit ping-pong FBO straight to screen canvas + apply post-compositor BT.1702 damping!
       gl.bindFramebuffer(gl.READ_FRAMEBUFFER, fbos[dst])
       gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null)
       gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT, gl.NEAREST)
       gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+      const nextFilter = this.exposureGain < 0.995 ? `brightness(${this.exposureGain.toFixed(3)})` : ''
+      if (this.canvas.style.filter !== nextFilter) {
+        this.canvas.style.filter = nextFilter
+      }
       this.curDst = 1 - dst
     }
   }
@@ -681,8 +799,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
   destroy() {
     this.stop()
+    if (this.canvas?.style) this.canvas.style.filter = ''
     if (this.gpu?.textures) this.gpu.textures.forEach((t) => t.destroy())
     if (this.gpu?.uniformBuf) this.gpu.uniformBuf.destroy()
+    if (this.gpu?.blitGainBuf) this.gpu.blitGainBuf.destroy()
     if (this.gl) {
       const { gl, fbos, textures, program, ubo, vao } = this.gl
       if (fbos) fbos.forEach((f) => gl.deleteFramebuffer(f))

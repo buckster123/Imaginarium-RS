@@ -4,17 +4,19 @@
 //! `ffmpeg` MP4 clip rendering!
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use visual_core::{
-    LayerSource, LiveTelemetryFrame, PhotosensitivityGovernor, SafetyDecision,
-    SignalBindingEvaluator, VisualLayer, VisualProject,
+    apply_post_compositor_gain_rgba, BlendMode, LayerSource, LiveTelemetryFrame,
+    PhotosensitivityGovernor, SafetyDecision, SignalBindingEvaluator, VisualLayer, VisualProject,
 };
 
 use crate::anatomy::anatomy_wgsl;
@@ -25,7 +27,7 @@ use crate::uniforms::{assemble_wgsl, FrameUniforms};
 use crate::validator::validate_wgsl;
 use crate::vector_overlay::VelloOverlayCompositor;
 use crate::vision::{
-    analyze_rgba_frame, encode_rgba_png, measure_safety_luma_red, VisionTelemetry,
+    analyze_rgba_frame, encode_rgba_png, measure_safety_tiles_4x4, VisionTelemetry,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,47 +54,177 @@ pub struct ClipRenderStats {
     pub last_frame_telemetry: VisionTelemetry,
 }
 
+/// RAII `ffmpeg` pass encoder guard that drains `stderr` asynchronously (preventing >64 KB
+/// pipe deadlocks) and terminates/reaps the child process on early error or panic unwind.
+struct FfmpegPassEncoder {
+    pass: RenderPassKind,
+    stdin: Option<ChildStdin>,
+    child: Option<Child>,
+    stderr_thread: Option<JoinHandle<String>>,
+}
+
+impl FfmpegPassEncoder {
+    fn spawn(pass: RenderPassKind, mut cmd: Command) -> Result<Self> {
+        let mut child = cmd
+            .spawn()
+            .with_context(|| format!("spawn ffmpeg for pass {}", pass.as_str()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("failed to open ffmpeg stdin for {}", pass.as_str()))?;
+        let stderr_thread = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = err.read_to_string(&mut s);
+                s
+            })
+        });
+        Ok(Self {
+            pass,
+            stdin: Some(stdin),
+            child: Some(child),
+            stderr_thread,
+        })
+    }
+
+    fn write_frame(&mut self, bytes: &[u8]) -> Result<()> {
+        if let Some(stdin) = self.stdin.as_mut() {
+            stdin
+                .write_all(bytes)
+                .with_context(|| format!("write RGBA frame to {} pipe", self.pass.as_str()))?;
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> Result<()> {
+        drop(self.stdin.take());
+        if let Some(mut child) = self.child.take() {
+            let status = child.wait()?;
+            let stderr = self
+                .stderr_thread
+                .take()
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            if !status.success() {
+                bail!("ffmpeg pass '{}' failed: {stderr}", self.pass.as_str());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for FfmpegPassEncoder {
+    fn drop(&mut self) {
+        drop(self.stdin.take());
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(h) = self.stderr_thread.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// CPU-composite secondary WGSL layer `src_rgba` onto `dst_rgba` with `BlendMode` + `opacity`.
+fn blend_rgba_layer(dst_rgba: &mut [u8], src_rgba: &[u8], mode: BlendMode, opacity: f32) {
+    let op = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if op <= 0.001 {
+        return;
+    }
+    for (dst, src) in dst_rgba.chunks_exact_mut(4).zip(src_rgba.chunks_exact(4)) {
+        let sa = (f32::from(src[3]) / 255.0) * op;
+        if sa <= 0.001 {
+            continue;
+        }
+        for c in 0..3 {
+            let d = f32::from(dst[c]) / 255.0;
+            let s = f32::from(src[c]) / 255.0;
+            let blended = match mode {
+                BlendMode::Normal => s,
+                BlendMode::Add => (d + s).min(1.0),
+                BlendMode::Screen => 1.0 - (1.0 - d) * (1.0 - s),
+                BlendMode::Multiply => d * s,
+                BlendMode::Overlay => {
+                    if d < 0.5 {
+                        2.0 * d * s
+                    } else {
+                        1.0 - 2.0 * (1.0 - d) * (1.0 - s)
+                    }
+                }
+                BlendMode::Difference => (d - s).abs(),
+            };
+            let out = (d * (1.0 - sa) + blended * sa).clamp(0.0, 1.0);
+            dst[c] = (out * 255.0).round() as u8;
+        }
+        dst[3] = 255;
+    }
+}
+
+fn scale_layer_opacity_in_place(rgba: &mut [u8], opacity: f32) {
+    let op = if opacity.is_finite() {
+        opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    if op >= 0.999 {
+        return;
+    }
+    let scale = (op * 256.0).round() as u32;
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = ((u32::from(px[0]) * scale) >> 8).min(255) as u8;
+        px[1] = ((u32::from(px[1]) * scale) >> 8).min(255) as u8;
+        px[2] = ((u32::from(px[2]) * scale) >> 8).min(255) as u8;
+    }
+}
+
 /// Reusable headless `wgpu 30` GPU context.
 pub struct HeadlessVisualRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     pub adapter_name: String,
     pub backend: String,
+    unhealthy: Arc<AtomicBool>,
+    vello_cache: Mutex<Option<VelloOverlayCompositor>>,
 }
 
-static SHARED_GPU: OnceLock<Mutex<HeadlessVisualRenderer>> = OnceLock::new();
+static SHARED_GPU: OnceLock<Mutex<Option<HeadlessVisualRenderer>>> = OnceLock::new();
 
 impl HeadlessVisualRenderer {
+    pub fn is_unhealthy(&self) -> bool {
+        self.unhealthy.load(Ordering::Acquire)
+    }
+
     /// Run a closure against the process-wide shared headless `wgpu 30` Vulkan/Metal/DX12
-    /// device (avoids redundant GPU init AND eliminates Mesa RADV parallel Instance teardown races).
+    /// device (avoids redundant GPU init, recovers cleanly from mutex poison or `wgpu`
+    /// device loss / uncaptured validation errors, and eliminates RADV parallel teardown races).
     pub fn with_shared<T, F>(f: F) -> Result<T>
     where
         F: FnOnce(&HeadlessVisualRenderer) -> Result<T>,
     {
-        if let Some(m) = SHARED_GPU.get() {
-            let guard = m
-                .lock()
-                .map_err(|_| anyhow!("shared wgpu renderer mutex poisoned"))?;
-            return f(&guard);
+        let cell = SHARED_GPU.get_or_init(|| Mutex::new(None));
+        let mut guard = match cell.lock() {
+            Ok(g) => g,
+            Err(poisoned) => {
+                let mut g = poisoned.into_inner();
+                *g = None;
+                g
+            }
+        };
+        if guard.as_ref().is_none_or(Self::is_unhealthy) {
+            *guard = Some(Self::new()?);
         }
-        static INIT_GUARD: Mutex<()> = Mutex::new(());
-        let _init_lock = INIT_GUARD
-            .lock()
-            .map_err(|_| anyhow!("wgpu init mutex poisoned"))?;
-        if let Some(m) = SHARED_GPU.get() {
-            let guard = m
-                .lock()
-                .map_err(|_| anyhow!("shared wgpu renderer mutex poisoned"))?;
-            return f(&guard);
+        let res = f(guard
+            .as_ref()
+            .ok_or_else(|| anyhow!("shared wgpu renderer unavailable"))?);
+        if res.is_err() && guard.as_ref().is_some_and(Self::is_unhealthy) {
+            *guard = None;
         }
-        let renderer = Self::new()?;
-        let _ = SHARED_GPU.set(Mutex::new(renderer));
-        let guard = SHARED_GPU
-            .get()
-            .ok_or_else(|| anyhow!("shared wgpu renderer unavailable"))?
-            .lock()
-            .map_err(|_| anyhow!("shared wgpu renderer mutex poisoned"))?;
-        f(&guard)
+        res
     }
 
     /// Initialize a headless `wgpu 30` GPU device (prefers hardware Vulkan/Metal/DX12,
@@ -128,56 +260,114 @@ impl HeadlessVisualRenderer {
         }))
         .context("wgpu request_device failed")?;
 
+        let unhealthy = Arc::new(AtomicBool::new(false));
+        let err_flag = Arc::clone(&unhealthy);
+        device.on_uncaptured_error(Arc::new(move |err| {
+            eprintln!("[visual-engine] wgpu uncaptured error in HeadlessVisualRenderer: {err}");
+            err_flag.store(true, Ordering::Release);
+        }));
+        let lost_flag = Arc::clone(&unhealthy);
+        device.set_device_lost_callback(move |reason, msg| {
+            eprintln!("[visual-engine] wgpu device lost ({reason:?}): {msg}");
+            lost_flag.store(true, Ordering::Release);
+        });
+
         Ok(Self {
             device,
             queue,
             adapter_name: info.name,
             backend: format!("{:?}", info.backend),
+            unhealthy,
+            vello_cache: Mutex::new(None),
         })
     }
 
-    fn resolve_active_layer(project: &VisualProject) -> (VisualLayer, String, String) {
-        if let Some(layer) = project
-            .layers
-            .iter()
-            .find(|l| l.enabled && !matches!(l.source, LayerSource::VectorOverlay { .. }))
-        {
-            let (code, entry) = match &layer.source {
-                LayerSource::LiveWgsl {
-                    code, entry_point, ..
-                } => (code.clone(), entry_point.clone()),
-                LayerSource::BuiltinPreset { preset_id, .. } => (
-                    preset_wgsl(preset_id)
-                        .unwrap_or(WGSL_OBSIDIAN_MERIDIAN)
-                        .to_string(),
-                    "fs_main".to_string(),
-                ),
-                LayerSource::SynthAnatomy { mode, .. } => {
-                    (anatomy_wgsl(*mode).to_string(), "fs_main".to_string())
-                }
-                LayerSource::IsfShader { isf_path, .. } => {
-                    let src_opt = builtin_isf_source(isf_path)
-                        .map(str::to_string)
-                        .or_else(|| std::fs::read_to_string(isf_path).ok());
-                    if let Some(raw_isf) = src_opt {
-                        if let Ok(tr) = transpile_isf_to_wgsl(&raw_isf) {
-                            (tr.wgsl, "fs_main".to_string())
-                        } else {
-                            (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string())
-                        }
+    fn composite_vello_cached(
+        &self,
+        w: u32,
+        h: u32,
+        project: &VisualProject,
+        time_sec: f32,
+        telemetry: &LiveTelemetryFrame,
+        dst_rgba: &mut [u8],
+    ) -> Result<()> {
+        let mut guard = match self.vello_cache.lock() {
+            Ok(g) => g,
+            Err(p) => {
+                let mut g = p.into_inner();
+                *g = None;
+                g
+            }
+        };
+        let needs_reinit = guard.as_ref().is_none_or(|vc| vc.dimensions() != (w, h));
+        if needs_reinit {
+            *guard = Some(VelloOverlayCompositor::new(&self.device, w, h)?);
+        }
+        if let Some(vc) = guard.as_mut() {
+            vc.composite_onto(
+                &self.device,
+                &self.queue,
+                project,
+                time_sec,
+                telemetry,
+                dst_rgba,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn resolve_layer_shader(layer: &VisualLayer) -> (VisualLayer, String, String) {
+        let (code, entry) = match &layer.source {
+            LayerSource::LiveWgsl {
+                code, entry_point, ..
+            } => (code.clone(), entry_point.clone()),
+            LayerSource::BuiltinPreset { preset_id, .. } => (
+                preset_wgsl(preset_id)
+                    .unwrap_or(WGSL_OBSIDIAN_MERIDIAN)
+                    .to_string(),
+                "fs_main".to_string(),
+            ),
+            LayerSource::SynthAnatomy { mode, .. } => {
+                (anatomy_wgsl(*mode).to_string(), "fs_main".to_string())
+            }
+            LayerSource::IsfShader { isf_path, .. } => {
+                let src_opt = builtin_isf_source(isf_path)
+                    .map(str::to_string)
+                    .or_else(|| std::fs::read_to_string(isf_path).ok());
+                if let Some(raw_isf) = src_opt {
+                    if let Ok(tr) = transpile_isf_to_wgsl(&raw_isf) {
+                        (tr.wgsl, "fs_main".to_string())
                     } else {
                         (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string())
                     }
+                } else {
+                    (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string())
                 }
-                _ => (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string()),
-            };
-            let mut l = layer.clone();
-            if l.manifest.params.is_empty() {
-                l.manifest = visual_core::extract_wgsl_manifest(&code);
             }
-            return (l, code, entry);
+            _ => (WGSL_OBSIDIAN_MERIDIAN.to_string(), "fs_main".to_string()),
+        };
+        let mut l = layer.clone();
+        if l.manifest.params.is_empty() {
+            l.manifest = visual_core::extract_wgsl_manifest(&code);
         }
-        // Fallback showcase preset if project has zero layers yet
+        (l, code, entry)
+    }
+
+    fn resolve_active_layers(project: &VisualProject) -> Vec<(VisualLayer, String, String)> {
+        let active: Vec<(VisualLayer, String, String)> = project
+            .layers
+            .iter()
+            .filter(|l| {
+                l.enabled
+                    && l.opacity > 0.001
+                    && !matches!(l.source, LayerSource::VectorOverlay { .. })
+            })
+            .map(Self::resolve_layer_shader)
+            .collect();
+        if !active.is_empty() {
+            return active;
+        }
+        // Fallback showcase preset if project has zero shader layers yet
         let code = WGSL_OBSIDIAN_MERIDIAN.to_string();
         let layer = VisualLayer {
             id: "default".into(),
@@ -192,7 +382,14 @@ impl HeadlessVisualRenderer {
             },
             manifest: visual_core::extract_wgsl_manifest(&code),
         };
-        (layer, code, "fs_main".into())
+        vec![(layer, code, "fs_main".into())]
+    }
+
+    fn resolve_active_layer(project: &VisualProject) -> (VisualLayer, String, String) {
+        Self::resolve_active_layers(project)
+            .into_iter()
+            .next()
+            .expect("resolve_active_layers always returns at least 1 layer")
     }
 
     fn build_pipeline(
@@ -307,26 +504,33 @@ impl HeadlessVisualRenderer {
             .unwrap_or(project.resolution.1)
             .clamp(64, 2160))
             & !1;
-        let (layer, code, entry) = Self::resolve_active_layer(project);
-        let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
+        let active_layers = Self::resolve_active_layers(project);
+        let mut layer_stages: Vec<(VisualLayer, wgpu::RenderPipeline, PingPongRenderTarget)> =
+            Vec::with_capacity(active_layers.len());
+        for (layer, code, entry) in active_layers {
+            let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
+            let rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
+            layer_stages.push((layer, pipeline, rt));
+        }
 
-        let mut rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
-        let mut vello = if VelloOverlayCompositor::has_vector_overlays(project) {
-            Some(VelloOverlayCompositor::new(&self.device, w, h)?)
-        } else {
-            None
-        };
+        let has_vello = VelloOverlayCompositor::has_vector_overlays(project);
         let mut binding_eval = SignalBindingEvaluator::default();
         let mut gov = PhotosensitivityGovernor::new(project.safety.clone());
-        let dt_ms = 1000.0 / project.target_fps.max(12) as f32;
+        let dt_ms = 1000.0 / project.target_fps.clamp(12, 120) as f32;
+        let dt_s = f64::from(dt_ms) / 1000.0;
 
-        // Warm 2 ping-pong frames if feedback_taps > 0 so trails are populated on capture!
-        let warmup = match layer.source {
-            LayerSource::LiveWgsl { feedback_taps, .. } if feedback_taps > 0 => 2,
-            LayerSource::BuiltinPreset { .. }
-            | LayerSource::SynthAnatomy { .. }
-            | LayerSource::IsfShader { .. } => 2,
-            _ => 1,
+        // Warm 8 temporal steps when `time_sec > 0` so both ping-pong feedback trails AND
+        // ITU-R BT.1702 temporal strobe detection evaluate true motion leading up to `time_sec`!
+        let warmup: usize = if time_sec > 0.0 {
+            8
+        } else {
+            match &layer_stages[0].0.source {
+                LayerSource::LiveWgsl { feedback_taps, .. } if *feedback_taps > 0 => 2,
+                LayerSource::BuiltinPreset { .. }
+                | LayerSource::SynthAnatomy { .. }
+                | LayerSource::IsfShader { .. } => 2,
+                _ => 1,
+            }
         };
         let mut last_rgba = Vec::new();
         let mut last_ms = 0.0f32;
@@ -339,32 +543,34 @@ impl HeadlessVisualRenderer {
         for step in 0..warmup {
             let t = (time_sec - (warmup - 1 - step) as f32 * (dt_ms / 1000.0)).max(0.0);
             let overrides = binding_eval.evaluate(project, telemetry, dt_ms);
-            let u = FrameUniforms::from_telemetry(
-                t,
-                w,
-                h,
-                last_safety.exposure_gain,
-                telemetry,
-                &layer,
-                &overrides,
-            );
             let t0 = Instant::now();
-            last_rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
-            if step + 1 == warmup {
-                if let Some(ref mut vc) = vello {
-                    vc.composite_onto(
-                        &self.device,
-                        &self.queue,
-                        project,
-                        t,
-                        telemetry,
-                        &mut last_rgba,
-                    )?;
+            let mut composited = Vec::new();
+            for (li, (layer, pipeline, rt)) in layer_stages.iter_mut().enumerate() {
+                // Keep shader `u_gain()` at 1.0 and apply post-compositor BT.1702 clamping
+                // directly onto the final composited framebuffer so rogue shaders and Vello
+                // overlays cannot bypass safety, while honest shaders are never double-darkened.
+                let u = FrameUniforms::from_telemetry(t, w, h, 1.0, telemetry, layer, &overrides);
+                let layer_rgba = rt.render_and_readback(&self.device, &self.queue, pipeline, &u)?;
+                if li == 0 {
+                    composited = layer_rgba;
+                    scale_layer_opacity_in_place(&mut composited, layer.opacity);
+                } else {
+                    blend_rgba_layer(
+                        &mut composited,
+                        &layer_rgba,
+                        layer.blend_mode,
+                        layer.opacity,
+                    );
                 }
             }
+            if has_vello {
+                self.composite_vello_cached(w, h, project, t, telemetry, &mut composited)?;
+            }
             last_ms = t0.elapsed().as_secs_f32() * 1000.0;
-            let (luma, red) = measure_safety_luma_red(&last_rgba, w, h);
-            last_safety = gov.step(luma, red, dt_ms as f64 / 1000.0);
+            let (t_luma, t_red) = measure_safety_tiles_4x4(&composited, w, h);
+            last_safety = gov.step_tiles(&t_luma, &t_red, dt_s);
+            apply_post_compositor_gain_rgba(&mut composited, last_safety.exposure_gain);
+            last_rgba = composited;
         }
 
         let vision = analyze_rgba_frame(&last_rgba, w, h, last_ms);
@@ -443,22 +649,22 @@ impl HeadlessVisualRenderer {
             & !1;
         let fps = fps_override.unwrap_or(project.target_fps).clamp(12, 120);
 
-        let (layer, code, entry) = Self::resolve_active_layer(project);
-        let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
-        let mut rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
-        let mut vello = if VelloOverlayCompositor::has_vector_overlays(project) {
-            Some(VelloOverlayCompositor::new(&self.device, w, h)?)
-        } else {
-            None
-        };
+        let active_layers = Self::resolve_active_layers(project);
+        let mut layer_stages: Vec<(VisualLayer, wgpu::RenderPipeline, PingPongRenderTarget)> =
+            Vec::with_capacity(active_layers.len());
+        for (layer, code, entry) in active_layers {
+            let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
+            let rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
+            layer_stages.push((layer, pipeline, rt));
+        }
+        let has_vello = VelloOverlayCompositor::has_vector_overlays(project);
         let mut binding_eval = SignalBindingEvaluator::default();
         let mut gov = PhotosensitivityGovernor::new(project.safety.clone());
 
         let size_arg = format!("{w}x{h}");
         let fps_arg = fps.to_string();
 
-        let mut encoders: Vec<(RenderPassKind, Child, Option<ChildStdin>)> =
-            Vec::with_capacity(pass_outputs.len());
+        let mut encoders: Vec<FfmpegPassEncoder> = Vec::with_capacity(pass_outputs.len());
         for (pass, out_path) in pass_outputs {
             if let Some(parent) = out_path.parent() {
                 std::fs::create_dir_all(parent)?;
@@ -536,20 +742,12 @@ impl HeadlessVisualRenderer {
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
 
-            let mut child = cmd
-                .spawn()
-                .with_context(|| format!("spawn ffmpeg for pass {}", pass.as_str()))?;
-            let stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| anyhow!("failed to open ffmpeg stdin for {}", pass.as_str()))?;
-            encoders.push((*pass, child, Some(stdin)));
+            encoders.push(FfmpegPassEncoder::spawn(*pass, cmd)?);
         }
 
         let wall_t0 = Instant::now();
         let dt_s = 1.0 / fps as f64;
         let dt_ms = (dt_s * 1000.0) as f32;
-        let mut exposure_gain = 1.0f32;
         let mut gpu_ms_acc = 0.0f64;
         let mut prev_beauty: Option<Vec<u8>> = None;
         let mut last_rgba = Vec::new();
@@ -559,31 +757,40 @@ impl HeadlessVisualRenderer {
         for (idx, tf) in frames.iter().enumerate() {
             let t_sec = idx as f32 / fps as f32;
             let overrides = binding_eval.evaluate(project, tf, dt_ms);
-            let u =
-                FrameUniforms::from_telemetry(t_sec, w, h, exposure_gain, tf, &layer, &overrides);
             let ft0 = Instant::now();
-            let mut rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
-            if let Some(ref mut vc) = vello {
-                vc.composite_onto(&self.device, &self.queue, project, t_sec, tf, &mut rgba)?;
+            let mut rgba = Vec::new();
+            for (li, (layer, pipeline, rt)) in layer_stages.iter_mut().enumerate() {
+                let u = FrameUniforms::from_telemetry(t_sec, w, h, 1.0, tf, layer, &overrides);
+                let layer_rgba = rt.render_and_readback(&self.device, &self.queue, pipeline, &u)?;
+                if li == 0 {
+                    rgba = layer_rgba;
+                    scale_layer_opacity_in_place(&mut rgba, layer.opacity);
+                } else {
+                    blend_rgba_layer(&mut rgba, &layer_rgba, layer.blend_mode, layer.opacity);
+                }
+            }
+            if has_vello {
+                self.composite_vello_cached(w, h, project, t_sec, tf, &mut rgba)?;
             }
             let fms = ft0.elapsed().as_secs_f32() * 1000.0;
             gpu_ms_acc += f64::from(fms);
             last_gpu_ms = fms;
 
-            let (luma, red) = measure_safety_luma_red(&rgba, w, h);
-            let safety = gov.step(luma, red, dt_s);
-            exposure_gain = safety.exposure_gain;
+            let (t_luma, t_red) = measure_safety_tiles_4x4(&rgba, w, h);
+            let safety = gov.step_tiles(&t_luma, &t_red, dt_s);
+            apply_post_compositor_gain_rgba(&mut rgba, safety.exposure_gain);
 
             let mut derived_cache: BTreeMap<RenderPassKind, Vec<u8>> = BTreeMap::new();
-            for (pass, _, stdin_opt) in &mut encoders {
-                let bytes: &[u8] = if *pass == RenderPassKind::Beauty {
+            for enc in &mut encoders {
+                let pass = enc.pass;
+                let bytes: &[u8] = if pass == RenderPassKind::Beauty {
                     &rgba
                 } else {
                     derived_cache
-                        .entry(*pass)
+                        .entry(pass)
                         .or_insert_with(|| {
                             derive_pass_frame(
-                                *pass,
+                                pass,
                                 prev_beauty.as_deref(),
                                 &rgba,
                                 w,
@@ -593,11 +800,7 @@ impl HeadlessVisualRenderer {
                         })
                         .as_slice()
                 };
-                if let Some(stdin) = stdin_opt.as_mut() {
-                    stdin
-                        .write_all(bytes)
-                        .with_context(|| format!("write RGBA frame to {} pipe", pass.as_str()))?;
-                }
+                enc.write_frame(bytes)?;
             }
 
             if idx + 1 == frames.len() {
@@ -607,16 +810,8 @@ impl HeadlessVisualRenderer {
             }
         }
 
-        for (pass, child, mut stdin_opt) in encoders {
-            drop(stdin_opt.take());
-            let status = child.wait_with_output()?;
-            if !status.status.success() {
-                bail!(
-                    "ffmpeg pass '{}' failed: {}",
-                    pass.as_str(),
-                    String::from_utf8_lossy(&status.stderr)
-                );
-            }
+        for enc in encoders {
+            enc.finish()?;
         }
 
         let last_frame_telemetry = analyze_rgba_frame(&last_rgba, w, h, last_gpu_ms);
@@ -651,151 +846,17 @@ impl HeadlessVisualRenderer {
         height_override: Option<u32>,
         fps_override: Option<u32>,
     ) -> Result<ClipRenderStats> {
-        if frames.is_empty() {
-            bail!("cannot render visual clip with 0 telemetry frames");
-        }
-        let w = (width_override
-            .unwrap_or(project.resolution.0)
-            .clamp(64, 3840))
-            & !1;
-        let h = (height_override
-            .unwrap_or(project.resolution.1)
-            .clamp(64, 2160))
-            & !1;
-        let fps = fps_override.unwrap_or(project.target_fps).clamp(12, 120);
-
-        let (layer, code, entry) = Self::resolve_active_layer(project);
-        let (pipeline, bgl) = self.build_pipeline(&code, &entry)?;
-        let mut rt = PingPongRenderTarget::new(&self.device, &bgl, w, h);
-        let mut vello = if VelloOverlayCompositor::has_vector_overlays(project) {
-            Some(VelloOverlayCompositor::new(&self.device, w, h)?)
-        } else {
-            None
-        };
-        let mut binding_eval = SignalBindingEvaluator::default();
-        let mut gov = PhotosensitivityGovernor::new(project.safety.clone());
-
-        if let Some(parent) = out_mp4.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let size_arg = format!("{w}x{h}");
-        let fps_arg = fps.to_string();
-        let mut cmd = Command::new("ffmpeg");
-        cmd.args([
-            "-nostdin",
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-f",
-            "rawvideo",
-            "-vcodec",
-            "rawvideo",
-            "-s",
-            &size_arg,
-            "-pix_fmt",
-            "rgba",
-            "-r",
-            &fps_arg,
-            "-i",
-            "pipe:0",
-        ]);
-        if let Some(ap) = audio_path {
-            if audio_start_s > 0.001 {
-                cmd.args(["-ss", &format!("{audio_start_s:.3}")]);
-            }
-            cmd.arg("-i").arg(ap);
-        }
-        cmd.args([
-            "-c:v",
-            "libx264",
-            "-preset",
-            "medium",
-            "-crf",
-            "16",
-            "-pix_fmt",
-            "yuv420p",
-            "-profile:v",
-            "high",
-            "-movflags",
-            "+faststart",
-        ]);
-        if audio_path.is_some() {
-            cmd.args(["-c:a", "aac", "-b:a", "192k", "-shortest"]);
-        } else {
-            cmd.arg("-an");
-        }
-        cmd.arg(out_mp4)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped());
-
-        let mut child = cmd.spawn().context("spawn ffmpeg for visual_render_clip")?;
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| anyhow!("failed to open ffmpeg stdin"))?;
-
-        let wall_t0 = Instant::now();
-        let dt_s = 1.0 / fps as f64;
-        let dt_ms = (dt_s * 1000.0) as f32;
-        let mut exposure_gain = 1.0f32;
-        let mut gpu_ms_acc = 0.0f64;
-        let mut last_rgba = Vec::new();
-        let mut last_gpu_ms = 0.0f32;
-
-        for (idx, tf) in frames.iter().enumerate() {
-            let t_sec = idx as f32 / fps as f32;
-            let overrides = binding_eval.evaluate(project, tf, dt_ms);
-            let u =
-                FrameUniforms::from_telemetry(t_sec, w, h, exposure_gain, tf, &layer, &overrides);
-            let ft0 = Instant::now();
-            let mut rgba = rt.render_and_readback(&self.device, &self.queue, &pipeline, &u)?;
-            if let Some(ref mut vc) = vello {
-                vc.composite_onto(&self.device, &self.queue, project, t_sec, tf, &mut rgba)?;
-            }
-            let fms = ft0.elapsed().as_secs_f32() * 1000.0;
-            gpu_ms_acc += f64::from(fms);
-            last_gpu_ms = fms;
-
-            let (luma, red) = measure_safety_luma_red(&rgba, w, h);
-            let safety = gov.step(luma, red, dt_s);
-            exposure_gain = safety.exposure_gain;
-
-            stdin
-                .write_all(&rgba)
-                .context("write RGBA frame to ffmpeg pipe")?;
-            if idx + 1 == frames.len() {
-                last_rgba = rgba;
-            }
-        }
-
-        drop(stdin);
-        let status = child.wait_with_output()?;
-        if !status.status.success() {
-            bail!(
-                "ffmpeg visual_render_clip failed: {}",
-                String::from_utf8_lossy(&status.stderr)
-            );
-        }
-
-        let last_frame_telemetry = analyze_rgba_frame(&last_rgba, w, h, last_gpu_ms);
-        let n_frames = frames.len() as u32;
-        Ok(ClipRenderStats {
-            adapter_name: self.adapter_name.clone(),
-            backend: self.backend.clone(),
-            width: w,
-            height: h,
-            fps,
-            frames_rendered: n_frames,
-            duration_s: (n_frames as f64 / fps as f64 * 1000.0).round() / 1000.0,
-            avg_gpu_frame_ms: ((gpu_ms_acc / n_frames.max(1) as f64) as f32 * 100.0).round()
-                / 100.0,
-            wall_time_s: (wall_t0.elapsed().as_secs_f64() * 100.0).round() / 100.0,
-            safety_clamps_triggered: gov.total_clamps,
-            last_frame_telemetry,
-        })
+        self.render_clip_multipass(
+            project,
+            frames,
+            &[(RenderPassKind::Beauty, out_mp4.to_path_buf())],
+            audio_path,
+            audio_start_s,
+            width_override,
+            height_override,
+            fps_override,
+            0.06,
+        )
     }
 }
 
@@ -965,10 +1026,10 @@ impl PingPongRenderTarget {
         });
         let _ = device.poll(wgpu::PollType::Wait {
             submission_index: None,
-            timeout: None,
+            timeout: Some(Duration::from_secs(5)),
         });
-        rx.recv()
-            .map_err(|e| anyhow!("wgpu map_async channel error: {e}"))?
+        rx.recv_timeout(Duration::from_secs(5))
+            .map_err(|e| anyhow!("wgpu map_async channel timeout/error: {e}"))?
             .map_err(|e| anyhow!("wgpu map_async buffer error: {e}"))?;
 
         let data = slice

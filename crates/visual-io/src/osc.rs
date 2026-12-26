@@ -102,8 +102,14 @@ pub fn osc_message_to_visual_command(msg: &OscMessage) -> Option<VisualCommand> 
         let layer_id = parts[2];
         let param_name = parts[3];
         let val = match msg.args.first()? {
-            OscType::Float(f) => VisualValue::Float(*f),
-            OscType::Double(d) => VisualValue::Float(*d as f32),
+            OscType::Float(f) if f.is_finite() => VisualValue::Float(*f),
+            OscType::Double(d) if d.is_finite() => {
+                let f = *d as f32;
+                if !f.is_finite() {
+                    return None;
+                }
+                VisualValue::Float(f)
+            }
             OscType::Int(i) => VisualValue::Float(*i as f32),
             OscType::Bool(b) => VisualValue::Bool(*b),
             OscType::String(s) => VisualValue::Text(s.clone()),
@@ -123,8 +129,14 @@ pub fn osc_message_to_visual_command(msg: &OscMessage) -> Option<VisualCommand> 
 
     if parts.len() == 3 && parts[0] == "visual" && parts[1] == "opacity" {
         let opacity = match msg.args.first()? {
-            OscType::Float(f) => *f,
-            OscType::Double(d) => *d as f32,
+            OscType::Float(f) if f.is_finite() => *f,
+            OscType::Double(d) if d.is_finite() => {
+                let f = *d as f32;
+                if !f.is_finite() {
+                    return None;
+                }
+                f
+            }
             OscType::Int(i) => (*i as f32) / 127.0,
             _ => return None,
         };

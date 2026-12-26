@@ -84,33 +84,107 @@ pub fn parse_isf_header(source: &str) -> Result<(IsfMetadata, String)> {
     Ok((meta, body))
 }
 
+fn is_valid_isf_input_identifier(name: &str) -> bool {
+    const RESERVED: &[&str] = &[
+        "TIME",
+        "BEAT",
+        "BPM",
+        "EXPOSURE_GAIN",
+        "RENDERSIZE",
+        "DROP_URGENCY",
+        "AUDIO_SUB",
+        "AUDIO_BASS",
+        "AUDIO_MID",
+        "AUDIO_PRESENCE",
+        "AUDIO_AIR",
+        "IMG_NORM_PIXEL",
+        "IMG_THIS_NORM_PIXEL",
+        "isf_FragNormCoord",
+        "vf_wgpu_uv",
+        "vf_frag_out",
+        "prev_frame",
+        "prev_sampler",
+        "FrameUniforms",
+        "u",
+        "main",
+        "fs_main",
+        "vs_main",
+        "gl_FragColor",
+        "gl_FragCoord",
+    ];
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    if !chars.all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    !RESERVED.contains(&name)
+}
+
+fn param_slot_expr(idx: usize) -> String {
+    let slot = idx / 4;
+    let lane = match idx % 4 {
+        0 => "x",
+        1 => "y",
+        2 => "z",
+        _ => "w",
+    };
+    format!("u.params[{slot}].{lane}")
+}
+
+fn json_vec_elem_f32(val: Option<&serde_json::Value>, i: usize, fallback: f32) -> f32 {
+    val.and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(i))
+        .and_then(|x| x.as_f64())
+        .map(|f| f as f32)
+        .filter(|f| f.is_finite())
+        .unwrap_or(fallback)
+}
+
 /// Convert ISF `INPUTS` into Visual Forge's `VisualManifest` + GLSL accessor macros.
-fn build_manifest_and_input_decls(meta: &IsfMetadata) -> (VisualManifest, String) {
+fn build_manifest_and_input_decls(meta: &IsfMetadata) -> Result<(VisualManifest, String)> {
     let mut params = Vec::new();
     let mut decls = String::new();
 
     for inp in &meta.inputs {
+        if !is_valid_isf_input_identifier(&inp.name) {
+            bail!(
+                "invalid or reserved ISF INPUTS identifier '{}': must be a clean ASCII identifier",
+                inp.name
+            );
+        }
         if params.len() >= 16 {
             break;
         }
-        let idx = params.len();
-        let slot = idx / 4;
-        let lane = match idx % 4 {
-            0 => "x",
-            1 => "y",
-            2 => "z",
-            _ => "w",
-        };
         let label = inp.label.clone().unwrap_or_else(|| inp.name.clone());
         match inp.kind.to_ascii_lowercase().as_str() {
             "float" | "long" => {
-                let min = inp.min.as_ref().and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                let max = inp.max.as_ref().and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+                let idx = params.len();
+                let min = inp
+                    .min
+                    .as_ref()
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f as f32)
+                    .filter(|f| f.is_finite())
+                    .unwrap_or(0.0);
+                let max = inp
+                    .max
+                    .as_ref()
+                    .and_then(|v| v.as_f64())
+                    .map(|f| f as f32)
+                    .filter(|f| f.is_finite())
+                    .unwrap_or(1.0);
                 let default = inp
                     .default
                     .as_ref()
                     .and_then(|v| v.as_f64())
-                    .unwrap_or(f64::from((min + max) * 0.5)) as f32;
+                    .map(|f| f as f32)
+                    .filter(|f| f.is_finite())
+                    .unwrap_or((min + max) * 0.5);
                 params.push(VisualParamSpec {
                     name: inp.name.clone(),
                     label,
@@ -120,11 +194,13 @@ fn build_manifest_and_input_decls(meta: &IsfMetadata) -> (VisualManifest, String
                     default,
                 });
                 decls.push_str(&format!(
-                    "#define {} (u.params[{}].{})\n",
-                    inp.name, slot, lane
+                    "#define {} ({})\n",
+                    inp.name,
+                    param_slot_expr(idx)
                 ));
             }
             "bool" | "event" => {
+                let idx = params.len();
                 let default = if inp
                     .default
                     .as_ref()
@@ -144,9 +220,78 @@ fn build_manifest_and_input_decls(meta: &IsfMetadata) -> (VisualManifest, String
                     default,
                 });
                 decls.push_str(&format!(
-                    "#define {} (u.params[{}].{} > 0.5)\n",
-                    inp.name, slot, lane
+                    "#define {} ({} > 0.5)\n",
+                    inp.name,
+                    param_slot_expr(idx)
                 ));
+            }
+            "point2d" => {
+                if params.len() + 2 <= 16 {
+                    let i0 = params.len();
+                    let i1 = i0 + 1;
+                    let min_x = json_vec_elem_f32(inp.min.as_ref(), 0, 0.0);
+                    let min_y = json_vec_elem_f32(inp.min.as_ref(), 1, 0.0);
+                    let max_x = json_vec_elem_f32(inp.max.as_ref(), 0, 1.0);
+                    let max_y = json_vec_elem_f32(inp.max.as_ref(), 1, 1.0);
+                    let def_x = json_vec_elem_f32(inp.default.as_ref(), 0, (min_x + max_x) * 0.5);
+                    let def_y = json_vec_elem_f32(inp.default.as_ref(), 1, (min_y + max_y) * 0.5);
+                    params.push(VisualParamSpec {
+                        name: format!("{}_x", inp.name),
+                        label: format!("{label} X"),
+                        kind: VisualParamKind::Float,
+                        min: min_x,
+                        max: max_x,
+                        default: def_x,
+                    });
+                    params.push(VisualParamSpec {
+                        name: format!("{}_y", inp.name),
+                        label: format!("{label} Y"),
+                        kind: VisualParamKind::Float,
+                        min: min_y,
+                        max: max_y,
+                        default: def_y,
+                    });
+                    decls.push_str(&format!(
+                        "#define {} (vec2({}, {}))\n",
+                        inp.name,
+                        param_slot_expr(i0),
+                        param_slot_expr(i1)
+                    ));
+                } else {
+                    decls.push_str(&format!("#define {} (vec2(0.5, 0.5))\n", inp.name));
+                }
+            }
+            "color" => {
+                if params.len() + 4 <= 16 {
+                    let base = params.len();
+                    let comps = [
+                        ("r", "R", 1.0),
+                        ("g", "G", 1.0),
+                        ("b", "B", 1.0),
+                        ("a", "A", 1.0),
+                    ];
+                    for (ci, (suf, clabel, fb)) in comps.into_iter().enumerate() {
+                        let def_c = json_vec_elem_f32(inp.default.as_ref(), ci, fb).clamp(0.0, 1.0);
+                        params.push(VisualParamSpec {
+                            name: format!("{}_{suf}", inp.name),
+                            label: format!("{label} {clabel}"),
+                            kind: VisualParamKind::Float,
+                            min: 0.0,
+                            max: 1.0,
+                            default: def_c,
+                        });
+                    }
+                    decls.push_str(&format!(
+                        "#define {} (vec4({}, {}, {}, {}))\n",
+                        inp.name,
+                        param_slot_expr(base),
+                        param_slot_expr(base + 1),
+                        param_slot_expr(base + 2),
+                        param_slot_expr(base + 3)
+                    ));
+                } else {
+                    decls.push_str(&format!("#define {} (vec4(1.0))\n", inp.name));
+                }
             }
             _ => {
                 // Skip non-scalar image inputs cleanly (audio/feedback bound via prev_frame)
@@ -154,14 +299,14 @@ fn build_manifest_and_input_decls(meta: &IsfMetadata) -> (VisualManifest, String
         }
     }
 
-    (VisualManifest { params }, decls)
+    Ok((VisualManifest { params }, decls))
 }
 
 /// Transpile an ISF v2.0 `.fs` shader string directly into native Visual Forge WGSL
 /// using `naga 30` (`glsl-in` -> validator -> `wgsl-out`)!
 pub fn transpile_isf_to_wgsl(isf_source: &str) -> Result<IsfTranspileResult> {
     let (meta, raw_body) = parse_isf_header(isf_source)?;
-    let (manifest, input_decls) = build_manifest_and_input_decls(&meta);
+    let (manifest, input_decls) = build_manifest_and_input_decls(&meta)?;
 
     let persistent_passes = meta
         .passes
@@ -183,9 +328,12 @@ pub fn transpile_isf_to_wgsl(isf_source: &str) -> Result<IsfTranspileResult> {
 
     // Wrap user ISF body inside a clean GLSL 450 fragment shader matching our exact
     // `FrameUniforms` (`@group(0) @binding(0)`) + `prev_frame` (`@binding(1)`) + `prev_sampler` (`@binding(2)`).
+    // ISF v2.0 specifies bottom-left `isf_FragNormCoord` (`y=0` bottom, `y=1` top), whereas `wgpu`
+    // textures are top-left (`y=0` top); we map both `isf_FragNormCoord` and `IMG_NORM_PIXEL`
+    // consistently so ISF shaders render right-side-up without vertical feedback drift!
     let glsl_450 = format!(
         r#"#version 450
-layout(location = 0) in vec2 isf_FragNormCoord;
+layout(location = 0) in vec2 vf_wgpu_uv;
 layout(location = 0) out vec4 vf_frag_out;
 
 layout(set = 0, binding = 0) uniform FrameUniforms {{
@@ -200,6 +348,7 @@ layout(set = 0, binding = 0) uniform FrameUniforms {{
 layout(set = 0, binding = 1) uniform texture2D prev_frame;
 layout(set = 0, binding = 2) uniform sampler prev_sampler;
 
+#define isf_FragNormCoord (vec2(vf_wgpu_uv.x, 1.0 - vf_wgpu_uv.y))
 #define TIME (u.time_beat_bpm_gain.x)
 #define BEAT (u.time_beat_bpm_gain.y)
 #define BPM (u.time_beat_bpm_gain.z)
@@ -211,8 +360,8 @@ layout(set = 0, binding = 2) uniform sampler prev_sampler;
 #define AUDIO_MID (u.bands_0_3.w)
 #define AUDIO_PRESENCE (u.bands_4_6_peak.y)
 #define AUDIO_AIR (u.bands_4_6_peak.z)
-#define IMG_NORM_PIXEL(img, uv) texture(sampler2D(prev_frame, prev_sampler), clamp((uv), vec2(0.0), vec2(1.0)))
-#define IMG_THIS_NORM_PIXEL(img) texture(sampler2D(prev_frame, prev_sampler), clamp(isf_FragNormCoord, vec2(0.0), vec2(1.0)))
+#define IMG_NORM_PIXEL(img, uv) texture(sampler2D(prev_frame, prev_sampler), clamp(vec2((uv).x, 1.0 - (uv).y), vec2(0.0), vec2(1.0)))
+#define IMG_THIS_NORM_PIXEL(img) texture(sampler2D(prev_frame, prev_sampler), clamp(vf_wgpu_uv, vec2(0.0), vec2(1.0)))
 {input_decls}
 {cleaned_body}
 "#
@@ -316,7 +465,7 @@ pub fn list_builtin_isf_shaders() -> Vec<BuiltinIsfShader> {
         .into_iter()
         .filter_map(|(id, name, src)| {
             let (meta, _) = parse_isf_header(src).ok()?;
-            let (manifest, _) = build_manifest_and_input_decls(&meta);
+            let (manifest, _) = build_manifest_and_input_decls(&meta).ok()?;
             Some(BuiltinIsfShader {
                 id: id.to_string(),
                 name: name.to_string(),

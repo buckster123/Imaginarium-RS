@@ -32,7 +32,10 @@ pub use validator::{
     WgslValidationResult,
 };
 pub use vector_overlay::VelloOverlayCompositor;
-pub use vision::{analyze_rgba_frame, encode_rgba_png, measure_safety_luma_red, VisionTelemetry};
+pub use vision::{
+    analyze_rgba_frame, encode_rgba_png, measure_safety_luma_red, measure_safety_tiles_4x4,
+    VisionTelemetry,
+};
 
 #[cfg(test)]
 mod tests {
@@ -87,11 +90,97 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let res = validate_wgsl(broken, "fs_main");
         assert!(!res.compiled);
         assert_eq!(res.diagnostics.len(), 1);
-        assert!(
-            res.diagnostics[0].line >= 4 && res.diagnostics[0].line <= 6,
-            "expected user line ~5, got {:?}",
+        assert_eq!(
+            res.diagnostics[0].line, 5,
+            "expected exact user line 5, got {:?}",
             res.diagnostics[0]
         );
+    }
+
+    #[test]
+    fn post_compositor_bt1702_clamps_rogue_shader_ignoring_u_gain_and_isf_rejects_macro_injection()
+    {
+        // 1. Rogue shader ignores `u_gain()` completely and strobes full-white <-> black on every frame!
+        let rogue_wgsl = r#"
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let phase = floor(u_time() * 24.0);
+    let flash = select(0.0, 1.0, (i32(phase) % 2) == 0);
+    return vec4<f32>(flash, flash, flash, 1.0);
+}
+"#;
+        let mut proj = VisualProject::new("Rogue Strobe Test", (128, 72), 24, 1);
+        visual_core::apply_visual_command(
+            &mut proj,
+            visual_core::Actor::Agent,
+            &VisualCommand::UpsertLayer {
+                layer: visual_core::VisualLayer {
+                    id: "rogue".into(),
+                    name: "Rogue Strobe".into(),
+                    enabled: true,
+                    opacity: 1.0,
+                    blend_mode: visual_core::BlendMode::Normal,
+                    camera: Default::default(),
+                    source: LayerSource::LiveWgsl {
+                        code: rogue_wgsl.into(),
+                        entry_point: "fs_main".into(),
+                        uniforms: Default::default(),
+                        feedback_taps: 0,
+                    },
+                    manifest: Default::default(),
+                },
+            },
+        );
+        let tf = LiveTelemetryFrame {
+            project_id: "rogue".into(),
+            beat_pos: 1.0,
+            bpm: 120.0,
+            master_peak_db: [-6.0, -6.0],
+            master_bands_7: [0.5; 7],
+            track_envelopes: Default::default(),
+            synth_probes: Default::default(),
+            lookahead: None,
+        };
+        let cap = HeadlessVisualRenderer::with_shared(|renderer| {
+            // Capture on an even frame (`2.0 * 24 = 48`) where raw rogue shader outputs pure 1.0 white!
+            renderer.capture_frame(&proj, 2.0, &tf, Some(128), Some(72))
+        })
+        .expect("rogue strobe capture");
+        assert!(
+            cap.safety.clamped,
+            "BT.1702 governor must detect 12 Hz strobe"
+        );
+        assert!(
+            cap.safety.exposure_gain < 0.75,
+            "exposure_gain should damp below 0.75, got {}",
+            cap.safety.exposure_gain
+        );
+        assert!(
+            cap.telemetry.mean_relative_luminance < 0.75,
+            "post-compositor framebuffer must physically damp pure-white strobe, got luma={}",
+            cap.telemetry.mean_relative_luminance
+        );
+
+        // 2. ISF macro injection (`NAME: "foo) ...\n#define ..."`) must fail closed, while color/point2d succeed!
+        let bad_isf = r#"/*{
+            "INPUTS": [{ "NAME": "TIME", "TYPE": "float", "DEFAULT": 1.0 }]
+        }*/
+        void main() { gl_FragColor = vec4(1.0); }"#;
+        assert!(transpile_isf_to_wgsl(bad_isf).is_err());
+
+        let rich_isf = r#"/*{
+            "INPUTS": [
+                { "NAME": "tint", "TYPE": "color", "DEFAULT": [0.9, 0.5, 0.2, 1.0] },
+                { "NAME": "center", "TYPE": "point2d", "DEFAULT": [0.5, 0.5], "MIN": [0.0, 0.0], "MAX": [1.0, 1.0] }
+            ]
+        }*/
+        void main() {
+            float d = length(isf_FragNormCoord - center);
+            gl_FragColor = vec4(tint.rgb * (1.0 - d), 1.0);
+        }"#;
+        let tr = transpile_isf_to_wgsl(rich_isf).expect("ISF color + point2d transpile");
+        assert_eq!(tr.manifest.params.len(), 6);
+        assert!(validate_wgsl(&tr.wgsl, "fs_main").compiled);
     }
 
     #[test]

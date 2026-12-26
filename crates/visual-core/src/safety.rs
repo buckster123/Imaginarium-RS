@@ -55,9 +55,21 @@ impl PhotosensitivityPolicy {
     /// Clamp any user/agent policy mutation so it can never bypass ITU-R BT.1702 ceilings.
     pub fn enforce_safe_bounds(&mut self) {
         self.max_flashes_per_sec = self.max_flashes_per_sec.clamp(1, 2);
-        self.min_luma_flash_delta = self.min_luma_flash_delta.clamp(0.05, 0.10);
-        self.min_red_flash_delta = self.min_red_flash_delta.clamp(0.10, 0.20);
-        self.clamp_floor_gain = self.clamp_floor_gain.clamp(0.15, 0.65);
+        self.min_luma_flash_delta = if self.min_luma_flash_delta.is_finite() {
+            self.min_luma_flash_delta.clamp(0.05, 0.10)
+        } else {
+            default_luma_delta()
+        };
+        self.min_red_flash_delta = if self.min_red_flash_delta.is_finite() {
+            self.min_red_flash_delta.clamp(0.10, 0.20)
+        } else {
+            default_red_delta()
+        };
+        self.clamp_floor_gain = if self.clamp_floor_gain.is_finite() {
+            self.clamp_floor_gain.clamp(0.15, 0.65)
+        } else {
+            default_min_gain()
+        };
     }
 }
 
@@ -72,15 +84,85 @@ pub struct SafetyDecision {
     pub red_flashes_1s: u8,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct TurningPointTracker {
+    anchor: Option<f32>,
+    extremum: f32,
+    dir: i8,
+}
+
+impl TurningPointTracker {
+    /// Returns `true` when `val` completes an opposing reversal >= `threshold`
+    /// (with the darker side `< max_dark` for general luminance flashes).
+    fn observe(&mut self, val: f32, threshold: f32, max_dark: f32) -> bool {
+        let Some(anchor) = self.anchor else {
+            self.anchor = Some(val);
+            self.extremum = val;
+            self.dir = 0;
+            return false;
+        };
+        if self.dir == 0 {
+            let delta = val - anchor;
+            if delta.abs() >= threshold && val.min(anchor) < max_dark {
+                self.dir = if delta > 0.0 { 1 } else { -1 };
+                self.extremum = val;
+            }
+            return false;
+        }
+        if self.dir > 0 {
+            if val > self.extremum {
+                self.extremum = val;
+                false
+            } else if (self.extremum - val) >= threshold && val < max_dark {
+                self.dir = -1;
+                self.anchor = Some(self.extremum);
+                self.extremum = val;
+                true
+            } else {
+                false
+            }
+        } else if val < self.extremum {
+            self.extremum = val;
+            false
+        } else if (val - self.extremum) >= threshold && self.extremum < max_dark {
+            self.dir = 1;
+            self.anchor = Some(self.extremum);
+            self.extremum = val;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Apply post-compositor exposure damping directly onto an RGBA8 framebuffer
+/// so shaders and vector overlays that ignore `u_gain()` are still physically clamped.
+pub fn apply_post_compositor_gain_rgba(rgba: &mut [u8], exposure_gain: f32) {
+    let g = if exposure_gain.is_finite() {
+        exposure_gain.clamp(0.0, 1.0)
+    } else {
+        0.35
+    };
+    if g >= 0.999 {
+        return;
+    }
+    let scale = (g * 256.0).round() as u32;
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = ((u32::from(px[0]) * scale) >> 8).min(255) as u8;
+        px[1] = ((u32::from(px[1]) * scale) >> 8).min(255) as u8;
+        px[2] = ((u32::from(px[2]) * scale) >> 8).min(255) as u8;
+    }
+}
+
 /// Rolling 1.0-second ITU-R BT.1702 / WCAG 2.3.1 flash detector & smooth exposure damper.
+/// Tracks turning-point extrema across 16 spatial tiles (`4x4`) so neither multi-frame
+/// 3.5-4 Hz sine/triangle ramps nor localized partial-screen strobes can slip past!
 #[derive(Debug, Clone)]
 pub struct PhotosensitivityGovernor {
     policy: PhotosensitivityPolicy,
     now_s: f64,
-    prev_luma: Option<f32>,
-    prev_luma_dir: i8,
-    prev_red: Option<f32>,
-    prev_red_dir: i8,
+    luma_tiles: [TurningPointTracker; 16],
+    red_tiles: [TurningPointTracker; 16],
     general_flash_times: VecDeque<f64>,
     red_flash_times: VecDeque<f64>,
     current_gain: f32,
@@ -93,10 +175,8 @@ impl PhotosensitivityGovernor {
         Self {
             policy,
             now_s: 0.0,
-            prev_luma: None,
-            prev_luma_dir: 0,
-            prev_red: None,
-            prev_red_dir: 0,
+            luma_tiles: [TurningPointTracker::default(); 16],
+            red_tiles: [TurningPointTracker::default(); 16],
             general_flash_times: VecDeque::new(),
             red_flash_times: VecDeque::new(),
             current_gain: 1.0,
@@ -108,13 +188,37 @@ impl PhotosensitivityGovernor {
         &self.policy
     }
 
-    /// Evaluate one candidate frame's mean relative luminance (`0..=1`) and saturated-red
-    /// energy (`0..=1`, e.g. `max(0, R - max(G, B))`) advancing time by `dt_s`.
+    /// Evaluate one candidate frame's whole-frame mean relative luminance (`0..=1`) and
+    /// saturated-red energy (`0..=1`), delegating to uniform 16-tile evaluation.
     pub fn step(&mut self, mean_rel_luma: f32, red_sat_energy: f32, dt_s: f64) -> SafetyDecision {
-        let dt = dt_s.max(1.0 / 240.0);
+        let l = if mean_rel_luma.is_finite() {
+            mean_rel_luma.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let r = if red_sat_energy.is_finite() {
+            red_sat_energy.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        self.step_tiles(&[l; 16], &[r; 16], dt_s)
+    }
+
+    /// Evaluate a `4x4` spatial grid of tile luminances and saturated-red energies.
+    /// Any tile completing an opposing flash reversal records at most one frame flash timestamp.
+    pub fn step_tiles(
+        &mut self,
+        tile_lumas: &[f32; 16],
+        tile_reds: &[f32; 16],
+        dt_s: f64,
+    ) -> SafetyDecision {
+        let dt = if dt_s.is_finite() {
+            dt_s.clamp(1.0 / 240.0, 1.0)
+        } else {
+            1.0 / 60.0
+        };
         self.now_s += dt;
 
-        // Evict timestamps older than 1.0s
         let cutoff = self.now_s - 1.0;
         while self
             .general_flash_times
@@ -127,35 +231,32 @@ impl PhotosensitivityGovernor {
             self.red_flash_times.pop_front();
         }
 
-        let luma = mean_rel_luma.clamp(0.0, 1.0);
-        let red = red_sat_energy.clamp(0.0, 1.0);
-
-        // ITU-R BT.1702 general flash: opposing luminance transition >= threshold with darker < 0.80
-        if let Some(prev) = self.prev_luma {
-            let delta = luma - prev;
-            let darker = luma.min(prev);
-            if delta.abs() >= self.policy.min_luma_flash_delta && darker < 0.80 {
-                let dir = if delta > 0.0 { 1 } else { -1 };
-                if self.prev_luma_dir != 0 && dir != self.prev_luma_dir {
-                    self.general_flash_times.push_back(self.now_s);
-                }
-                self.prev_luma_dir = dir;
+        let mut any_luma_flash = false;
+        let mut any_red_flash = false;
+        for i in 0..16 {
+            let l = if tile_lumas[i].is_finite() {
+                tile_lumas[i].clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let r = if tile_reds[i].is_finite() {
+                tile_reds[i].clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if self.luma_tiles[i].observe(l, self.policy.min_luma_flash_delta, 0.80) {
+                any_luma_flash = true;
+            }
+            if self.red_tiles[i].observe(r, self.policy.min_red_flash_delta, 1.01) {
+                any_red_flash = true;
             }
         }
-        self.prev_luma = Some(luma);
-
-        // Saturated red flash
-        if let Some(prev_r) = self.prev_red {
-            let dr = red - prev_r;
-            if dr.abs() >= self.policy.min_red_flash_delta {
-                let dir = if dr > 0.0 { 1 } else { -1 };
-                if self.prev_red_dir != 0 && dir != self.prev_red_dir {
-                    self.red_flash_times.push_back(self.now_s);
-                }
-                self.prev_red_dir = dir;
-            }
+        if any_luma_flash {
+            self.general_flash_times.push_back(self.now_s);
         }
-        self.prev_red = Some(red);
+        if any_red_flash {
+            self.red_flash_times.push_back(self.now_s);
+        }
 
         let g_count = self.general_flash_times.len().min(u8::MAX as usize) as u8;
         let r_count = self.red_flash_times.len().min(u8::MAX as usize) as u8;
@@ -164,10 +265,8 @@ impl PhotosensitivityGovernor {
 
         if over_limit {
             self.total_clamps += 1;
-            // Fast protective attenuation toward clamp_floor_gain
             self.current_gain = (self.current_gain * 0.65).max(self.policy.clamp_floor_gain);
         } else {
-            // Smooth non-flashing recovery (~0.6s)
             let alpha = (dt as f32 / 0.6).clamp(0.0, 1.0);
             self.current_gain = (self.current_gain + (1.0 - self.current_gain) * alpha).min(1.0);
         }

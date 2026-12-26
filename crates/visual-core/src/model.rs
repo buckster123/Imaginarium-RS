@@ -24,9 +24,21 @@ pub enum VisualValue {
 impl VisualValue {
     pub fn as_f32(&self) -> Option<f32> {
         match self {
-            Self::Float(v) => Some(*v),
+            Self::Float(v) if v.is_finite() => Some(*v),
+            Self::Float(_) => None,
             Self::Bool(b) => Some(if *b { 1.0 } else { 0.0 }),
             _ => None,
+        }
+    }
+
+    /// True if all numeric components inside this `VisualValue` are finite (never `NaN`/`Inf`).
+    pub fn is_finite_value(&self) -> bool {
+        match self {
+            Self::Bool(_) | Self::Text(_) => true,
+            Self::Float(v) => v.is_finite(),
+            Self::Vec2(a) => a.iter().all(|v| v.is_finite()),
+            Self::Vec3(a) => a.iter().all(|v| v.is_finite()),
+            Self::Vec4(a) => a.iter().all(|v| v.is_finite()),
         }
     }
 }

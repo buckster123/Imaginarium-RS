@@ -15,7 +15,10 @@ pub use model::{
     MacroCue, MappingCurve, SignalBinding, SignalBindingEvaluator, VectorNode, VisualDuplexEvent,
     VisualLayer, VisualManifest, VisualParamKind, VisualParamSpec, VisualProject, VisualValue,
 };
-pub use safety::{PhotosensitivityGovernor, PhotosensitivityPolicy, SafetyDecision};
+pub use safety::{
+    apply_post_compositor_gain_rgba, PhotosensitivityGovernor, PhotosensitivityPolicy,
+    SafetyDecision,
+};
 pub use store::{VisualCheckpointMeta, VisualForgeStore};
 pub use wgsl_params::extract_wgsl_manifest;
 
@@ -122,6 +125,28 @@ fn fs_main() -> vec4<f32> { return vec4<f32>(0.0); }
             "12 Hz strobe must trigger ITU-R BT.1702 clamp"
         );
         assert!(gov.total_clamps > 0);
+
+        // Multi-frame 4 Hz sine/triangle ramp at 120 fps (0.05 <-> 0.95 over 15 frames = 0.06/frame)
+        // previously evaded t vs t-1 delta checks; turning-point extrema must catch it!
+        let mut ramp_gov = PhotosensitivityGovernor::new(PhotosensitivityPolicy::default());
+        let dt_120 = 1.0 / 120.0;
+        let mut ramp_clamped = false;
+        for f in 0..120 {
+            let phase = (f as f32 / 120.0) * 4.0 * std::f32::consts::TAU;
+            let luma = 0.50 + 0.45 * phase.sin();
+            let dec = ramp_gov.step(luma, 0.0, dt_120);
+            if dec.clamped {
+                ramp_clamped = true;
+            }
+        }
+        assert!(
+            ramp_clamped,
+            "4 Hz 120fps multi-frame sine strobe must trigger turning-point BT.1702 clamp"
+        );
+
+        // NaN input must be sanitized and never blind subsequent checks.
+        let _ = ramp_gov.step(f32::NAN, f32::NAN, dt_120);
+        assert!(ramp_gov.step(0.5, 0.0, dt_120).exposure_gain.is_finite());
     }
 
     #[test]

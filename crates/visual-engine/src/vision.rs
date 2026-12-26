@@ -21,6 +21,52 @@ pub struct VisionTelemetry {
     pub gpu_frame_ms: f32,
 }
 
+/// Fast `4x4` spatial-tile luminance + saturated-red measurement used by
+/// `PhotosensitivityGovernor::step_tiles` on every rendered frame so localized
+/// partial-screen strobes (>= 1/16th screen area) cannot bypass whole-frame averaging.
+pub fn measure_safety_tiles_4x4(rgba: &[u8], width: u32, height: u32) -> ([f32; 16], [f32; 16]) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return ([0.0; 16], [0.0; 16]);
+    }
+    let step = (w.min(h) / 96).max(1);
+    let mut luma_acc = [0.0f64; 16];
+    let mut red_acc = [0.0f64; 16];
+    let mut counts = [0u64; 16];
+
+    let mut y = 0;
+    while y < h {
+        let ty = ((y * 4) / h).min(3);
+        let mut x = 0;
+        while x < w {
+            let tx = ((x * 4) / w).min(3);
+            let tile = ty * 4 + tx;
+            let idx = (y * w + x) * 4;
+            let r = rgba[idx] as f32 / 255.0;
+            let g = rgba[idx + 1] as f32 / 255.0;
+            let b = rgba[idx + 2] as f32 / 255.0;
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            let red_sat = (r - g.max(b)).max(0.0);
+            luma_acc[tile] += f64::from(luma);
+            red_acc[tile] += f64::from(red_sat);
+            counts[tile] += 1;
+            x += step;
+        }
+        y += step;
+    }
+
+    let mut lumas = [0.0f32; 16];
+    let mut reds = [0.0f32; 16];
+    for i in 0..16 {
+        if counts[i] > 0 {
+            lumas[i] = (luma_acc[i] / counts[i] as f64) as f32;
+            reds[i] = (red_acc[i] / counts[i] as f64) as f32;
+        }
+    }
+    (lumas, reds)
+}
+
 /// Fast per-frame luminance + saturated-red measurement used by `PhotosensitivityGovernor`
 /// on every rendered video frame (sub-millisecond strided sampling on 1080p!).
 pub fn measure_safety_luma_red(rgba: &[u8], width: u32, height: u32) -> (f32, f32) {
