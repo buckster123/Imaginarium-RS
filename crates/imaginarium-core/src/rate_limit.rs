@@ -36,6 +36,9 @@ pub fn is_paid_upstream(method: &str, path: &str) -> bool {
             | "/v1/videos/generations"
             | "/v1/videos/edits"
             | "/v1/videos/extensions"
+            | "/v1/audio/speech"
+            | "/v1/audio/music"
+            | "/v1/audio/sfx"
     )
 }
 

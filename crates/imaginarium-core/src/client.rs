@@ -229,22 +229,13 @@ impl ImagineClient {
         Ok(())
     }
 
-    fn check_spend(&self, store: Option<&JobStore>, this_job_usd: f64) -> Result<()> {
-        let spent_today = if self.limits.max_usd_per_day.is_some() {
-            if let Some(s) = store {
-                let start = Utc::now()
-                    .date_naive()
-                    .and_hms_opt(0, 0, 0)
-                    .map(|t| t.and_utc())
-                    .unwrap_or_else(Utc::now);
-                s.estimated_spend_since(start)?
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        };
-        self.limits.check(this_job_usd, spent_today)
+    fn reserve_spend_job(
+        &self,
+        store: Option<&JobStore>,
+        job: &mut JobResult,
+        this_job_usd: f64,
+    ) -> Result<()> {
+        jobs::check_or_reserve_spend(store, &self.limits, job, this_job_usd)
     }
 
     pub(crate) fn auth_headers(&self) -> Result<HeaderMap> {
@@ -389,16 +380,13 @@ impl ImagineClient {
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
         let mut job = jobs::pending_job(
             JobMode::ImageGenerate,
             req.model.as_str(),
             Some(req.prompt.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let mut payload = json!({
             "model": req.model.as_str(),
@@ -488,7 +476,6 @@ impl ImagineClient {
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::ImageEdit,
@@ -496,9 +483,7 @@ impl ImagineClient {
             Some(req.prompt.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let mut payload = json!({
             "model": req.model.as_str(),
@@ -740,25 +725,24 @@ impl ImagineClient {
         let duration = req.duration.unwrap_or(8).clamp(1, 15);
         let cost = estimate::estimate_video(model, duration, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
         let prompt = req.prompt.clone().unwrap_or_default();
         let mut job =
             jobs::pending_job(JobMode::VideoGenerate, model.as_str(), Some(prompt.clone()));
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
-        let payload = self
+        let payload = match self
             .build_video_generate_payload(&req, model, duration, &prompt)
-            .await?;
-
-        let request_id = self
-            .submit_video("generations", payload)
             .await
-            .inspect_err(|e| {
-                let _ = self.mark_failed(&job, store, e);
-            })?;
+        {
+            Ok(p) => p,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
+
+        let request_id = match self.submit_video("generations", payload).await {
+            Ok(id) => id,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         job.upstream_request_id = Some(request_id.clone());
         if let Some(s) = store {
             s.upsert_result(&job)?;
@@ -797,16 +781,16 @@ impl ImagineClient {
         // Edit duration unknown; rough mid estimate 6s. No res on the request — assume 720p.
         let cost = estimate::estimate_video(model, 6, Some("720p"));
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job =
             jobs::pending_job(JobMode::VideoEdit, model.as_str(), Some(req.prompt.clone()));
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
-        let video_field = self.media_ref_to_video_field(&req.video).await?;
+        let video_field = match self.media_ref_to_video_field(&req.video).await {
+            Ok(v) => v,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let mut payload = json!({
             "model": model.as_str(),
             "prompt": req.prompt,
@@ -819,9 +803,10 @@ impl ImagineClient {
                 .insert("storage_options".into(), storage);
         }
 
-        let request_id = self.submit_video("edits", payload).await.inspect_err(|e| {
-            let _ = self.mark_failed(&job, store, e);
-        })?;
+        let request_id = match self.submit_video("edits", payload).await {
+            Ok(id) => id,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         job.upstream_request_id = Some(request_id.clone());
         if let Some(s) = store {
             s.upsert_result(&job)?;
@@ -860,7 +845,6 @@ impl ImagineClient {
         let duration = models::parse_video_extend_duration(req.duration)?;
         let cost = estimate::estimate_video(model, duration, Some("720p"));
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::VideoExtend,
@@ -868,11 +852,12 @@ impl ImagineClient {
             Some(req.prompt.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
-        let video_field = self.media_ref_to_video_field(&req.video).await?;
+        let video_field = match self.media_ref_to_video_field(&req.video).await {
+            Ok(v) => v,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let mut payload = json!({
             "model": model.as_str(),
             "prompt": req.prompt,
@@ -886,12 +871,10 @@ impl ImagineClient {
                 .insert("storage_options".into(), storage);
         }
 
-        let request_id = self
-            .submit_video("extensions", payload)
-            .await
-            .inspect_err(|e| {
-                let _ = self.mark_failed(&job, store, e);
-            })?;
+        let request_id = match self.submit_video("extensions", payload).await {
+            Ok(id) => id,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         job.upstream_request_id = Some(request_id.clone());
         if let Some(s) = store {
             s.upsert_result(&job)?;
@@ -1065,8 +1048,26 @@ impl ImagineClient {
         let deadline = std::time::Instant::now() + self.poll_timeout;
         #[allow(unused_assignments)]
         let mut last_status = String::from("pending");
+        let mut transient_failures = 0u32;
         loop {
-            let body = self.poll_video_once(request_id).await?;
+            let body = match self.poll_video_once(request_id).await {
+                Ok(b) => {
+                    transient_failures = 0;
+                    b
+                }
+                Err(e) if e.is_transient_poll() && transient_failures < 3 => {
+                    transient_failures += 1;
+                    tracing::warn!(
+                        %request_id,
+                        attempt = transient_failures,
+                        error = %e,
+                        "transient xAI video poll failure; retrying"
+                    );
+                    tokio::time::sleep(self.poll_interval).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             last_status = body
                 .get("status")
                 .and_then(|v| v.as_str())
@@ -1444,19 +1445,6 @@ impl ImagineClient {
             let _ = s.upsert_result(&job);
         }
         Err(err)
-    }
-
-    fn mark_failed(&self, job: &JobResult, store: Option<&JobStore>, err: &Error) -> Result<()> {
-        let mut j = job.clone();
-        j.ok = false;
-        j.status = JobStatus::Failed;
-        j.error = Some(err.to_string());
-        j.error_type = Some("upstream".into());
-        j.completed_at = Some(Utc::now());
-        if let Some(s) = store {
-            s.upsert_result(&j)?;
-        }
-        Ok(())
     }
 }
 

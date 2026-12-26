@@ -25,7 +25,7 @@ use crate::estimate::estimate_speech;
 use crate::jobs::JobStore;
 use crate::library::{self, Library};
 use crate::models::{ModelId, ProviderId};
-use crate::types::{Asset, AssetId, AssetKind, JobId, JobMode, JobResult, JobStatus, UsageInfo};
+use crate::types::{Asset, AssetId, AssetKind, JobMode, JobResult, JobStatus, UsageInfo};
 
 /// Maximum text length per single TTS request (chars).
 pub const MAX_SPEECH_CHARS: usize = 8_000;
@@ -263,6 +263,7 @@ pub async fn speech_generate(
             req.model.as_str()
         )));
     }
+    cfg.limits.check_model_license(req.model)?;
     let text = req.text.trim();
     if text.is_empty() {
         return Err(Error::invalid_mode("speech text must not be empty"));
@@ -274,147 +275,12 @@ pub async fn speech_generate(
     }
 
     let est = estimate_speech(req.model, text.chars().count());
-    if est.estimated_usd > 0.0 {
-        let day_start = Utc::now()
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .map(|dt| dt.and_utc())
-            .unwrap_or_else(Utc::now);
-        let spent_today = store
-            .and_then(|s| s.estimated_spend_since(day_start).ok())
-            .unwrap_or(0.0);
-        cfg.limits.check(est.estimated_usd, spent_today)?;
-    }
-
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(120))
-        .user_agent(format!("imaginarium-rs/{}", crate::VERSION))
-        .build()
-        .map_err(|e| Error::other(format!("http client: {e}")))?;
-
-    let (bytes, ext): (Vec<u8>, &'static str) = match req.model.provider() {
-        ProviderId::Google => {
-            let key = cfg.resolve_google_api_key()?;
-            let url = format!(
-                "{}/models/{}:generateContent",
-                cfg.google_base_url(),
-                req.model.as_str()
-            );
-            let payload = build_google_tts_payload(&req);
-            let resp = http
-                .post(&url)
-                .header("x-goog-api-key", key)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| Error::other(format!("Google TTS request: {e}")))?;
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .map_err(|e| Error::other(format!("Google TTS body: {e}")))?;
-            if !status.is_success() {
-                return Err(Error::Upstream {
-                    status: status.as_u16(),
-                    body: body.chars().take(600).collect(),
-                });
-            }
-            let doc: Value = serde_json::from_str(&body)
-                .map_err(|e| Error::other(format!("Google TTS JSON: {e}")))?;
-            extract_google_audio(&doc)?
-        }
-        ProviderId::Xai => {
-            let key = cfg.resolve_api_key()?;
-            let url = format!("{}/tts", cfg.base_url());
-            let payload = build_xai_tts_payload(&req);
-            let resp = http
-                .post(&url)
-                .bearer_auth(key)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| Error::other(format!("xAI TTS request: {e}")))?;
-            let status = resp.status();
-            let ct = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let raw = resp
-                .bytes()
-                .await
-                .map_err(|e| Error::other(format!("xAI TTS bytes: {e}")))?;
-            if !status.is_success() {
-                let err_txt = String::from_utf8_lossy(&raw).chars().take(600).collect();
-                return Err(Error::Upstream {
-                    status: status.as_u16(),
-                    body: err_txt,
-                });
-            }
-            if raw.is_empty() {
-                return Err(Error::other("xAI TTS returned empty audio"));
-            }
-            let ext = if raw.starts_with(b"RIFF") {
-                "wav"
-            } else if ct.contains("mpeg") || ct.contains("mp3") || raw.starts_with(b"ID3") {
-                "mp3"
-            } else {
-                "wav"
-            };
-            (raw.to_vec(), ext)
-        }
-        ProviderId::Local => {
-            let url = cfg.resolve_local_tts_url();
-            let payload = build_local_tts_payload(&req, &url, &cfg.local_tts.default_voice);
-            let resp = http
-                .post(&url)
-                .json(&payload)
-                .send()
-                .await
-                .map_err(|e| {
-                    Error::other(format!(
-                        "local TTS unreachable at {url} ({e}) — start apex-tts/Pocket-TTS or set IMAGINARIUM_LOCAL_TTS_URL"
-                    ))
-                })?;
-            let status = resp.status();
-            let ct = resp
-                .headers()
-                .get(reqwest::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let raw = resp
-                .bytes()
-                .await
-                .map_err(|e| Error::other(format!("local TTS bytes: {e}")))?;
-            if !status.is_success() {
-                let err_txt = String::from_utf8_lossy(&raw).chars().take(400).collect();
-                return Err(Error::Upstream {
-                    status: status.as_u16(),
-                    body: err_txt,
-                });
-            }
-            if raw.is_empty() {
-                return Err(Error::other("local TTS returned empty audio"));
-            }
-            let ext = if raw.starts_with(b"RIFF") {
-                "wav"
-            } else if ct.contains("mpeg") || ct.contains("mp3") || raw.starts_with(b"ID3") {
-                "mp3"
-            } else {
-                "wav"
-            };
-            (raw.to_vec(), ext)
-        }
-        ProviderId::Fal
-        | ProviderId::MinimaxOmni
-        | ProviderId::VllmOmni
-        | ProviderId::WanAnimate
-        | ProviderId::MinimaxMusic
-        | ProviderId::AceMusicFlash
-        | ProviderId::AceStep
-        | ProviderId::StableAudio => {
+    // Resolve required credentials prior to reserving spend so missing keys fail without DB side effects.
+    let resolved_key = match req.model.provider() {
+        ProviderId::Google => Some(cfg.resolve_google_api_key()?),
+        ProviderId::Xai => Some(cfg.resolve_api_key()?),
+        ProviderId::Local => None,
+        _ => {
             return Err(Error::invalid_mode(format!(
                 "{} is not a speech/TTS model",
                 req.model.as_str()
@@ -422,12 +288,184 @@ pub async fn speech_generate(
         }
     };
 
-    let job_id = JobId::new();
-    let now = Utc::now();
-    let dir = library.ensure_job_dir(&job_id)?;
+    let mut job = crate::jobs::pending_job(
+        JobMode::SpeechGenerate,
+        req.model.as_str(),
+        Some(text.to_string()),
+    );
+    job.status = JobStatus::Running;
+    crate::jobs::check_or_reserve_spend(store, &cfg.limits, &mut job, est.estimated_usd)?;
+
+    let fail_speech_job = |mut job: JobResult, err: Error| -> Result<JobResult> {
+        job.ok = false;
+        job.status = JobStatus::Failed;
+        job.error = Some(err.to_string());
+        job.error_type = Some(match &err {
+            Error::UpstreamTransport(_) => "transport".into(),
+            Error::InvalidMode(_) => "invalid_mode".into(),
+            _ => "upstream".into(),
+        });
+        job.completed_at = Some(Utc::now());
+        if let Some(db) = store {
+            let _ = db.upsert_result(&job);
+        }
+        Err(err)
+    };
+
+    let http = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .user_agent(format!("imaginarium-rs/{}", crate::VERSION))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return fail_speech_job(job, Error::other(format!("http client: {e}"))),
+    };
+
+    let synth_res: Result<(Vec<u8>, &'static str)> = async {
+        match req.model.provider() {
+            ProviderId::Google => {
+                let key = resolved_key.unwrap_or_default();
+                let url = format!(
+                    "{}/models/{}:generateContent",
+                    cfg.google_base_url(),
+                    req.model.as_str()
+                );
+                let payload = build_google_tts_payload(&req);
+                let resp = http
+                    .post(&url)
+                    .header("x-goog-api-key", key)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| Error::other(format!("Google TTS request: {e}")))?;
+                let status = resp.status();
+                let body = resp
+                    .text()
+                    .await
+                    .map_err(|e| Error::other(format!("Google TTS body: {e}")))?;
+                if !status.is_success() {
+                    return Err(Error::Upstream {
+                        status: status.as_u16(),
+                        body: body.chars().take(600).collect(),
+                    });
+                }
+                let doc: Value = serde_json::from_str(&body)
+                    .map_err(|e| Error::other(format!("Google TTS JSON: {e}")))?;
+                extract_google_audio(&doc)
+            }
+            ProviderId::Xai => {
+                let key = resolved_key.unwrap_or_default();
+                let url = format!("{}/tts", cfg.base_url());
+                let payload = build_xai_tts_payload(&req);
+                let resp = http
+                    .post(&url)
+                    .bearer_auth(key)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| Error::other(format!("xAI TTS request: {e}")))?;
+                let status = resp.status();
+                let ct = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let raw = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| Error::other(format!("xAI TTS bytes: {e}")))?;
+                if !status.is_success() {
+                    let err_txt = String::from_utf8_lossy(&raw).chars().take(600).collect();
+                    return Err(Error::Upstream {
+                        status: status.as_u16(),
+                        body: err_txt,
+                    });
+                }
+                if raw.is_empty() {
+                    return Err(Error::other("xAI TTS returned empty audio"));
+                }
+                let ext = if raw.starts_with(b"RIFF") {
+                    "wav"
+                } else if ct.contains("mpeg") || ct.contains("mp3") || raw.starts_with(b"ID3") {
+                    "mp3"
+                } else {
+                    "wav"
+                };
+                Ok((raw.to_vec(), ext))
+            }
+            ProviderId::Local => {
+                let url = cfg.resolve_local_tts_url();
+                let payload = build_local_tts_payload(&req, &url, &cfg.local_tts.default_voice);
+                let resp = http
+                    .post(&url)
+                    .json(&payload)
+                    .send()
+                    .await
+                    .map_err(|e| {
+                        Error::other(format!(
+                            "local TTS unreachable at {url} ({e}) — start apex-tts/Pocket-TTS or set IMAGINARIUM_LOCAL_TTS_URL"
+                        ))
+                    })?;
+                let status = resp.status();
+                let ct = resp
+                    .headers()
+                    .get(reqwest::header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let raw = resp
+                    .bytes()
+                    .await
+                    .map_err(|e| Error::other(format!("local TTS bytes: {e}")))?;
+                if !status.is_success() {
+                    let err_txt = String::from_utf8_lossy(&raw).chars().take(400).collect();
+                    return Err(Error::Upstream {
+                        status: status.as_u16(),
+                        body: err_txt,
+                    });
+                }
+                if raw.is_empty() {
+                    return Err(Error::other("local TTS returned empty audio"));
+                }
+                let ext = if raw.starts_with(b"RIFF") {
+                    "wav"
+                } else if ct.contains("mpeg") || ct.contains("mp3") || raw.starts_with(b"ID3") {
+                    "mp3"
+                } else {
+                    "wav"
+                };
+                Ok((raw.to_vec(), ext))
+            }
+            _ => Err(Error::invalid_mode(format!(
+                "{} is not a speech/TTS model",
+                req.model.as_str()
+            ))),
+        }
+    }
+    .await;
+
+    let (bytes, ext) = match synth_res {
+        Ok(pair) => {
+            if pair.0.is_empty() {
+                return fail_speech_job(job, Error::other("TTS provider returned 0-byte audio"));
+            }
+            pair
+        }
+        Err(e) => return fail_speech_job(job, e),
+    };
+
+    let job_id = job.job_id.clone();
+    let now = job.created_at;
+    let dir = match library.ensure_job_dir(&job_id) {
+        Ok(d) => d,
+        Err(e) => return fail_speech_job(job, e),
+    };
     let filename = format!("00.{ext}");
     let out_path = dir.join(&filename);
-    std::fs::write(&out_path, &bytes)?;
+    if let Err(e) = std::fs::write(&out_path, &bytes) {
+        return fail_speech_job(job, Error::from(e));
+    }
 
     let duration_s = crate::craft_video::probe_media(&out_path)
         .ok()
@@ -459,31 +497,20 @@ pub async fn speech_generate(
         public_url: None,
         mime_type: Some(library::mime_for_ext(ext).to_string()),
     };
-    let usage = Some(UsageInfo {
+
+    job.ok = true;
+    job.status = JobStatus::Done;
+    job.assets = vec![asset];
+    job.usage = Some(UsageInfo {
         estimated_usd: Some(est.estimated_usd),
         upstream_ticks: None,
     });
-
-    let result = JobResult {
-        ok: true,
-        job_id,
-        upstream_request_id: None,
-        status: JobStatus::Done,
-        mode: JobMode::SpeechGenerate,
-        model: req.model.as_str().into(),
-        assets: vec![asset],
-        usage,
-        error: None,
-        error_type: None,
-        created_at: now,
-        completed_at: Some(Utc::now()),
-        prompt: Some(text.to_string()),
-    };
+    job.completed_at = Some(Utc::now());
     if let Some(db) = store {
-        let _ = db.upsert_result(&result);
+        db.upsert_result(&job)?;
     }
 
-    Ok(result)
+    Ok(job)
 }
 
 #[cfg(test)]

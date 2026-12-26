@@ -54,10 +54,11 @@ pub(crate) struct ExtractedMedia {
 impl GoogleClient {
     pub fn from_config(cfg: &Config) -> Result<Self> {
         let api_key = cfg.resolve_google_api_key()?;
+        let http_timeout_s = cfg.poll.timeout_s.max(420);
         let http = Client::builder()
             .user_agent(USER_AGENT_VALUE)
             .connect_timeout(Duration::from_secs(30))
-            .timeout(Duration::from_secs(420))
+            .timeout(Duration::from_secs(http_timeout_s))
             .build()?;
         Ok(Self {
             http,
@@ -83,22 +84,13 @@ impl GoogleClient {
         Ok(())
     }
 
-    fn check_spend(&self, store: Option<&JobStore>, this_job_usd: f64) -> Result<()> {
-        let spent_today = if self.limits.max_usd_per_day.is_some() {
-            if let Some(s) = store {
-                let start = Utc::now()
-                    .date_naive()
-                    .and_hms_opt(0, 0, 0)
-                    .map(|t| t.and_utc())
-                    .unwrap_or_else(Utc::now);
-                s.estimated_spend_since(start)?
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        };
-        self.limits.check(this_job_usd, spent_today)
+    fn reserve_spend_job(
+        &self,
+        store: Option<&JobStore>,
+        job: &mut JobResult,
+        this_job_usd: f64,
+    ) -> Result<()> {
+        jobs::check_or_reserve_spend(store, &self.limits, job, this_job_usd)
     }
 
     pub(crate) fn auth_headers(&self) -> Result<HeaderMap> {
@@ -514,6 +506,11 @@ impl GoogleClient {
             } else {
                 continue;
             };
+            if bytes.is_empty() {
+                return Err(Error::other(format!(
+                    "google image output part {i} contained 0 bytes"
+                )));
+            }
             let ext = match item.mime_type.as_deref() {
                 Some("image/svg+xml") => "svg",
                 Some("image/jpeg") | Some("image/jpg") => "jpg",
@@ -540,6 +537,11 @@ impl GoogleClient {
                 mime_type: Some(mime),
             });
         }
+        if assets.is_empty() {
+            return Err(Error::other(
+                "google image interaction returned no materializable image assets",
+            ));
+        }
         Ok(assets)
     }
 
@@ -559,7 +561,6 @@ impl GoogleClient {
         let pre_cost =
             estimate::estimate_image_with_resolution(req.model, 4, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, pre_cost.estimated_usd)?;
 
         let prompt_label = req
             .prompt
@@ -571,9 +572,7 @@ impl GoogleClient {
             Some(prompt_label.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, pre_cost.estimated_usd)?;
 
         let payload = match self.build_image_decompose_payload(&req) {
             Ok(p) => p,
@@ -593,11 +592,18 @@ impl GoogleClient {
             );
         }
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let _ = library.write_prompt(&job_dir, &prompt_label);
-        let assets = self
+        let assets = match self
             .persist_extracted_images(&job.job_id, &job_dir, extracted)
-            .await?;
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let actual_cost = estimate::estimate_image_with_resolution(
             req.model,
             assets.len().max(1) as u32,
@@ -635,7 +641,6 @@ impl GoogleClient {
         validate_image(req.model, true, None, Some(&req.resolution), None, 1, 1)?;
         let cost = estimate::estimate_image_with_resolution(req.model, 1, Some(&req.resolution));
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let prompt_label = format!("upscale to {}", req.resolution);
         let mut job = jobs::pending_job(
@@ -644,9 +649,7 @@ impl GoogleClient {
             Some(prompt_label.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let payload = match self.build_image_upscale_payload(&req) {
             Ok(p) => p,
@@ -666,11 +669,18 @@ impl GoogleClient {
             );
         }
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let _ = library.write_prompt(&job_dir, &prompt_label);
-        let assets = self
+        let assets = match self
             .persist_extracted_images(&job.job_id, &job_dir, extracted)
-            .await?;
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
 
         job.ok = true;
         job.status = JobStatus::Done;
@@ -757,6 +767,7 @@ impl GoogleClient {
         let mut payload = json!({
             "model": req.model.as_str(),
             "input": input,
+            "background": true,
         });
         if let Some(prev) = resolved_prev_id.map(str::trim).filter(|s| !s.is_empty()) {
             payload["previous_interaction_id"] = json!(prev);
@@ -779,7 +790,6 @@ impl GoogleClient {
         let resolved_prev = Self::resolve_previous_interaction(req.continue_job.as_deref(), store)?;
         let cost = estimate::estimate_open_audio(req.model, req.duration_s.unwrap_or(150.0), n);
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::MusicGenerate,
@@ -787,9 +797,7 @@ impl GoogleClient {
             Some(style.to_string()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let payload = match self.build_music_generate_payload(req, resolved_prev.as_deref()) {
             Ok(p) => p,
@@ -804,8 +812,11 @@ impl GoogleClient {
                 Err(e) => return self.fail_job_err(job, store, e),
             };
             let iid = body.get("id").and_then(Value::as_str).map(str::to_string);
-            if job.upstream_request_id.is_none() {
+            if job.upstream_request_id.is_none() && iid.is_some() {
                 job.upstream_request_id = iid.clone();
+                if let Some(s) = store {
+                    let _ = s.upsert_result(&job);
+                }
             }
             let status = body
                 .get("status")
@@ -818,10 +829,24 @@ impl GoogleClient {
             ) {
                 if let Some(ref poll_id) = iid {
                     let deadline = tokio::time::Instant::now() + self.poll_timeout;
+                    let mut transient_failures = 0u32;
                     loop {
                         tokio::time::sleep(self.poll_interval).await;
                         body = match self.get_interaction(poll_id).await {
-                            Ok(v) => v,
+                            Ok(v) => {
+                                transient_failures = 0;
+                                v
+                            }
+                            Err(e) if e.is_transient_poll() && transient_failures < 3 => {
+                                transient_failures += 1;
+                                tracing::warn!(
+                                    poll_id = %poll_id,
+                                    attempt = transient_failures,
+                                    error = %e,
+                                    "transient Google Lyria 4 poll failure; retrying"
+                                );
+                                continue;
+                            }
                             Err(e) => return self.fail_job_err(job, store, e),
                         };
                         let st = body
@@ -843,14 +868,18 @@ impl GoogleClient {
                             }
                             _ => {
                                 if tokio::time::Instant::now() >= deadline {
-                                    return self.fail_job_err(
-                                        job,
-                                        store,
-                                        Error::other(format!(
-                                            "Google Lyria 4 interaction {poll_id} timed out after {}s",
-                                            self.poll_timeout.as_secs()
-                                        )),
-                                    );
+                                    job.ok = false;
+                                    job.status = JobStatus::Running;
+                                    job.error = Some(format!(
+                                        "Google Lyria 4 interaction {poll_id} timed out after {}s; re-poll with job_wait / job_status",
+                                        self.poll_timeout.as_secs()
+                                    ));
+                                    job.error_type = Some("timeout".into());
+                                    job.completed_at = None;
+                                    if let Some(s) = store {
+                                        s.upsert_result(&job)?;
+                                    }
+                                    return Ok(job);
                                 }
                             }
                         }
@@ -872,7 +901,10 @@ impl GoogleClient {
             );
         }
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let _ = library.write_prompt(&job_dir, style);
         if !song_plans.is_empty() {
             let _ = std::fs::write(
@@ -884,14 +916,27 @@ impl GoogleClient {
         let mut assets = Vec::with_capacity(extracted.len());
         for (i, item) in extracted.into_iter().enumerate() {
             let bytes = if let Some(b64) = &item.data_b64 {
-                base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .map_err(|e| Error::other(format!("google audio base64 decode: {e}")))?
+                match base64::engine::general_purpose::STANDARD.decode(b64) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        return self.fail_job_err(
+                            job,
+                            store,
+                            Error::other(format!("google audio base64 decode: {e}")),
+                        )
+                    }
+                }
             } else if let Some(uri) = &item.uri {
-                self.download_uri_bytes(uri).await?
+                match self.download_uri_bytes(uri).await {
+                    Ok(b) => b,
+                    Err(e) => return self.fail_job_err(job, store, e),
+                }
             } else {
                 continue;
             };
+            if bytes.is_empty() {
+                continue;
+            }
             let ext = if bytes.starts_with(b"RIFF") {
                 "wav"
             } else if bytes.starts_with(b"fLaC") {
@@ -909,7 +954,9 @@ impl GoogleClient {
                 }
             };
             let dest = job_dir.join(format!("{i:02}.{ext}"));
-            std::fs::write(&dest, &bytes)?;
+            if let Err(e) = std::fs::write(&dest, &bytes) {
+                return self.fail_job_err(job, store, Error::from(e));
+            }
             let mime = item
                 .mime_type
                 .unwrap_or_else(|| library::mime_for_ext(ext).to_string());
@@ -1122,11 +1169,21 @@ impl GoogleClient {
         };
 
         let bytes = if let Some(b64) = &first.data_b64 {
-            base64::engine::general_purpose::STANDARD
-                .decode(b64)
-                .map_err(|e| Error::other(format!("google video base64 decode: {e}")))?
+            match base64::engine::general_purpose::STANDARD.decode(b64) {
+                Ok(b) => b,
+                Err(e) => {
+                    return self.fail_job_err(
+                        job,
+                        store,
+                        Error::other(format!("google video base64 decode: {e}")),
+                    )
+                }
+            }
         } else if let Some(uri) = &first.uri {
-            self.download_uri_bytes(uri).await?
+            match self.download_uri_bytes(uri).await {
+                Ok(b) => b,
+                Err(e) => return self.fail_job_err(job, store, e),
+            }
         } else {
             return self.fail_job_err(
                 job,
@@ -1134,13 +1191,25 @@ impl GoogleClient {
                 Error::other("Google video output had neither data nor uri"),
             );
         };
+        if bytes.is_empty() {
+            return self.fail_job_err(
+                job,
+                store,
+                Error::other("Google video output contained 0 bytes"),
+            );
+        }
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         if let Some(p) = &job.prompt {
             let _ = library.write_prompt(&job_dir, p);
         }
         let dest = job_dir.join("00.mp4");
-        std::fs::write(&dest, &bytes)?;
+        if let Err(e) = std::fs::write(&dest, &bytes) {
+            return self.fail_job_err(job, store, Error::from(e));
+        }
         let _ = crate::craft_video::generate_thumb(&dest, &job_dir.join("thumb.jpg"));
 
         let asset = Asset {
@@ -1170,6 +1239,110 @@ impl GoogleClient {
         Ok(job)
     }
 
+    async fn materialize_interaction_output(
+        &self,
+        mut job: JobResult,
+        body: &Value,
+        library: &Library,
+        store: Option<&JobStore>,
+        estimated_usd: Option<f64>,
+    ) -> Result<JobResult> {
+        if job.mode == JobMode::MusicGenerate {
+            let media = extract_interaction_media(body, "audio");
+            if media.is_empty() {
+                return self.fail_job_err(
+                    job,
+                    store,
+                    Error::other("Google Lyria 4 interaction completed with no audio data"),
+                );
+            }
+            let job_dir = match library.ensure_job_dir(&job.job_id) {
+                Ok(d) => d,
+                Err(e) => return self.fail_job_err(job, store, e),
+            };
+            if let Some(p) = &job.prompt {
+                let _ = library.write_prompt(&job_dir, p);
+            }
+            let txt = extract_interaction_text(body);
+            if !txt.is_empty() {
+                let _ = std::fs::write(job_dir.join("song_plan.txt"), &txt);
+            }
+            let mut assets = Vec::with_capacity(media.len());
+            for (i, item) in media.into_iter().enumerate() {
+                let bytes = if let Some(b64) = &item.data_b64 {
+                    match base64::engine::general_purpose::STANDARD.decode(b64) {
+                        Ok(b) => b,
+                        Err(e) => {
+                            return self.fail_job_err(
+                                job,
+                                store,
+                                Error::other(format!("google audio base64 decode: {e}")),
+                            )
+                        }
+                    }
+                } else if let Some(uri) = &item.uri {
+                    match self.download_uri_bytes(uri).await {
+                        Ok(b) => b,
+                        Err(e) => return self.fail_job_err(job, store, e),
+                    }
+                } else {
+                    continue;
+                };
+                if bytes.is_empty() {
+                    continue;
+                }
+                let ext = if bytes.starts_with(b"RIFF") {
+                    "wav"
+                } else if bytes.starts_with(b"fLaC") {
+                    "flac"
+                } else {
+                    "mp3"
+                };
+                let dest = job_dir.join(format!("{i:02}.{ext}"));
+                if let Err(e) = std::fs::write(&dest, &bytes) {
+                    return self.fail_job_err(job, store, Error::from(e));
+                }
+                let mime = item
+                    .mime_type
+                    .unwrap_or_else(|| library::mime_for_ext(ext).to_string());
+                assets.push(Asset {
+                    id: AssetId::new(),
+                    kind: AssetKind::Audio,
+                    local_path: Some(dest.display().to_string()),
+                    content_url: Some(Library::content_url(&job.job_id, i)),
+                    upstream_url: item.uri,
+                    file_id: None,
+                    public_url: None,
+                    mime_type: Some(mime),
+                });
+            }
+            if assets.is_empty() {
+                return self.fail_job_err(
+                    job,
+                    store,
+                    Error::other("Google Lyria 4 audio assets contained 0 bytes"),
+                );
+            }
+            job.ok = true;
+            job.error = None;
+            job.error_type = None;
+            job.status = JobStatus::Done;
+            job.assets = assets;
+            job.usage = Some(UsageInfo {
+                estimated_usd,
+                upstream_ticks: None,
+            });
+            job.completed_at = Some(Utc::now());
+            let _ = library.write_meta(&job_dir, &job);
+            if let Some(s) = store {
+                s.upsert_result(&job)?;
+            }
+            return Ok(job);
+        }
+        self.materialize_video_from_interaction(job, body, library, store, estimated_usd)
+            .await
+    }
+
     async fn poll_interaction_until_done(
         &self,
         mut job: JobResult,
@@ -1179,8 +1352,26 @@ impl GoogleClient {
         estimated_usd: Option<f64>,
     ) -> Result<JobResult> {
         let deadline = std::time::Instant::now() + self.poll_timeout;
+        let mut transient_failures = 0u32;
         loop {
-            let body = self.get_interaction(interaction_id).await?;
+            let body = match self.get_interaction(interaction_id).await {
+                Ok(b) => {
+                    transient_failures = 0;
+                    b
+                }
+                Err(e) if e.is_transient_poll() && transient_failures < 3 => {
+                    transient_failures += 1;
+                    tracing::warn!(
+                        interaction_id = %interaction_id,
+                        attempt = transient_failures,
+                        error = %e,
+                        "transient Google interaction poll failure; retrying"
+                    );
+                    tokio::time::sleep(self.poll_interval).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
             let status = body
                 .get("status")
                 .and_then(Value::as_str)
@@ -1189,13 +1380,7 @@ impl GoogleClient {
             match status.as_str() {
                 "completed" | "done" => {
                     return self
-                        .materialize_video_from_interaction(
-                            job,
-                            &body,
-                            library,
-                            store,
-                            estimated_usd,
-                        )
+                        .materialize_interaction_output(job, &body, library, store, estimated_usd)
                         .await;
                 }
                 "failed" | "error" => {
@@ -1285,15 +1470,18 @@ pub(crate) fn extract_interaction_media(body: &Value, expected_type: &str) -> Ve
             // Nano Banana 3 `svg_layering` can emit raw `<svg ...>...</svg>` in a text part
             // alongside the raster preview PNG. Capture it cleanly as an `image/svg+xml` asset.
             if let Some(txt) = part.get("text").and_then(Value::as_str) {
-                if let (Some(start), Some(end)) = (txt.find("<svg"), txt.rfind("</svg>")) {
-                    let svg_slice = &txt[start..end + "</svg>".len()];
-                    out.push(ExtractedMedia {
-                        data_b64: Some(
-                            base64::engine::general_purpose::STANDARD.encode(svg_slice.as_bytes()),
-                        ),
-                        uri: None,
-                        mime_type: Some("image/svg+xml".into()),
-                    });
+                if let Some(start) = txt.find("<svg") {
+                    if let Some(rel_end) = txt[start..].rfind("</svg>") {
+                        let svg_slice = &txt[start..start + rel_end + "</svg>".len()];
+                        out.push(ExtractedMedia {
+                            data_b64: Some(
+                                base64::engine::general_purpose::STANDARD
+                                    .encode(svg_slice.as_bytes()),
+                            ),
+                            uri: None,
+                            mime_type: Some("image/svg+xml".into()),
+                        });
+                    }
                 }
             }
         }
@@ -1442,7 +1630,6 @@ impl MediaProvider for GoogleClient {
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::ImageGenerate,
@@ -1450,9 +1637,7 @@ impl MediaProvider for GoogleClient {
             Some(req.prompt.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let payload = self.build_image_generate_payload(&req, resolved_prev.as_deref());
         let n = req.n.max(1) as usize;
@@ -1476,11 +1661,18 @@ impl MediaProvider for GoogleClient {
             );
         }
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let _ = library.write_prompt(&job_dir, &req.prompt);
-        let assets = self
+        let assets = match self
             .persist_extracted_images(&job.job_id, &job_dir, extracted)
-            .await?;
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
 
         job.ok = true;
         job.status = JobStatus::Done;
@@ -1532,7 +1724,6 @@ impl MediaProvider for GoogleClient {
         let cost =
             estimate::estimate_image_with_resolution(req.model, req.n, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::ImageEdit,
@@ -1540,9 +1731,7 @@ impl MediaProvider for GoogleClient {
             Some(req.prompt.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let payload = match self.build_image_edit_payload(&req, resolved_prev.as_deref()) {
             Ok(p) => p,
@@ -1569,11 +1758,18 @@ impl MediaProvider for GoogleClient {
             );
         }
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let _ = library.write_prompt(&job_dir, &req.prompt);
-        let assets = self
+        let assets = match self
             .persist_extracted_images(&job.job_id, &job_dir, extracted)
-            .await?;
+            .await
+        {
+            Ok(a) => a,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
 
         job.ok = true;
         job.status = JobStatus::Done;
@@ -1637,15 +1833,12 @@ impl MediaProvider for GoogleClient {
         let duration = req.duration.unwrap_or(8).clamp(3, 15);
         let cost = estimate::estimate_video(model, duration, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(JobMode::VideoGenerate, model.as_str(), req.prompt.clone());
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
-        let payload = match self.build_video_generate_payload(&req, model, duration, !wait) {
+        let payload = match self.build_video_generate_payload(&req, model, duration, true) {
             Ok(p) => p,
             Err(e) => return self.fail_job_err(job, store, e),
         };
@@ -1655,6 +1848,9 @@ impl MediaProvider for GoogleClient {
         };
         let interaction_id = body.get("id").and_then(Value::as_str).map(str::to_string);
         job.upstream_request_id = interaction_id.clone();
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
 
         let status = body
             .get("status")
@@ -1713,30 +1909,25 @@ impl MediaProvider for GoogleClient {
         }
         let cost = estimate::estimate_video(model, 8, Some("720p"));
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job =
             jobs::pending_job(JobMode::VideoEdit, model.as_str(), Some(req.prompt.clone()));
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let vid_part = match self.media_ref_to_part(&req.video, "video") {
             Ok(v) => v,
             Err(e) => return self.fail_job_err(job, store, e),
         };
-        let mut payload = json!({
+        let payload = json!({
             "model": model.as_str(),
             "input": [
                 vid_part,
                 { "type": "text", "text": req.prompt }
             ],
-            "response_format": { "type": "video" }
+            "response_format": { "type": "video" },
+            "background": true
         });
-        if !wait {
-            payload["background"] = json!(true);
-        }
 
         let body = match self.post_interaction(&payload).await {
             Ok(v) => v,
@@ -1744,6 +1935,9 @@ impl MediaProvider for GoogleClient {
         };
         let interaction_id = body.get("id").and_then(Value::as_str).map(str::to_string);
         job.upstream_request_id = interaction_id.clone();
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
         let status = body
             .get("status")
             .and_then(Value::as_str)
@@ -1804,7 +1998,6 @@ impl MediaProvider for GoogleClient {
         }
         let cost = estimate::estimate_video(model, duration, Some("720p"));
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::VideoExtend,
@@ -1812,16 +2005,14 @@ impl MediaProvider for GoogleClient {
             Some(req.prompt.clone()),
         );
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let vid_part = match self.media_ref_to_part(&req.video, "video") {
             Ok(v) => v,
             Err(e) => return self.fail_job_err(job, store, e),
         };
         let prompt = format!("Continue and extend this video smoothly: {}", req.prompt);
-        let mut payload = json!({
+        let payload = json!({
             "model": model.as_str(),
             "input": [
                 vid_part,
@@ -1830,11 +2021,9 @@ impl MediaProvider for GoogleClient {
             "response_format": {
                 "type": "video",
                 "duration": format!("{duration}s")
-            }
+            },
+            "background": true
         });
-        if !wait {
-            payload["background"] = json!(true);
-        }
 
         let body = match self.post_interaction(&payload).await {
             Ok(v) => v,
@@ -1842,6 +2031,9 @@ impl MediaProvider for GoogleClient {
         };
         let interaction_id = body.get("id").and_then(Value::as_str).map(str::to_string);
         job.upstream_request_id = interaction_id.clone();
+        if let Some(s) = store {
+            s.upsert_result(&job)?;
+        }
         let status = body
             .get("status")
             .and_then(Value::as_str)
@@ -1907,7 +2099,7 @@ impl MediaProvider for GoogleClient {
         match status.as_str() {
             "completed" | "done" => {
                 let est = job.usage.as_ref().and_then(|u| u.estimated_usd);
-                self.materialize_video_from_interaction(job, &body, library, Some(store), est)
+                self.materialize_interaction_output(job, &body, library, Some(store), est)
                     .await
             }
             "failed" | "error" => {
@@ -2223,5 +2415,32 @@ mod tests {
         assert_eq!(audio.len(), 1);
         assert_eq!(audio[0].mime_type.as_deref(), Some("audio/mpeg"));
         assert!(extract_interaction_text(&resp).contains("Song Plan: 138 BPM"));
+    }
+
+    #[test]
+    fn inverted_svg_tags_in_text_do_not_panic() {
+        let hostile = json!({
+            "id": "v1_svg_bad",
+            "status": "completed",
+            "outputs": [
+                { "type": "text", "text": "closing tag first </svg> then unclosed <svg width='10'>" }
+            ]
+        });
+        let extracted = extract_interaction_media(&hostile, "image");
+        assert!(
+            extracted.is_empty(),
+            "inverted </svg>...<svg must not panic or extract garbage"
+        );
+
+        let valid = json!({
+            "id": "v1_svg_ok",
+            "status": "completed",
+            "outputs": [
+                { "type": "text", "text": "note </svg> prefix <svg viewBox='0 0 10 10'><circle r='4'/></svg>" }
+            ]
+        });
+        let extracted_ok = extract_interaction_media(&valid, "image");
+        assert_eq!(extracted_ok.len(), 1);
+        assert_eq!(extracted_ok[0].mime_type.as_deref(), Some("image/svg+xml"));
     }
 }

@@ -194,8 +194,8 @@ pub fn parse_library_ref(s: &str) -> Option<(String, u32)> {
 /// (video first — matches the historic first-file behavior; mov/mkv cover
 /// craft imports; audio last so mixed dirs keep resolving their visual asset).
 const MEDIA_EXTS: &[&str] = &[
-    "mp4", "webm", "mov", "mkv", "png", "jpg", "jpeg", "webp", "mp3", "wav", "flac", "ogg", "m4a",
-    "opus",
+    "mp4", "webm", "mov", "mkv", "png", "jpg", "jpeg", "webp", "gif", "svg", "mp3", "wav", "flac",
+    "ogg", "m4a", "opus",
 ];
 
 /// Resolve the `index`-th media asset of a job under the library root
@@ -214,10 +214,28 @@ pub fn resolve_job_asset(library_root: &Path, job_id: &str, index: u32) -> Optio
         if !year.is_dir() {
             continue;
         }
-        for month in std::fs::read_dir(&year).ok()? {
-            let month = month.ok()?.path();
-            for day in std::fs::read_dir(&month).ok()? {
-                let day = day.ok()?.path();
+        let Ok(months) = std::fs::read_dir(&year) else {
+            continue;
+        };
+        for month in months {
+            let Ok(month_entry) = month else {
+                continue;
+            };
+            let month = month_entry.path();
+            if !month.is_dir() {
+                continue;
+            }
+            let Ok(days) = std::fs::read_dir(&month) else {
+                continue;
+            };
+            for day in days {
+                let Ok(day_entry) = day else {
+                    continue;
+                };
+                let day = day_entry.path();
+                if !day.is_dir() {
+                    continue;
+                }
                 let job_dir = day.join(job_id);
                 if !job_dir.is_dir() {
                     continue;
@@ -815,5 +833,38 @@ mod tests {
         // The remote gate is unchanged: bare paths still rejected, URLs still pass.
         assert!(media_from_node_input("/etc/shadow", dir.path()).is_err());
         assert!(media_from_node_input("https://x/y.png", dir.path()).is_ok());
+    }
+
+    #[test]
+    fn svg_assets_and_stray_year_month_files_resolve_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        // Stray non-directory files inside year/month folders must not abort directory scan.
+        std::fs::create_dir_all(dir.path().join("2026").join("12")).unwrap();
+        std::fs::write(dir.path().join("2026").join(".DS_Store"), b"junk").unwrap();
+        std::fs::write(
+            dir.path().join("2026").join("12").join("README.txt"),
+            b"note",
+        )
+        .unwrap();
+        let job_dir = dir
+            .path()
+            .join("2026")
+            .join("12")
+            .join("26")
+            .join("01SVGJOB");
+        std::fs::create_dir_all(&job_dir).unwrap();
+        std::fs::write(job_dir.join("00.svg"), b"<svg></svg>").unwrap();
+        std::fs::write(job_dir.join("01.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let a0 = resolve_job_asset(dir.path(), "01SVGJOB", 0).unwrap();
+        let a1 = resolve_job_asset(dir.path(), "01SVGJOB", 1).unwrap();
+        assert!(
+            a0.ends_with("00.svg"),
+            "index 0 must resolve 00.svg, got {a0:?}"
+        );
+        assert!(
+            a1.ends_with("01.png"),
+            "index 1 must resolve 01.png, got {a1:?}"
+        );
     }
 }

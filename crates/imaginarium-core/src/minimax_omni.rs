@@ -119,13 +119,30 @@ impl MinimaxOmniClient {
     /// Resolve upstream model name for a specific `ModelId` (falls back to canonical HF repo ID).
     pub async fn resolve_model_name_for(&self, model: ModelId) -> Result<String> {
         if model == ModelId::MinimaxH3Omni {
-            return self.resolve_model_name().await;
+            let resolved = self.resolve_model_name().await?;
+            if !discovered_matches_requested_family(model, &resolved) {
+                return Err(Error::invalid_mode(format!(
+                    "vLLM-Omni server at {} currently has '{}' loaded, which is not a MiniMax-H3 model (requested '{}')",
+                    self.base_url,
+                    resolved,
+                    model.as_str()
+                )));
+            }
+            return Ok(resolved);
         }
         let trimmed = self.model_name.trim();
         if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto") {
             return Ok(trimmed.to_string());
         }
         if let Ok(discovered) = self.resolve_model_name().await {
+            if !discovered_matches_requested_family(model, &discovered) {
+                return Err(Error::invalid_mode(format!(
+                    "vLLM-Omni server at {} currently has '{}' loaded, which does not match requested model '{}' (refusing cross-family / cross-license substitution; switch the GPU server or select the loaded model)",
+                    self.base_url,
+                    discovered,
+                    model.as_str()
+                )));
+            }
             return Ok(discovered);
         }
         Ok(model
@@ -811,6 +828,12 @@ impl MinimaxOmniClient {
                 form = form.part("input_references", part);
                 idx += 1;
             }
+            if let Some(last) = &req.last_frame {
+                let part = self
+                    .read_media_part(last, &format!("picture_{idx}.png"), "image/png")
+                    .await?;
+                form = form.part("input_references", part);
+            }
             for (v_i, v) in req.reference_videos.iter().enumerate() {
                 let part = self
                     .read_media_part(v, &format!("video_{}.mp4", v_i + 1), "video/mp4")
@@ -921,42 +944,76 @@ impl MinimaxOmniClient {
                 let content_endpoint = format!("{}/v1/videos/{}/content", self.base_url, video_id);
                 let mut local_path: Option<String> = None;
                 let mut content_url: Option<String> = None;
+                let mut dl_err: Option<String> = None;
                 if self.auto_download {
-                    let dl = self
-                        .http
-                        .get(&content_endpoint)
-                        .headers(headers)
-                        .send()
-                        .await?;
-                    if !dl.status().is_success() {
-                        return Err(Error::Upstream {
-                            status: dl.status().as_u16(),
-                            body: "failed to download vLLM-Omni video content".into(),
-                        });
+                    let dl_res: Result<(std::path::PathBuf, String)> = async {
+                        let dl = self
+                            .http
+                            .get(&content_endpoint)
+                            .headers(headers)
+                            .send()
+                            .await?;
+                        if !dl.status().is_success() {
+                            return Err(Error::Upstream {
+                                status: dl.status().as_u16(),
+                                body: "failed to download vLLM-Omni video content".into(),
+                            });
+                        }
+                        let bytes = dl.bytes().await?;
+                        if bytes.is_empty() {
+                            return Err(Error::other(
+                                "vLLM-Omni /content returned an empty 0-byte video",
+                            ));
+                        }
+                        let dir = library.ensure_job_dir(&job.job_id)?;
+                        let out_path = dir.join("00.mp4");
+                        std::fs::write(&out_path, &bytes)?;
+                        let _ =
+                            crate::craft_video::generate_thumb(&out_path, &dir.join("thumb.jpg"));
+                        if let Some(p) = &job.prompt {
+                            let _ = library.write_prompt(&dir, p);
+                        }
+                        let _ = library.write_meta(
+                            &dir,
+                            &json!({
+                                "provider": "minimax_omni",
+                                "model": job.model,
+                                "endpoint": self.base_url,
+                                "upstream_video_id": video_id,
+                                "status_payload": body,
+                            }),
+                        );
+                        Ok((out_path, Library::content_url(&job.job_id, 0)))
                     }
-                    let bytes = dl.bytes().await?;
-                    let dir = library.ensure_job_dir(&job.job_id)?;
-                    let out_path = dir.join("00.mp4");
-                    std::fs::write(&out_path, &bytes)?;
-                    let _ = crate::craft_video::generate_thumb(&out_path, &dir.join("thumb.jpg"));
-                    if let Some(p) = &job.prompt {
-                        let _ = library.write_prompt(&dir, p);
+                    .await;
+                    match dl_res {
+                        Ok((out_path, cu)) => {
+                            local_path = Some(out_path.display().to_string());
+                            content_url = Some(cu);
+                        }
+                        Err(e) => {
+                            warn!(
+                                job_id = %job.job_id,
+                                video_id = %video_id,
+                                error = %e,
+                                "vLLM-Omni auto_download failed; preserving content endpoint"
+                            );
+                            dl_err = Some(format!(
+                                "auto_download failed; asset kept as upstream url only: {e}"
+                            ));
+                        }
                     }
-                    let _ = library.write_meta(
-                        &dir,
-                        &json!({
-                            "provider": "minimax_omni",
-                            "model": job.model,
-                            "endpoint": self.base_url,
-                            "upstream_video_id": video_id,
-                            "status_payload": body,
-                        }),
-                    );
-                    local_path = Some(out_path.display().to_string());
-                    content_url = Some(Library::content_url(&job.job_id, 0));
                 }
 
-                job.ok = true;
+                if let Some(err_msg) = dl_err {
+                    job.ok = false;
+                    job.error = Some(err_msg);
+                    job.error_type = Some("download".into());
+                } else {
+                    job.ok = true;
+                    job.error = None;
+                    job.error_type = None;
+                }
                 job.status = JobStatus::Done;
                 job.completed_at = Some(Utc::now());
                 job.assets = vec![Asset {
@@ -996,8 +1053,26 @@ impl MinimaxOmniClient {
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
         let deadline = tokio::time::Instant::now() + self.poll_timeout;
+        let mut transient_failures = 0u32;
         loop {
-            job = self.poll_once_inner(job, library, store).await?;
+            match self.poll_once_inner(job.clone(), library, store).await {
+                Ok(next) => {
+                    transient_failures = 0;
+                    job = next;
+                }
+                Err(e) if e.is_transient_poll() && transient_failures < 3 => {
+                    transient_failures += 1;
+                    warn!(
+                        job_id = %job.job_id,
+                        attempt = transient_failures,
+                        error = %e,
+                        "transient vLLM-Omni status poll error; retrying"
+                    );
+                    tokio::time::sleep(self.poll_interval).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             if matches!(
                 job.status,
                 JobStatus::Done | JobStatus::Failed | JobStatus::Expired | JobStatus::Cancelled
@@ -1005,6 +1080,17 @@ impl MinimaxOmniClient {
                 return Ok(job);
             }
             if tokio::time::Instant::now() >= deadline {
+                job.ok = false;
+                job.status = JobStatus::Running;
+                job.error = Some(format!(
+                    "poll timeout after {}s; job may still be running — re-poll with job_wait / job_status",
+                    self.poll_timeout.as_secs()
+                ));
+                job.error_type = Some("timeout".into());
+                job.completed_at = None;
+                if let Some(s) = store {
+                    s.upsert_result(&job)?;
+                }
                 return Ok(job);
             }
             tokio::time::sleep(self.poll_interval).await;
@@ -1293,6 +1379,12 @@ impl MediaProvider for MinimaxOmniClient {
         let job = store
             .get(job_id)?
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        if matches!(
+            job.status,
+            JobStatus::Done | JobStatus::Failed | JobStatus::Expired | JobStatus::Cancelled
+        ) {
+            return Ok(job);
+        }
         self.poll_once_inner(job, library, Some(store)).await
     }
 
@@ -1305,7 +1397,27 @@ impl MediaProvider for MinimaxOmniClient {
         let job = store
             .get(job_id)?
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        if matches!(
+            job.status,
+            JobStatus::Done | JobStatus::Failed | JobStatus::Expired | JobStatus::Cancelled
+        ) {
+            return Ok(job);
+        }
         self.wait_inner(job, library, Some(store)).await
+    }
+}
+
+/// True if an auto-discovered `/v1/models` identifier belongs to the requested open-video model family.
+pub(crate) fn discovered_matches_requested_family(model: ModelId, discovered: &str) -> bool {
+    let d = discovered.to_ascii_lowercase();
+    match model {
+        ModelId::MinimaxH3Omni => d.contains("minimax") || d.contains("h3"),
+        ModelId::Ltx25 => d.contains("ltx"),
+        ModelId::WanVace14b => d.contains("vace"),
+        ModelId::Wan22Ti2v5b => d.contains("wan") && (d.contains("ti2v") || d.contains("5b")),
+        ModelId::Wan22T2vA14b => d.contains("wan") && d.contains("t2v"),
+        ModelId::Wan22I2vA14b => d.contains("wan") && d.contains("i2v"),
+        _ => true,
     }
 }
 

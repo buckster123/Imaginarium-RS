@@ -619,6 +619,9 @@ pub struct LimitsConfig {
     pub max_usd_per_job: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_usd_per_day: Option<f64>,
+    /// Optional execution-time model license policy gate (`apache2`, `indie_safe`, `custom_restricted`, `commercial_api`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_tier: Option<crate::models::LicenseTier>,
     /// Paid (xAI-hitting) requests per minute, per identity. `0` = off.
     #[serde(default = "default_paid_rpm")]
     pub paid_rpm: u32,
@@ -632,6 +635,7 @@ impl Default for LimitsConfig {
         Self {
             max_usd_per_job: None,
             max_usd_per_day: None,
+            license_tier: None,
             paid_rpm: default_paid_rpm(),
             paid_burst: default_paid_burst(),
         }
@@ -652,6 +656,22 @@ impl LimitsConfig {
             if max > 0.0 && spent_today_usd + this_job_usd > max {
                 return Err(Error::spend_limit(format!(
                     "estimated ${this_job_usd:.4} + ${spent_today_usd:.4} today exceeds max_usd_per_day ${max:.4}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Enforce optional execution-time `[limits] license_tier` policy against a requested model.
+    pub fn check_model_license(&self, model: crate::models::ModelId) -> Result<()> {
+        if let Some(policy) = self.license_tier {
+            let tier = crate::models::get(model).license_tier;
+            if !tier.matches_filter(policy) {
+                return Err(Error::invalid_mode(format!(
+                    "model '{}' has license_tier '{}', which is blocked by configured [limits] license_tier = '{}'",
+                    model.as_str(),
+                    tier.as_str(),
+                    policy.as_str()
                 )));
             }
         }
@@ -959,6 +979,7 @@ impl Config {
         };
         let body = toml::to_string_pretty(&cfg.serializable())?;
         std::fs::write(&path, body)?;
+        crate::jobs::tighten_private_file_permissions(&path);
         Ok(path)
     }
 
@@ -1024,6 +1045,7 @@ impl Config {
         }
         let body = toml::to_string_pretty(&self.serializable())?;
         std::fs::write(&self.config_path, body)?;
+        crate::jobs::tighten_private_file_permissions(&self.config_path);
         Ok(())
     }
 

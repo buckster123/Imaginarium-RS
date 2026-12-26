@@ -2852,10 +2852,15 @@ pub fn open_video_dimensions_for(
     }
 
     // Wan 2.2 / Wan-VACE / Wan-Animate-2: 16px grid (1280x704 @ 720p 16:9, 832x480 @ 480p 16:9)
-    let short = match res.as_str() {
-        "480p" => 480.0,
-        _ => 704.0, // canonical Wan 2.2 720p short side -> 1280x704 for 16:9
-    };
+    let is_480p = res == "480p";
+    match (is_480p, ar.as_str()) {
+        (false, "16:9") => return (1280, 704),
+        (false, "9:16") => return (704, 1280),
+        (true, "16:9") => return (832, 480),
+        (true, "9:16") => return (480, 832),
+        _ => {}
+    }
+    let short = if is_480p { 480.0 } else { 704.0 };
     let (raw_w, raw_h) = if rw >= rh {
         (short * (rw / rh), short)
     } else {
@@ -3080,6 +3085,18 @@ mod tests {
         assert!(parse_voice_id("").is_err());
         assert_eq!(parse_reference_audios(["eve", "", "ARA"]).unwrap().len(), 2);
         assert!(parse_reference_audios(["a", "b", "c", "d"]).is_err());
+        assert_eq!(
+            open_video_dimensions_for(ModelId::Wan22T2vA14b, Some("720p"), Some("16:9")),
+            (1280, 704)
+        );
+        assert_eq!(
+            open_video_dimensions_for(ModelId::WanVace14b, Some("480p"), Some("16:9")),
+            (832, 480)
+        );
+        assert_eq!(
+            open_video_dimensions_for(ModelId::WanAnimate2, Some("720p"), Some("9:16")),
+            (704, 1280)
+        );
     }
 
     #[test]
@@ -3845,11 +3862,11 @@ mod tests {
         assert_eq!(snap_frame_count(ModelId::WanAnimate2, 122), 121);
         assert_eq!(
             open_video_dimensions_for(ModelId::Wan22Ti2v5b, Some("720p"), Some("16:9")),
-            (1248, 704)
+            (1280, 704)
         );
         assert_eq!(
             open_video_dimensions_for(ModelId::Wan22Ti2v5b, Some("480p"), Some("16:9")),
-            (848, 480)
+            (832, 480)
         );
         let (ww, wh) = open_video_dimensions_for(ModelId::WanVace14b, Some("720p"), Some("9:16"));
         assert_eq!(ww % 16, 0);

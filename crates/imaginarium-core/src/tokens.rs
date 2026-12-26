@@ -116,15 +116,13 @@ pub struct TokenStore {
 
 impl TokenStore {
     pub fn open(path: &Path, node_token: Option<String>) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let conn = Connection::open(path)?;
+        let conn = crate::jobs::open_sqlite_wal(path)?;
         let store = Self {
             conn,
             node_token: node_token.filter(|s| !s.trim().is_empty()),
         };
         store.migrate()?;
+        crate::jobs::tighten_private_file_permissions(path);
         Ok(store)
     }
 
@@ -159,7 +157,7 @@ impl TokenStore {
 
     pub fn mint(&self, label: &str, scope: TokenScope) -> Result<TokenMintResult> {
         let id = Ulid::new().to_string();
-        let token = format!("img_{}", Ulid::new());
+        let token = format!("img_{}", generate_csprng_token_hex()?);
         let hash = hash_token(&token);
         let created = Utc::now().to_rfc3339();
         self.conn.execute(
@@ -259,6 +257,26 @@ pub fn hash_token(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
     hex::encode(hasher.finalize())
+}
+
+/// Generate 256 bits (32 bytes -> 64 hex chars) of OS cryptographic randomness.
+fn generate_csprng_token_hex() -> Result<String> {
+    let mut buf = [0u8; 32];
+    #[cfg(unix)]
+    {
+        use std::io::Read;
+        let mut f = std::fs::File::open("/dev/urandom")?;
+        f.read_exact(&mut buf)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let mut hasher = Sha256::new();
+        hasher.update(Ulid::new().to_string().as_bytes());
+        hasher.update(Ulid::new().to_string().as_bytes());
+        hasher.update(Utc::now().timestamp_nanos_opt().unwrap_or(0).to_le_bytes());
+        buf.copy_from_slice(&hasher.finalize());
+    }
+    Ok(hex::encode(buf))
 }
 
 /// Constant-time equality (ApexOS `tokens_match` pattern).
@@ -366,8 +384,17 @@ mod tests {
     #[test]
     fn mint_and_verify() {
         let dir = tempdir().unwrap();
-        let store = TokenStore::open(&dir.path().join("t.db"), None).unwrap();
+        let db_path = dir.path().join("t.db");
+        let store = TokenStore::open(&db_path, None).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&db_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let minted = store.mint("hermes", TokenScope::Write).unwrap();
+        assert!(minted.token.starts_with("img_"));
+        assert_eq!(minted.token.len(), 4 + 64, "256-bit CSPRNG hex token");
         let id = store.verify(&minted.token).unwrap().unwrap();
         assert_eq!(id.label, "hermes");
         assert!(id.scope.allows(TokenScope::Write));

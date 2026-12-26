@@ -347,14 +347,12 @@ pub struct ReviewStore {
 
 impl ReviewStore {
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let conn = Connection::open(path)?;
+        let conn = crate::jobs::open_sqlite_wal(path)?;
         let store = Self {
             conn: Mutex::new(conn),
         };
         store.migrate()?;
+        crate::jobs::tighten_private_file_permissions(path);
         Ok(store)
     }
 

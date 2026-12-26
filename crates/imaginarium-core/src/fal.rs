@@ -25,7 +25,7 @@ use crate::config::Config;
 use crate::error::{Error, Result};
 use crate::estimate;
 use crate::jobs::{self, JobStore};
-use crate::library::Library;
+use crate::library::{self, Library};
 use crate::models::{
     normalize_h3_prompt_tags, validate_h3_prompt_tags, validate_video, ModelId, ProviderId,
     VideoValidation,
@@ -87,22 +87,46 @@ impl FalClient {
         Ok(())
     }
 
-    fn check_spend(&self, store: Option<&JobStore>, this_job_usd: f64) -> Result<()> {
-        let spent_today = if self.limits.max_usd_per_day.is_some() {
-            if let Some(s) = store {
-                let start = Utc::now()
-                    .date_naive()
-                    .and_hms_opt(0, 0, 0)
-                    .map(|t| t.and_utc())
-                    .unwrap_or_else(Utc::now);
-                s.estimated_spend_since(start)?
-            } else {
-                0.0
+    fn reserve_spend_job(
+        &self,
+        store: Option<&JobStore>,
+        job: &mut JobResult,
+        this_job_usd: f64,
+    ) -> Result<()> {
+        jobs::check_or_reserve_spend(store, &self.limits, job, this_job_usd)
+    }
+
+    /// Probe actual audio stem duration in seconds (ceiling, clamped `1..=900`) so
+    /// `minimax-h3-lipsync` (billed per second of audio up to 15 min) cannot underestimate spend.
+    fn probe_lipsync_audio_duration_s(req: &VideoGenerateRequest) -> Option<u32> {
+        let media = req
+            .reference_audios
+            .first()
+            .and_then(AudioReference::as_media)?;
+        match media {
+            MediaRef::Path { path } => crate::craft_video::probe_media(Path::new(path))
+                .ok()
+                .map(|p| p.duration_s)
+                .filter(|&d| d.is_finite() && d > 0.0)
+                .map(|d| (d.ceil() as u32).clamp(1, 900)),
+            MediaRef::Url { url } if url.trim_start().starts_with("data:") => {
+                let (bytes, ext) = library::decode_data_url_or_b64(url).ok()?;
+                let tmp = std::env::temp_dir().join(format!(
+                    "imaginarium-lipsync-probe-{}.{}",
+                    ulid::Ulid::new(),
+                    ext
+                ));
+                std::fs::write(&tmp, &bytes).ok()?;
+                let dur = crate::craft_video::probe_media(&tmp)
+                    .ok()
+                    .map(|p| p.duration_s)
+                    .filter(|&d| d.is_finite() && d > 0.0)
+                    .map(|d| (d.ceil() as u32).clamp(1, 900));
+                let _ = std::fs::remove_file(&tmp);
+                dur
             }
-        } else {
-            0.0
-        };
-        self.limits.check(this_job_usd, spent_today)
+            _ => None,
+        }
     }
 
     fn auth_headers(&self) -> Result<HeaderMap> {
@@ -468,51 +492,112 @@ impl FalClient {
                         body: format!("fal result fetch failed: {res_text}"),
                     });
                 }
-                let res_json: Value = serde_json::from_str(&res_text)
-                    .map_err(|e| Error::other(format!("fal result JSON: {e}")))?;
-                let video_url = res_json
+                let res_json: Value = match serde_json::from_str(&res_text) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        return self.fail_job_err(
+                            job,
+                            store,
+                            Error::other(format!("fal result JSON: {e}")),
+                        )
+                    }
+                };
+                let Some(video_url) = res_json
                     .pointer("/video/url")
                     .and_then(Value::as_str)
                     .or_else(|| res_json.get("url").and_then(Value::as_str))
-                    .ok_or_else(|| {
-                        Error::other(format!("fal response missing video.url: {res_text}"))
-                    })?
-                    .to_string();
+                    .map(str::to_string)
+                else {
+                    return self.fail_job_err(
+                        job,
+                        store,
+                        Error::other(format!("fal response missing video.url: {res_text}")),
+                    );
+                };
 
                 let mut local_path: Option<String> = None;
                 let mut content_url: Option<String> = None;
+                let mut dl_err: Option<String> = None;
                 if self.auto_download {
-                    let dir = library.ensure_job_dir(&job.job_id)?;
-                    let dl = self.http.get(&video_url).send().await?;
-                    if !dl.status().is_success() {
-                        return Err(Error::Upstream {
-                            status: dl.status().as_u16(),
-                            body: "failed to download fal video output".into(),
-                        });
+                    let dl_res: Result<(std::path::PathBuf, String)> = async {
+                        let dir = library.ensure_job_dir(&job.job_id)?;
+                        let out_path = dir.join("00.mp4");
+                        library::download_url(&self.http, &video_url, &out_path).await?;
+                        if std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0) == 0 {
+                            let _ = std::fs::remove_file(&out_path);
+                            return Err(Error::other("fal video download produced 0 bytes"));
+                        }
+                        let _ =
+                            crate::craft_video::generate_thumb(&out_path, &dir.join("thumb.jpg"));
+                        if let Some(p) = &job.prompt {
+                            let _ = library.write_prompt(&dir, p);
+                        }
+                        let _ = library.write_meta(
+                            &dir,
+                            &json!({
+                                "provider": "fal",
+                                "model": job.model,
+                                "upstream_request_id": job.upstream_request_id,
+                                "seed": res_json.get("seed"),
+                                "duration": res_json.get("duration"),
+                                "video_url": video_url,
+                            }),
+                        );
+                        Ok((out_path.clone(), Library::content_url(&job.job_id, 0)))
                     }
-                    let bytes = dl.bytes().await?;
-                    let out_path = dir.join("00.mp4");
-                    std::fs::write(&out_path, &bytes)?;
-                    let _ = crate::craft_video::generate_thumb(&out_path, &dir.join("thumb.jpg"));
-                    if let Some(p) = &job.prompt {
-                        let _ = library.write_prompt(&dir, p);
+                    .await;
+                    match dl_res {
+                        Ok((p, cu)) => {
+                            local_path = Some(p.display().to_string());
+                            content_url = Some(cu);
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                job_id = %job.job_id,
+                                error = %e,
+                                "fal video auto_download failed; preserving upstream_url"
+                            );
+                            dl_err = Some(format!(
+                                "auto_download failed; asset kept as upstream url only: {e}"
+                            ));
+                        }
                     }
-                    let _ = library.write_meta(
-                        &dir,
-                        &json!({
-                            "provider": "fal",
-                            "model": job.model,
-                            "upstream_request_id": job.upstream_request_id,
-                            "seed": res_json.get("seed"),
-                            "duration": res_json.get("duration"),
-                            "video_url": video_url,
-                        }),
-                    );
-                    local_path = Some(out_path.display().to_string());
-                    content_url = Some(Library::content_url(&job.job_id, 0));
                 }
 
-                job.ok = true;
+                // Reconcile actual billed duration (especially important for minimax-h3-lipsync).
+                let actual_dur_s = res_json
+                    .get("duration")
+                    .and_then(|v| v.as_f64().or_else(|| v.as_u64().map(|u| u as f64)))
+                    .or_else(|| {
+                        local_path
+                            .as_deref()
+                            .and_then(|p| crate::craft_video::probe_media(Path::new(p)).ok())
+                            .map(|m| m.duration_s)
+                    })
+                    .filter(|&d| d.is_finite() && d > 0.0);
+                if let (Some(d), Ok(mid)) = (actual_dur_s, ModelId::parse(&job.model)) {
+                    let actual_usd =
+                        estimate::estimate_video(mid, (d.ceil() as u32).max(1), None).estimated_usd;
+                    let prev_usd = job
+                        .usage
+                        .as_ref()
+                        .and_then(|u| u.estimated_usd)
+                        .unwrap_or(0.0);
+                    job.usage = Some(UsageInfo {
+                        estimated_usd: Some(actual_usd.max(prev_usd)),
+                        upstream_ticks: None,
+                    });
+                }
+
+                if let Some(err_msg) = dl_err {
+                    job.ok = false;
+                    job.error = Some(err_msg);
+                    job.error_type = Some("download".into());
+                } else {
+                    job.ok = true;
+                    job.error = None;
+                    job.error_type = None;
+                }
                 job.status = JobStatus::Done;
                 job.completed_at = Some(Utc::now());
                 job.assets = vec![Asset {
@@ -549,8 +634,26 @@ impl FalClient {
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
         let deadline = tokio::time::Instant::now() + self.poll_timeout;
+        let mut transient_failures = 0u32;
         loop {
-            job = self.poll_once_inner(job, library, store).await?;
+            match self.poll_once_inner(job.clone(), library, store).await {
+                Ok(next) => {
+                    transient_failures = 0;
+                    job = next;
+                }
+                Err(e) if e.is_transient_poll() && transient_failures < 3 => {
+                    transient_failures += 1;
+                    tracing::warn!(
+                        job_id = %job.job_id,
+                        attempt = transient_failures,
+                        error = %e,
+                        "transient fal status poll error; retrying"
+                    );
+                    tokio::time::sleep(self.poll_interval).await;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
             if matches!(
                 job.status,
                 JobStatus::Done | JobStatus::Failed | JobStatus::Expired | JobStatus::Cancelled
@@ -558,6 +661,17 @@ impl FalClient {
                 return Ok(job);
             }
             if tokio::time::Instant::now() >= deadline {
+                job.ok = false;
+                job.status = JobStatus::Running;
+                job.error = Some(format!(
+                    "poll timeout after {}s; job may still be running — re-poll with job_wait / job_status",
+                    self.poll_timeout.as_secs()
+                ));
+                job.error_type = Some("timeout".into());
+                job.completed_at = None;
+                if let Some(s) = store {
+                    s.upsert_result(&job)?;
+                }
                 return Ok(job);
             }
             tokio::time::sleep(self.poll_interval).await;
@@ -641,10 +755,15 @@ impl MediaProvider for FalClient {
             req.reference_audios.len(),
         )?;
 
-        let est_dur = req.duration.unwrap_or(8);
+        let est_dur = if model == ModelId::MinimaxH3Lipsync {
+            Self::probe_lipsync_audio_duration_s(&req)
+                .map(|p| p.max(req.duration.unwrap_or(1)))
+                .unwrap_or_else(|| req.duration.unwrap_or(8))
+        } else {
+            req.duration.unwrap_or(8)
+        };
         let cost = estimate::estimate_video(model, est_dur, req.resolution.as_deref());
         self.check_rate()?;
-        self.check_spend(store, cost.estimated_usd)?;
 
         let mut job = jobs::pending_job(
             JobMode::VideoGenerate,
@@ -655,14 +774,8 @@ impl MediaProvider for FalClient {
                 Some(normalized_prompt.clone())
             },
         );
-        job.usage = Some(UsageInfo {
-            estimated_usd: Some(cost.estimated_usd),
-            upstream_ticks: None,
-        });
         job.status = JobStatus::Running;
-        if let Some(s) = store {
-            s.upsert_result(&job)?;
-        }
+        self.reserve_spend_job(store, &mut job, cost.estimated_usd)?;
 
         let endpoint = Self::select_endpoint(model, &req);
         let payload = match self.build_payload(model, &req, &normalized_prompt).await {
@@ -762,6 +875,12 @@ impl MediaProvider for FalClient {
         let job = store
             .get(job_id)?
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        if matches!(
+            job.status,
+            JobStatus::Done | JobStatus::Failed | JobStatus::Expired | JobStatus::Cancelled
+        ) {
+            return Ok(job);
+        }
         self.poll_once_inner(job, library, Some(store)).await
     }
 
@@ -774,6 +893,12 @@ impl MediaProvider for FalClient {
         let job = store
             .get(job_id)?
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        if matches!(
+            job.status,
+            JobStatus::Done | JobStatus::Failed | JobStatus::Expired | JobStatus::Cancelled
+        ) {
+            return Ok(job);
+        }
         self.wait_inner(job, library, Some(store)).await
     }
 }
