@@ -110,6 +110,13 @@ impl JobStore {
                 created_at TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_spend_created ON spend_ledger(created_at DESC);
+            CREATE TABLE IF NOT EXISTS h3_gemini_prompt_cache (
+                cache_key TEXT PRIMARY KEY,
+                model_id TEXT NOT NULL,
+                prompt_text TEXT NOT NULL,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
             "#,
         )?;
         Ok(())
@@ -271,6 +278,50 @@ impl JobStore {
                 conn.execute("DELETE FROM spend_ledger WHERE id = ?1", params![id])?;
             }
         }
+        Ok(())
+    }
+
+    pub fn get_h3_prompt_cache(&self, cache_key: &str) -> Result<Option<(String, u64)>> {
+        let conn = self.conn.lock().map_err(|e| Error::Db(e.to_string()))?;
+        let mut stmt = conn.prepare(
+            "SELECT prompt_text, total_tokens FROM h3_gemini_prompt_cache WHERE cache_key = ?1",
+        )?;
+        let mut rows = stmt.query(params![cache_key])?;
+        if let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            let toks: i64 = row.get(1)?;
+            Ok(Some((text, toks.max(0) as u64)))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn put_h3_prompt_cache(
+        &self,
+        cache_key: &str,
+        model_id: &str,
+        prompt_text: &str,
+        total_tokens: u64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| Error::Db(e.to_string()))?;
+        conn.execute(
+            r#"
+            INSERT INTO h3_gemini_prompt_cache (cache_key, model_id, prompt_text, total_tokens, created_at)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(cache_key) DO UPDATE SET
+                model_id = excluded.model_id,
+                prompt_text = excluded.prompt_text,
+                total_tokens = excluded.total_tokens,
+                created_at = excluded.created_at
+            "#,
+            params![
+                cache_key,
+                model_id,
+                prompt_text,
+                total_tokens as i64,
+                Utc::now().to_rfc3339(),
+            ],
+        )?;
         Ok(())
     }
 
