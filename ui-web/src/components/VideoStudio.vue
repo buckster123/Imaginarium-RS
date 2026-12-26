@@ -95,6 +95,63 @@
           </div>
         </div>
 
+        <!-- vLLM-Omni 0.34+ H3 LoRA, Continuation & Sigma Panel -->
+        <div
+          class="voices-box control-box"
+          v-if="(model === 'h3-omni' || isOpenVideoModel) && mode !== 'edit' && mode !== 'extend'"
+        >
+          <div class="field-head" style="margin-bottom: 0.35rem">
+            <span class="voices-title" style="margin: 0">vLLM-Omni · H3 LoRA &amp; Continuation</span>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              @click="showH3OmniPanel = !showH3OmniPanel"
+            >
+              {{ showH3OmniPanel ? 'Hide' : 'Configure' }}
+            </button>
+          </div>
+          <template v-if="showH3OmniPanel">
+            <div class="field">
+              <label>LoRA Stack (loras/ · [name=]file.safetensors[:scale])</label>
+              <input
+                v-model="h3LoraSpecs"
+                placeholder="anim2d.safetensors:0.8, late=refiner.safetensors:0.6"
+              />
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>Continue From (22f tail)</label>
+                <input v-model="h3ContinueFrom" placeholder="library:<prior_h3_job_id>" />
+              </div>
+              <div class="field">
+                <label>Overlap Frames (5+17k)</label>
+                <input v-model.number="h3ContinueOverlap" type="number" min="5" step="17" placeholder="22" />
+              </div>
+            </div>
+            <div class="grid-2">
+              <div class="field">
+                <label>Audio Mode</label>
+                <select v-model="h3AudioMode">
+                  <option value="">default (auto)</option>
+                  <option value="auto">auto</option>
+                  <option value="lock_source">lock_source (clean t=1.0 lock)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>H3 Sigma Preset</label>
+                <select v-model="h3SigmaPreset">
+                  <option value="">default</option>
+                  <option value="t2v_balanced_7">T2V Balanced (shift 7)</option>
+                  <option value="t2v_max_surreal_6">T2V Max Surreal (shift 6)</option>
+                  <option value="t2v_safest_8">T2V Safest (shift 8)</option>
+                  <option value="i2v_surreal_7">I2V Surreal (shift 7)</option>
+                  <option value="i2v_safe_surreal_8">I2V Safe Surreal (shift 8)</option>
+                </select>
+              </div>
+            </div>
+          </template>
+        </div>
+
         <!-- Visual Forge Mk2 5-Pass ControlBridge Panel (wan-vace-14b & h3-omni) -->
         <div class="voices-box control-box" v-if="supportsControlBridge && mode !== 'extend'">
           <div class="voices-title">Visual Forge Mk2 · 5-Pass ControlBridge</div>
@@ -365,6 +422,41 @@ const sourceRef = ref('')
 const maskRef = ref('')
 const controlScale = ref(1.0)
 const enableTranscription = ref(true)
+const showH3OmniPanel = ref(false)
+const h3LoraSpecs = ref('')
+const h3ContinueFrom = ref('')
+const h3ContinueOverlap = ref(22)
+const h3AudioMode = ref('')
+const h3SigmaPreset = ref('')
+
+function parseUiLoraSpecs(raw) {
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .map((entry) => {
+      let left = entry
+      let scale = 1.0
+      const colonIdx = entry.lastIndexOf(':')
+      if (colonIdx > 0) {
+        const maybeNum = Number(entry.slice(colonIdx + 1))
+        if (Number.isFinite(maybeNum)) {
+          scale = maybeNum
+          left = entry.slice(0, colonIdx).trim()
+        }
+      }
+      const eqIdx = left.indexOf('=')
+      if (eqIdx > 0) {
+        return {
+          name: left.slice(0, eqIdx).trim(),
+          filename: left.slice(eqIdx + 1).trim(),
+          scale,
+        }
+      }
+      const stem = left.replace(/\.safetensors$/i, '')
+      return { name: stem, filename: left, scale }
+    })
+}
 
 const licenseTiers = [
   { id: 'all', label: 'All' },
@@ -724,6 +816,23 @@ async function run() {
             control_context_scale: Number(controlScale.value),
           }
         : {}
+    const parsedLoras =
+      model.value === 'h3-omni' || isOpenVideoModel.value
+        ? parseUiLoraSpecs(h3LoraSpecs.value)
+        : []
+    const h3OmniFields =
+      model.value === 'h3-omni' || isOpenVideoModel.value
+        ? {
+            loras: parsedLoras.length ? parsedLoras : undefined,
+            continue_from: h3ContinueFrom.value.trim() || undefined,
+            continue_overlap_frames:
+              h3ContinueFrom.value.trim() && Number(h3ContinueOverlap.value) >= 5
+                ? Number(h3ContinueOverlap.value)
+                : undefined,
+            audio_mode: h3AudioMode.value || undefined,
+            sigma_preset: h3SigmaPreset.value || undefined,
+          }
+        : {}
     const bodyBase = {
       prompt: prompt.value || undefined,
       model: model.value || undefined,
@@ -733,6 +842,7 @@ async function run() {
       seed: (isH3Model.value || isOpenVideoModel.value) && seed.value !== '' ? Number(seed.value) : undefined,
       enable_transcription: isH3Lipsync.value ? enableTranscription.value : undefined,
       ...controlFields,
+      ...h3OmniFields,
     }
     const collectH3Audios = async () => {
       const list = [...parsedRefAudioRefs.value]

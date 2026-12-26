@@ -11,6 +11,13 @@
         <button class="seg-btn" :class="{ active: mode === 'blender' }" @click="mode = 'blender'">
           ❖ 3D Scene (Blender)
         </button>
+        <button
+          class="seg-btn"
+          :class="{ active: mode === 'video-forge' }"
+          @click="mode = 'video-forge'"
+        >
+          ⛓ Video Forge (H3 Chain &amp; LoRA)
+        </button>
       </div>
       <span class="muted sub-hint">
         {{
@@ -18,7 +25,9 @@
             ? 'Paint, crop, color-grade, or paint a hard binary mask for Nano Banana 3 fill'
             : mode === 'video'
               ? 'Trim, mix fades, add text overlays, and render locally with ffmpeg'
-              : 'Optional local Blender 3D parallax, motion guides (for V2V restyle), audio-reactive scenes & 3D emblems'
+              : mode === 'blender'
+                ? 'Optional local Blender 3D parallax, motion guides (for V2V restyle), audio-reactive scenes & 3D emblems'
+                : 'Pure-Rust MiniMax H3 multi-clip [S_i] ⇄ [B_k] chain, non-cascading Screening Room rerolls, .safetensors LoRA surgeon & audio/mask labs'
         }}
       </span>
     </div>
@@ -43,6 +52,13 @@
       @busy="$emit('busy', $event)"
       @chain="$emit('chain', $event)"
     />
+    <VideoForgeChain
+      v-show="mode === 'video-forge'"
+      :chain-payload="videoForgeChain"
+      @done="$emit('done', $event)"
+      @busy="$emit('busy', $event)"
+      @chain-consumed="$emit('chain-consumed')"
+    />
   </div>
 </template>
 
@@ -51,6 +67,7 @@ import { ref, watch } from 'vue'
 import ImageCraft from './ImageCraft.vue'
 import VideoCraft from './VideoCraft.vue'
 import BlenderStudio from './BlenderStudio.vue'
+import VideoForgeChain from './VideoForgeChain.vue'
 
 const props = defineProps({
   chainPayload: { type: Object, default: null },
@@ -60,6 +77,7 @@ defineEmits(['done', 'busy', 'chain', 'chain-consumed'])
 const mode = ref('image')
 const imageChain = ref(null)
 const videoChain = ref(null)
+const videoForgeChain = ref(null)
 
 watch(
   () => props.chainPayload,
@@ -71,6 +89,9 @@ watch(
     } else if (p.action === 'video-craft' || p.action === 'craft-video') {
       mode.value = 'video'
       videoChain.value = p
+    } else if (p.action === 'video-forge') {
+      mode.value = 'video-forge'
+      videoForgeChain.value = p
     }
   }
 )

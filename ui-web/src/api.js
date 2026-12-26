@@ -292,6 +292,84 @@ export const api = {
     const base = `${proto}//${window.location.host}/ws/visual/${encodeURIComponent(id)}`
     return t ? `${base}?token=${encodeURIComponent(t)}` : base
   },
+
+  // Pure-Rust Video-Forge (/v1/video-forge/*)
+  videoForgeLoras: () => request('/v1/video-forge/loras'),
+  videoForgeLoraInspect: (filename) =>
+    request('/v1/video-forge/loras/inspect', {
+      method: 'POST',
+      body: JSON.stringify({ filename }),
+    }),
+  videoForgeLoraExport: (body) =>
+    request('/v1/video-forge/loras/export', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeLoraCompose: (body) =>
+    request('/v1/video-forge/loras/compose', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeTimelinePlan: (body) =>
+    request('/v1/video-forge/timeline/plan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeAudioEnvelope: (body) =>
+    request('/v1/video-forge/audio-envelope', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeMaskProfile: (body) =>
+    request('/v1/video-forge/mask-profile', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeAutoprompt: (body) =>
+    request('/v1/video-forge/autoprompt', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeProjects: () => request('/v1/video-forge/projects'),
+  videoForgeCreateProject: (body) =>
+    request('/v1/video-forge/projects', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeGetProject: (id) =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}`),
+  videoForgeProjectAutoprompt: (id, body = {}) =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}/autoprompt`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeProjectReroll: (id, body = {}) =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}/reroll`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeProjectRender: (id, body = { assemble_master: true }) =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}/render`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgePublishReview: (id, body = {}) =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}/publish-review`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  videoForgeCheckpoints: (id) =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}/checkpoints`),
+  videoForgeCreateCheckpoint: (id, label = '') =>
+    request(`/v1/video-forge/projects/${encodeURIComponent(id)}/checkpoints`, {
+      method: 'POST',
+      body: JSON.stringify({ label }),
+    }),
+  videoForgeRollbackCheckpoint: (id, chkId) =>
+    request(
+      `/v1/video-forge/projects/${encodeURIComponent(id)}/checkpoints/${encodeURIComponent(chkId)}/rollback`,
+      { method: 'POST', body: '{}' }
+    ),
 }
 
 /** Build an authenticated library content URL with optional multi-asset index. */

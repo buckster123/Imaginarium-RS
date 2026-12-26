@@ -6,7 +6,7 @@ description: "Project operating charter for Imaginarium-RS — 12-crate pure MIT
 
 > **Agent Identity:** `FORGE` (⚒ — Systems & Forge Core) / `CASTOR` (🎬 — Music & Cinema Production)
 > **Repository:** `buckster123/Imaginarium-RS` · **Trunk Branch:** `master`
-> **Core Mission:** 100% commercial-safe (`MIT OR Apache-2.0`) pure-Rust multi-provider media studio (33 models), pure-Rust 48 kHz AI DAW (**Audio Forge Mk2**: 21 synths + SFZ, Airwindows/NAM/IR mastering, CLAP/VST3 host, MIR ears), real-time/headless 60 fps GPU VJ & 5-pass AI video bridge (**Visual Forge Mk2**: `wgpu 30` + `naga 30` + `vello 0.12`, ISF v2.0, OSC/Art-Net/sACN/WLED), local Blender 5.2 3D & animated SVG craft, 3-tier V-JEPA 2 Video QA, zero-drift `ffmpeg` `craft_video`, and LAN Screening Room across **52 MCP tools**, REST/WS, CLI, and embedded Vue 3 Studio+.
+> **Core Mission:** 100% commercial-safe (`MIT OR Apache-2.0`) pure-Rust multi-provider media studio (33 models), pure-Rust 48 kHz AI DAW (**Audio Forge Mk2**: 21 synths + SFZ, Airwindows/NAM/IR mastering, CLAP/VST3 host, MIR ears), real-time/headless 60 fps GPU VJ & 5-pass AI video bridge (**Visual Forge Mk2**: `wgpu 30` + `naga 30` + `vello 0.12`, ISF v2.0, OSC/Art-Net/sACN/WLED), pure-Rust **Video-Forge** (MiniMax H3 `.safetensors` LoRA surgeon/composer, `5+17k` / `40 Hz` timeline & audio envelope, `O(W*H)` 2D EDT masks, Gemini auto-prompt, `[S_i] ⇄ [B_k]` multi-clip chain & non-cascading Screening Room rerolls), local Blender 5.2 3D & animated SVG craft, 3-tier V-JEPA 2 Video QA, zero-drift `ffmpeg` `craft_video`, and LAN Screening Room across **53 MCP tools**, 117 HTTP/SSE/WS ops, CLI, and embedded Vue 3 Studio+.
 
 Machine-wide rules (`~/.gemini/GEMINI.md`) and modular domain rules (`~/.gemini/config/rules/*.md`) are active in Antigravity (`agy`).
 
@@ -28,10 +28,10 @@ crates/
   visual-core/        # Visual DAG, SignalBinding, ITU-R BT.1702 PhotosensitivityGovernor, DuplexCommandBus, store
   visual-engine/      # Headless wgpu 30 + naga 30 + vello 0.12 renderer, ISF v2.0 transpiler, 5-pass video bridge, GPU evolution
   visual-io/          # Pro VJ & room lighting I/O: OSC, Art-Net 4, sACN E1.31, WLED DDP, opt-in ALSA MIDI (`--features midi`)
-  imaginarium-core/   # MediaProvider router (xAI, Google, fal.ai, vLLM-Omni, Open Audio, TTS), SQLite jobs/tokens/reviews, craft_video, Blender, SVG, Video QA, HME
-  imaginarium-mcp/    # `imaginarium-mcp` — 52-tool NDJSON MCP-over-stdio server (Local + HTTP `--proxy` backends)
-  imaginarium-server/ # Axum 0.8 REST/SSE/WS daemon (:8791/:8792) + rust-embed `ui-web/dist` Studio+ & Screening Room
-  imaginarium-cli/    # `imaginarium` — clap CLI (`serve`, `mcp`, `image`, `video`, `audio`, `forge`, `visual`, `craft`, `jobs`, `library`)
+  imaginarium-core/   # MediaProvider router (xAI, Google, fal.ai, vLLM-Omni, Open Audio, TTS), Video-Forge (H3 LoRA/timeline/envelope/EDT/chain), SQLite jobs/tokens/reviews, craft_video, Blender, SVG, Video QA, HME
+  imaginarium-mcp/    # `imaginarium-mcp` — 53-tool NDJSON MCP-over-stdio server (Local + HTTP `--proxy` backends)
+  imaginarium-server/ # Axum 0.8 REST/SSE/WS daemon (:8791/:8792, 117 ops) + rust-embed `ui-web/dist` Studio+ & Screening Room
+  imaginarium-cli/    # `imaginarium` — clap CLI (`serve`, `mcp`, `image`, `video`, `audio`, `forge`, `visual`, `video-forge`, `craft`, `jobs`, `library`)
 ui-web/               # Vue 3 + Vite zero-CDN Studio+, Audio Forge DAW, Visual Forge WebGPU/WebGL2 VJ Deck & LAN Screening Room
 openapi/              # `imaginarium-v1.yaml` HTTP API contract
 scripts/              # `backup-imaginarium.sh`, `install-local.sh`, Vast.ai bootstrap & V-JEPA 2 / SA3 / Wan-Animate-2 sidecars
@@ -48,8 +48,8 @@ scripts/              # `backup-imaginarium.sh`, `install-local.sh`, Vast.ai boo
 
 - **Local-First `library:{job_id}` & WAL SQLite Truth (`D1`):** Every asset persists under `YYYY/MM/DD/<ulid>/` + WAL SQLite `imaginarium.db` (`0600`). Never chain ephemeral upstream URLs; always pass `library:{job_id}[#n]`.
 - **100% Pure `MIT OR Apache-2.0` Commercial Firewall (`D2`, `D3`):** All 12 workspace crates and `ui-web/` are strictly `MIT OR Apache-2.0` (`deny.toml` enforced in CI; zero GPL/LGPL/AGPL/MPL crates; native Slint UI lives in `../ApexOS-RS`). Models carry explicit 4-tier `LicenseTier` metadata (`apache2`, `indie-safe`, `custom-restricted`, `commercial-api`).
-- **Sacred 52-Tool MCP Stdio Contract (`D4`):** Hand-rolled NDJSON JSON-RPC 2.0 (`"2024-11-05"`), `stdout` strictly reserved for JSON-RPC frames (`tracing` -> `stderr`, every spawned `ffmpeg` MUST pass `-nostdin` + `Stdio::null()`), `initialize` + `ping` inside main loop (`server/discover` safe), 1:1 `LocalBackend` & `ProxyBackend` parity.
-- **Loopback, LAN & Remote Path Confinement (`D5`, `D6`):** Non-loopback binds fail closed without auth; `--allow-lan-review-no-auth` opens strictly RFC1918 view/decide routes for `/v1/reviews*`; HTTP/WS routes enforce `Host` + `Origin` CSWSH guards and reject bare host filesystem paths (`G1`).
+- **Sacred 53-Tool MCP Stdio Contract (`D4`):** Hand-rolled NDJSON JSON-RPC 2.0 (`"2024-11-05"`), `stdout` strictly reserved for JSON-RPC frames (`tracing` -> `stderr`, every spawned `ffmpeg` MUST pass `-nostdin` + `Stdio::null()`), `initialize` + `ping` inside main loop (`server/discover` safe), 1:1 `LocalBackend` & `ProxyBackend` parity.
+- **Loopback, LAN & Remote Path Confinement (`D5`, `D6`):** Non-loopback binds fail closed without auth; `--allow-lan-review-no-auth` opens strictly RFC1918 view/decide routes for `/v1/reviews*`; HTTP/WS routes enforce `Host` + `Origin` CSWSH guards, reject bare host filesystem paths (`G1`), and confine H3 `.safetensors` LoRAs strictly to `{IMAGINARIUM_HOME}/loras/`.
 - **Keyless `$0` Local Mode & Spend Honesty (`D7`, `D12`):** `imaginarium serve` boots cleanly without cloud keys (`503` on unconfigured cloud routes). Paid poll timeouts stay recoverable (`Running` + `error_type="timeout"`), never fake-failed or fake-succeeded.
 - **Full-Duplex Forges, GPU Lock & Safety (`D8`–`D10`):** Audio (`/ws/audio/{id}`) and Visual (`/ws/visual/{id}`) share `LockMode` (`HardLock`/`SoftGuard`); lock `wgpu 30` + `naga 30` + `vello 0.12`; enforce post-compositor ITU-R BT.1702 (`< 3 flashes/s`); serialize headless `blender`; confine external `.clap`/`.vst3` plugins.
 

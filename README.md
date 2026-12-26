@@ -10,7 +10,7 @@ Generate images &amp; cinema video, compose &amp; master music in a pure-Rust AI
 <p>
 <img alt="license" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue">
 <img alt="rust" src="https://img.shields.io/badge/rust-12%20crates-orange?logo=rust&logoColor=white">
-<img alt="capabilities" src="https://img.shields.io/badge/33%20models%20%C2%B7%2052%20MCP%20tools%20%C2%B7%2021%20synths%20%2B%20SFZ%20%C2%B7%20Visual%20Forge%20Mk2-22c55e">
+<img alt="capabilities" src="https://img.shields.io/badge/33%20models%20%C2%B7%2053%20MCP%20tools%20%C2%B7%2021%20synths%20%2B%20SFZ%20%C2%B7%20Visual%20%26%20Video%20Forge-22c55e">
 <img alt="spdx" src="https://img.shields.io/badge/workspace-100%25%20MIT%2FApache--2.0%20permissive%20SPDX-14b8a6">
 </p>
 
@@ -63,7 +63,7 @@ imaginarium serve --bind 127.0.0.1:8791
 # Open http://127.0.0.1:8791 in your browser (or use --bind 0.0.0.0:8791 --allow-lan-review-no-auth for your home LAN!)
 ```
 
-**Using an AI coding/creative agent?** Point Antigravity CLI, Claude Code, Cursor, Hermes, or ApexOS at the built-in **52-tool MCP server** — no HTTP daemon required:
+**Using an AI coding/creative agent?** Point Antigravity CLI, Claude Code, Cursor, Hermes, or ApexOS at the built-in **53-tool MCP server** — no HTTP daemon required:
 
 ```bash
 imaginarium mcp                                      # local stdio MCP server
@@ -80,8 +80,8 @@ imaginarium mcp --proxy http://192.168.0.10:8791     # or thin edge proxy to you
 | **Audio Forge Viewport** | Live human + AI music jamming | Open `http://<host>:8791/#/forge/<project_id>` — real-time WebSocket DAW + 5 interactive synth canvases |
 | **Visual Forge VJ Deck &amp; LAN TV Stage** | Live 60 fps shaders, Pi-5 TVs &amp; room lights | Open `/#/vj/<project_id>` (VJ Deck + Pass Picker + `🧬 Evolve` + `💡 I/O`) or `/#/vj/stage/<project_id>` (zero-chrome TV Stage) |
 | **LAN Screening Room Co-Op v2** | Big-speaker &amp; tablet A/B review | Open `http://<host>:8791/#/screening/<review_id>` — synced A/B audio/video audition, timestamped cues &amp; atomic Co-Op merge |
-| **52-Tool MCP Server** | Autonomous AI agents | `imaginarium mcp` (stdio) + plug-and-play multi-file Agent Skills in [`.agents/skills/`](.agents/skills/) |
-| **CLI &amp; 99-Op HTTP/WS API** | Scripts, pipelines, ApexOS Imagine | `imaginarium <image\|video\|audio\|forge\|visual\|blender\|svg\|review>` · `/v1/*` + `/ws/{audio,visual}/{id}` (`openapi/imaginarium-v1.yaml`) |
+| **53-Tool MCP Server** | Autonomous AI agents | `imaginarium mcp` (stdio) + plug-and-play multi-file Agent Skills in [`.agents/skills/`](.agents/skills/) |
+| **CLI &amp; 117-Op HTTP/WS API** | Scripts, pipelines, ApexOS Imagine | `imaginarium <image\|video\|audio\|forge\|visual\|video-forge\|blender\|svg\|review>` · `/v1/*` + `/ws/{audio,visual}/{id}` (`openapi/imaginarium-v1.yaml`) |
 
 ---
 
@@ -94,7 +94,7 @@ flowchart LR
     subgraph Clients["Clients (Zero Keys Needed)"]
         Browser["Browser Studio+, Audio Forge &amp; VJ Deck<br/>Vue 3 · WebGPU/WebGL2 · WebSocket"]
         Screen["LAN Screening Room &amp; Pi-5 TV Stage<br/>Big Speakers / TV / WLED &amp; DMX"]
-        Agent["AI Agents<br/>52-Tool MCP · Skills"]
+        Agent["AI Agents<br/>53-Tool MCP · Skills"]
         Edge["Edge Node / ApexOS Imagine"]
     end
 
@@ -163,7 +163,7 @@ ln -s "$(pwd)/.agents/skills/imaginarium-short-film" ~/.agents/skills/imaginariu
 
 ## Deep-Dives for Builders & Nerds
 
-Expand any section below for exact models, pricing, CLI recipes, all 52 MCP tools, Audio Forge &amp; Visual Forge specs, all 99 HTTP/SSE/WS operations, and security architecture.
+Expand any section below for exact models, pricing, CLI recipes, all 53 MCP tools, Audio Forge, Visual Forge &amp; Video-Forge specs, all 117 HTTP/SSE/WS operations, and security architecture.
 
 <details>
 <summary><strong>📊 Full 33-Model Capability, Cost &amp; License Firewall Matrix</strong> (xAI · Google Gemini &amp; Lyria 4 · Apache-2.0 Wan2.2/VACE/Animate-2 · Indie-Safe LTX-2.5 · MiniMax H3 · Open Audio · Local TTS)</summary>
@@ -311,9 +311,9 @@ imaginarium audio speak   -t "Signal locked. <short pause> Ready to transmit." -
 </details>
 
 <details>
-<summary><strong>🔌 All 52 MCP Tools &amp; 99-Operation HTTP / SSE / WebSocket Surface</strong> (see <code>docs/AGENTS.md</code> &amp; <code>openapi/imaginarium-v1.yaml</code>)</summary>
+<summary><strong>🔌 All 53 MCP Tools &amp; 117-Operation HTTP / SSE / WebSocket Surface</strong> (see <code>docs/AGENTS.md</code> &amp; <code>openapi/imaginarium-v1.yaml</code>)</summary>
 
-**MCP Tools (52 total via `imaginarium mcp`):**
+**MCP Tools (53 total via `imaginarium mcp`):**
 - **Discovery &amp; Jobs (5):** `imaginarium_models`, `imaginarium_estimate`, `imaginarium_job_status`, `imaginarium_job_wait`, `imaginarium_jobs_list`
 - **Images (4):** `imaginarium_image_generate`, `imaginarium_image_edit`, `imaginarium_image_decompose`, `imaginarium_image_upscale`
 - **Video &amp; QA (5):** `imaginarium_video_generate`, `imaginarium_video_edit`, `imaginarium_video_extend`, `imaginarium_extract_frame`, `imaginarium_video_qa`
@@ -322,6 +322,7 @@ imaginarium audio speak   -t "Signal locked. <short pause> Ready to transmit." -
 - **LAN Screening Room (2):** `imaginarium_review_create`, `imaginarium_review_wait`
 - **Audio Forge Mk2 Pure-Rust DAW (17):** `imaginarium_forge_project`, `imaginarium_forge_command`, `imaginarium_forge_checkpoint`, `imaginarium_forge_render`, `imaginarium_forge_analyze`, `imaginarium_forge_audition`, `imaginarium_forge_sample`, `imaginarium_forge_synth`, `imaginarium_forge_clap`, `imaginarium_forge_plugin_scan`, `imaginarium_forge_plugin_inspect`, `imaginarium_forge_plugin_load`, `imaginarium_forge_plugin_set`, `imaginarium_forge_evolve`, `imaginarium_forge_chimera`, `imaginarium_forge_compare`, `imaginarium_forge_events`
 - **Visual Forge Mk2 Pure-Rust GPU VJ &amp; I/O (10):** `imaginarium_visual_project`, `imaginarium_visual_command`, `imaginarium_visual_checkpoint`, `imaginarium_visual_eval_wgsl`, `imaginarium_visual_capture`, `imaginarium_visual_render`, `imaginarium_visual_events`, `imaginarium_visual_isf`, `imaginarium_visual_evolve`, `imaginarium_visual_io`
+- **Pure-Rust Video-Forge (1):** `imaginarium_video_forge` (H3 `.safetensors` LoRA surgeon/composer, `5+17k` timeline &amp; sigmas, `(1,4,4,4,4)` audio envelope, `O(W*H)` 2D EDT mask profiler, Gemini FFLF auto-prompt, `[S_i] ⇄ [B_k]` multi-clip chain &amp; non-cascading Screening Room rerolls)
 
 **HTTP &amp; WebSocket Routes:**
 `GET /health` · `GET /v1/models` · `POST /v1/estimate` · `POST /v1/images/{generations,edits,decompose,upscale}` · `POST /v1/videos/{generations,edits,extensions,extract-frame,qa}` · `POST /v1/audio/{analyze,slice,speech,music,sfx}` · `GET|POST /v1/craft/{video/render,blender/presets,blender/render,svg/presets,svg/render}` · `GET|POST /v1/jobs[/{id}[/wait]]` · `GET|POST /v1/library[/{id}/{content,thumb}|/import]` · `GET|POST|DELETE /v1/reviews[/{id}[/decide|/items/{i}/content]|/events]` · `/v1/audio-forge/*` (28 DAW/Sample/Synth/CLAP/Evolve/Chimera/Compare/Calibration endpoints) · `/v1/visual-forge/*` (projects, commands, checkpoints, presets, shader-bundle, wgsl/eval, isf, capture, render, evolve, events, io/{status,midi,osc,dmx}, sync-lights) · `WS /ws/audio/{id}` · `WS /ws/visual/{id}` · `GET|POST|DELETE /v1/tokens[/{id}]`.
@@ -345,10 +346,10 @@ crates/
   visual-io/           # Native Pro VJ & lighting I/O: OSC, Art-Net 4, sACN E1.31, WLED DDP, MIDI, stage sharing
   imaginarium-core/    # MediaProvider, ProviderRouter, 33-model catalog, HME, Blender, SVG, Video QA, Craft, Forges
   imaginarium-cli/     # Unified `imaginarium` binary                                         (MIT/Apache-2.0)
-  imaginarium-mcp/     # 52-tool MCP stdio server (+ thin fat-node proxy)                     (MIT/Apache-2.0)
-  imaginarium-server/  # Axum 99-op API, Audio/Visual WS sync, SSE Screening Room, Studio+ UI (MIT/Apache-2.0)
-ui-web/                # Vue 3 Studio+, Audio Forge, Visual Forge VJ Deck & Screening Room (embedded dist/)
-openapi/               # imaginarium-v1.yaml (CI-enforced 99-operation HTTP/SSE/WS contract)
+  imaginarium-mcp/     # 53-tool MCP stdio server (+ thin fat-node proxy)                     (MIT/Apache-2.0)
+  imaginarium-server/  # Axum 117-op API, Audio/Visual WS sync, SSE Screening Room, Studio+ UI (MIT/Apache-2.0)
+ui-web/                # Vue 3 Studio+, Audio Forge, Visual Forge VJ Deck, Video-Forge & Screening Room (embedded dist/)
+openapi/               # imaginarium-v1.yaml (CI-enforced 117-operation HTTP/SSE/WS contract)
 scripts/               # Backup/install helpers + Vast.ai bootstrappers (Open Video, Audio Studio, V-JEPA 2, SA3)
 docs/                  # Charter, Gotchas, Architecture, Audio Forge, Visual Forge, Agent/MCP guide, Licensing
 .agents/skills/        # Portable multi-file Agent Skills (progressive disclosure, 27B-friendly)

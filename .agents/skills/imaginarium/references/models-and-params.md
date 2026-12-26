@@ -25,7 +25,7 @@
 | `minimax-h3-lipsync` | `h3-lipsync`, `lipsync` | `fal.ai` (`commercial_api`) | **5–900s** | `480p`, `768p`, `1080p` | 1 portrait `image` (AR `0.4–2.5`, incl. native `21:9`!) + 1 audio slice | `$0.05`/`$0.08`/`$0.16`/s; `enable_transcription: true` default; 1-frame exact sync |
 | `minimax-h3-max` | `h3-max` | `fal.ai` (`commercial_api`) | 5–15s | `480p`, `768p`, `1080p`, `2k` | ≤9 `reference_images`, ≤3 `reference_videos`, ≤3 `reference_audios` (`Ref2VA`, **max 12 combined**) | `$0.05`/`$0.08`/`$0.16`/s; audio refs free; native 32 kHz stereo |
 | `minimax-h3-turbo` | `h3-turbo` | `fal.ai` (`commercial_api`) | 5–15s | `480p`, `768p` | Budget `T2VA` / `I2VA` | `$0.025`/`$0.04`/s |
-| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | `vLLM-Omni` (`custom_restricted`) | 4–15s (`17k+5`) | `480p`, `768p`, `1080p`, `2k` (`32px`) | ≤9 images, ≤3 videos, ≤3 audios (max 12), optional ControlNet + `timeline_guides` (≤8 beat-pinned frames) | **`$0.00` marginal API spend** (`:8813`); native 32 kHz stereo |
+| `minimax-h3-omni` | `h3`, `h3-omni`, `h3-ref2va`, `h3-fl2va` | `vLLM-Omni` (`custom_restricted`) | 4–15s (`17k+5`) | `480p`, `768p`, `1080p`, `2k` (`32px`) | ≤9 images, ≤3 videos, ≤3 audios (max 12), ControlNet + `guide_files` + signed `timeline_guides` (`0, 36, -22`), dynamic `loras`, `continue_from` (`22f`), `audio_mode: "lock_source"`, `sigma_preset` | **`$0.00` marginal API spend** (`:8813`); native 32 kHz stereo |
 | `wan22-ti2v-5b` | `wan22-5b`, `wan-ti2v`, `wan-5b` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px` · `1280×704`) | T2V + I2V (`image`, `last_frame`) | **`$0.00` Apache-2.0** workhorse (~21–30 GiB BF16, `flow_shift=5.0` @ 720p) |
 | `wan22-t2v-a14b` | `wan22-t2v`, `wan-t2v` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px`) | T2V (`boundary_ratio=0.875`) | **`$0.00` Apache-2.0** 28B/14B MoE high-motion cinema |
 | `wan22-i2v-a14b` | `wan22-i2v`, `wan-i2v` | `vLLM-Omni` (`apache2`) | 2–10s (`4k+1`) | `480p`, `720p` (`16px`) | I2V (`image`, `last_frame`, `boundary_ratio=0.875`) | **`$0.00` Apache-2.0** flagship hero I2V cinema |
@@ -65,7 +65,7 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 
 ---
 
-## 2. All 52 MCP Tools at a Glance
+## 2. All 53 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
@@ -121,6 +121,7 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_visual_isf` | Free (`$0`) | Sync | List built-in MIT ISF v2.0 presets, transpile custom `.fs` ISF shaders to WGSL via `naga 30`, or apply |
 | `imaginarium_visual_evolve` | Free (`$0`) | Sync | GPU Evolutionary Look Discovery (80+ genomes in ~104 ms against `VisionTelemetry` targets) + optional apply |
 | `imaginarium_visual_io` | Free (`$0`) | Sync | Pro VJ &amp; Room Lighting I/O (`status`, `midi_devices`, `send_osc`, `send_dmx` Art-Net/sACN/WLED DDP, `sync_project_lights`) |
+| `imaginarium_video_forge` | Free (`$0`) / Paid* | Sync | Pure-Rust Video-Forge: H3 `.safetensors` LoRA surgeon/composer (`lora_*`), `5+17k` timeline &amp; sigmas (`timeline_plan`), `(1,4,4,4,4)` audio envelope (`audio_envelope`), `O(W*H)` 2D EDT mask profiler (`mask_profile`), cached Gemini `FFLF` auto-prompt (`autoprompt`), and `[S_i] ⇄ [B_k]` multi-clip chain projects w/ 4 bridge strategies &amp; non-cascading Screening Room rerolls (`project_*`, `checkpoint_*`) |
 
 ---
 
