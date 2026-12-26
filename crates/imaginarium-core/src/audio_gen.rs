@@ -433,6 +433,7 @@ pub async fn music_generate(
             req.model.as_str()
         )));
     }
+    cfg.limits.check_model_license(req.model)?;
     if req.model.provider() == ProviderId::Google {
         let client = crate::google::GoogleClient::from_config(cfg)?;
         return client.music_generate(&req, library, store).await;
@@ -521,6 +522,7 @@ pub async fn sfx_generate(
             req.model.as_str()
         )));
     }
+    cfg.limits.check_model_license(req.model)?;
     let prompt = req.prompt.trim();
     if prompt.is_empty() {
         return Err(Error::invalid_mode("SFX prompt cannot be empty"));
@@ -1164,6 +1166,12 @@ async fn run_acestep_cpp(
     n: u32,
     base_seed: u64,
 ) -> Result<Vec<GeneratedTake>> {
+    if req.reference_audio.is_some() || req.repaint_start_s.is_some() || req.repaint_end_s.is_some()
+    {
+        return Err(Error::invalid_mode(
+            "acestep.cpp backend supports text/lyrics-to-music only; use the Python ACE-Step api_server.py backend ([acestep] backend = \"python\") for reference_audio cover or repaint conditioning",
+        ));
+    }
     let mut takes = Vec::with_capacity(n as usize);
     let lm_url = format!("{base_url}/lm");
     let synth_url = format!("{base_url}/synth");

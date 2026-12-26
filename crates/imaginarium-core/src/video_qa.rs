@@ -272,16 +272,18 @@ pub async fn run_video_qa(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    let explicit_vlm_requested = req.always_run_vlm || req.escalate_vlm.is_some();
     let should_run_vlm =
         requested_vlm.is_some() && (req.always_run_vlm || !passed || is_borderline);
     if let (true, Some(vlm_model_raw)) = (should_run_vlm, requested_vlm) {
         let model_slug = resolve_audio_analysis_model(Some(vlm_model_raw))?;
         let est_cost = 0.002f64;
-        if let Some(s) = store {
-            let today =
-                s.estimated_spend_since(chrono::Utc::now() - chrono::Duration::hours(24))?;
-            cfg.limits.check(est_cost, today)?;
-        }
+        let aux_spend_id = if let Some(s) = store {
+            Some(s.reserve_auxiliary_spend("video_qa_vlm", model_slug, est_cost, &cfg.limits)?)
+        } else {
+            cfg.limits.check(est_cost, 0.0)?;
+            None
+        };
         match call_tier2_vlm_judge(
             cfg,
             video_path,
@@ -306,8 +308,14 @@ pub async fn run_video_qa(
                 }
             }
             Err(e) => {
+                if let (Some(s), Some(id)) = (store, aux_spend_id.as_deref()) {
+                    let _ = s.settle_auxiliary_spend(id, None);
+                }
                 warn!(model = model_slug, error = %e, "Tier 2 VLM judge failed");
                 defect_flags.push("tier2_vlm_error".to_string());
+                if explicit_vlm_requested || is_borderline {
+                    passed = false;
+                }
             }
         }
     }
@@ -1077,10 +1085,8 @@ async fn call_tier2_vlm_judge(
     }
     let doc: Value = serde_json::from_str(&text)
         .map_err(|e| Error::other(format!("parse Gemini Tier 2 response: {e}")))?;
-    let raw_json = doc
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| Error::other("Gemini Tier 2 returned empty text"))?;
+    let raw_json = crate::audio_semantic::extract_non_thought_candidate_text(&doc)
+        .ok_or_else(|| Error::other("Gemini Tier 2 returned no non-thought text part"))?;
     let cleaned = raw_json
         .trim()
         .trim_start_matches("```json")

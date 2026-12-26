@@ -12,7 +12,6 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tracing::info;
@@ -301,23 +300,33 @@ pub async fn analyze_audio_semantic(
     }
 
     let est_usd = estimate_semantic_audio_usd(model, duration_s);
-    if est_usd > 0.0 {
-        let day_start = Utc::now()
-            .date_naive()
-            .and_hms_opt(0, 0, 0)
-            .map(|dt| dt.and_utc())
-            .unwrap_or_else(Utc::now);
-        let spent_today = store
-            .and_then(|s| s.estimated_spend_since(day_start).ok())
-            .unwrap_or(0.0);
-        cfg.limits.check(est_usd, spent_today)?;
-    }
-
     let key = cfg.resolve_google_api_key()?;
+    let aux_spend_id = if est_usd > 0.0 {
+        if let Some(s) = store {
+            Some(s.reserve_auxiliary_spend("audio_semantic", model, est_usd, &cfg.limits)?)
+        } else {
+            cfg.limits.check(est_usd, 0.0)?;
+            None
+        }
+    } else {
+        None
+    };
+
     let path_owned = path.to_path_buf();
-    let (bytes, mime) = tokio::task::spawn_blocking(move || prepare_audio_for_gemini(&path_owned))
-        .await
-        .map_err(|e| Error::other(format!("prepare audio task: {e}")))??;
+    let (bytes, mime) =
+        match tokio::task::spawn_blocking(move || prepare_audio_for_gemini(&path_owned))
+            .await
+            .map_err(|e| Error::other(format!("prepare audio task: {e}")))
+            .and_then(|r| r)
+        {
+            Ok(v) => v,
+            Err(e) => {
+                if let (Some(s), Some(id)) = (store, aux_spend_id.as_deref()) {
+                    let _ = s.settle_auxiliary_spend(id, None);
+                }
+                return Err(e);
+            }
+        };
 
     let prompt = build_musical_director_prompt(
         duration_s,
@@ -363,13 +372,21 @@ pub async fn analyze_audio_semantic(
         "running Stage-2 Gemini native-audio musical analysis"
     );
 
-    let resp = http
+    let resp = match http
         .post(&url)
         .header("x-goog-api-key", key)
         .json(&payload)
         .send()
         .await
-        .map_err(|e| Error::other(format!("Google audio analysis request: {e}")))?;
+    {
+        Ok(r) => r,
+        Err(e) => {
+            if let (Some(s), Some(id)) = (store, aux_spend_id.as_deref()) {
+                let _ = s.settle_auxiliary_spend(id, None);
+            }
+            return Err(Error::other(format!("Google audio analysis request: {e}")));
+        }
+    };
 
     let status = resp.status();
     let text = resp
@@ -378,6 +395,9 @@ pub async fn analyze_audio_semantic(
         .map_err(|e| Error::other(format!("read Google audio analysis response: {e}")))?;
 
     if !status.is_success() {
+        if let (Some(s), Some(id)) = (store, aux_spend_id.as_deref()) {
+            let _ = s.settle_auxiliary_spend(id, None);
+        }
         return Err(Error::Upstream {
             status: status.as_u16(),
             body: text.chars().take(600).collect::<String>(),
@@ -387,24 +407,12 @@ pub async fn analyze_audio_semantic(
     let doc: Value = serde_json::from_str(&text)
         .map_err(|e| Error::other(format!("parse Google audio analysis envelope: {e}")))?;
 
-    let cand_text = doc
-        .get("candidates")
-        .and_then(|c| c.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|c| c.get("content"))
-        .and_then(|c| c.get("parts"))
-        .and_then(|p| p.as_array())
-        .and_then(|parts| {
-            parts
-                .iter()
-                .find_map(|p| p.get("text").and_then(|t| t.as_str()))
-        })
-        .ok_or_else(|| {
-            Error::other(format!(
-                "Google audio analysis response missing candidates[0].content.parts[].text: {}",
-                text.chars().take(300).collect::<String>()
-            ))
-        })?;
+    let cand_text = extract_non_thought_candidate_text(&doc).ok_or_else(|| {
+        Error::other(format!(
+            "Google audio analysis response missing non-thought candidates[0].content.parts[].text: {}",
+            text.chars().take(300).collect::<String>()
+        ))
+    })?;
 
     let cleaned = strip_json_fences(cand_text);
     let parsed: RawSemanticResponse = serde_json::from_str(cleaned).map_err(|e| {
@@ -415,7 +423,30 @@ pub async fn analyze_audio_semantic(
     })?;
 
     let usage = estimate_from_usage_metadata(model, doc.get("usageMetadata"), duration_s);
+    if let (Some(s), Some(id)) = (store, aux_spend_id.as_deref()) {
+        let _ = s.settle_auxiliary_spend(id, usage.estimated_usd);
+    }
     Ok((model.to_string(), parsed, usage))
+}
+
+/// Extract the first non-`thought` text part from a Gemini `generateContent` response.
+pub(crate) fn extract_non_thought_candidate_text(doc: &Value) -> Option<&str> {
+    doc.get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|c| c.get("content"))
+        .and_then(|c| c.get("parts"))
+        .and_then(|p| p.as_array())
+        .and_then(|parts| {
+            parts.iter().find_map(|p| {
+                if p.get("thought").and_then(Value::as_bool).unwrap_or(false) {
+                    return None;
+                }
+                p.get("text")
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.trim().is_empty())
+            })
+        })
 }
 
 /// Complete **3-Stage Hybrid Musical Engine**:
@@ -467,6 +498,21 @@ mod tests {
         );
         assert!(resolve_audio_analysis_model(Some("../evil")).is_err());
         assert!(resolve_audio_analysis_model(Some("gpt-4o")).is_err());
+
+        let doc = serde_json::json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "thought": true, "text": "Let me analyze the chorus structure..." },
+                        { "text": "{\"genre\":\"synthwave\"}" }
+                    ]
+                }
+            }]
+        });
+        assert_eq!(
+            extract_non_thought_candidate_text(&doc),
+            Some("{\"genre\":\"synthwave\"}")
+        );
     }
 
     #[test]

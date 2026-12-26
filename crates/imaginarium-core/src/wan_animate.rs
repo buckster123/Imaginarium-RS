@@ -326,10 +326,23 @@ impl MediaProvider for WanAnimateClient {
             }
         };
 
-        let job_dir = library.ensure_job_dir(&job.job_id)?;
+        if video_bytes.is_empty() {
+            return self.fail_job_err(
+                job,
+                store,
+                Error::other("wan-animate-2 returned an empty 0-byte video payload"),
+            );
+        }
+
+        let job_dir = match library.ensure_job_dir(&job.job_id) {
+            Ok(d) => d,
+            Err(e) => return self.fail_job_err(job, store, e),
+        };
         let _ = library.write_prompt(&job_dir, &prompt);
         let dest = job_dir.join("00.mp4");
-        std::fs::write(&dest, &video_bytes)?;
+        if let Err(e) = std::fs::write(&dest, &video_bytes) {
+            return self.fail_job_err(job, store, Error::from(e));
+        }
 
         job.ok = true;
         job.status = JobStatus::Done;

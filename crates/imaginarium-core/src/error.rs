@@ -75,6 +75,18 @@ impl Error {
     pub fn other(msg: impl Into<String>) -> Self {
         Self::Other(msg.into())
     }
+
+    /// True for transient transport hiccups or HTTP 429/502/503/504 during status polling.
+    pub fn is_transient_poll(&self) -> bool {
+        matches!(
+            self,
+            Self::UpstreamTransport(_)
+                | Self::Upstream {
+                    status: 429 | 502 | 503 | 504,
+                    ..
+                }
+        )
+    }
 }
 
 impl From<serde_json::Error> for Error {

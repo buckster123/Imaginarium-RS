@@ -21,6 +21,7 @@ use crate::jobs::JobStore;
 use crate::library::Library;
 use crate::minimax_omni::MinimaxOmniClient;
 use crate::models::{self, ModelId, ProviderId, VideoMode};
+use crate::rate_limit::RateLimiter;
 use crate::types::{JobId, JobResult};
 use crate::wan_animate::WanAnimateClient;
 
@@ -169,6 +170,7 @@ pub struct ProviderStatus {
 pub struct ProviderRouter {
     cfg: Config,
     use_local_rate: bool,
+    local_rate: Option<RateLimiter>,
     xai: OnceLock<ImagineClient>,
     google: OnceLock<GoogleClient>,
     fal: OnceLock<FalClient>,
@@ -179,9 +181,11 @@ pub struct ProviderRouter {
 
 impl ProviderRouter {
     pub fn from_config(cfg: Config) -> Self {
+        let local_rate = RateLimiter::from_limits(&cfg.limits);
         Self {
             cfg,
             use_local_rate: true,
+            local_rate,
             xai: OnceLock::new(),
             google: OnceLock::new(),
             fal: OnceLock::new(),
@@ -193,6 +197,7 @@ impl ProviderRouter {
 
     pub fn without_local_rate(mut self) -> Self {
         self.use_local_rate = false;
+        self.local_rate = None;
         self
     }
 
@@ -381,6 +386,12 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
+        if matches!(req.model.provider(), ProviderId::Google | ProviderId::Xai) {
+            if let Some(lim) = &self.local_rate {
+                lim.check("local")?;
+            }
+        }
         crate::speech::speech_generate(&self.cfg, req, library, store).await
     }
 
@@ -390,6 +401,10 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
+        if req.model.provider() == ProviderId::Google {
+            return self.google()?.music_generate(&req, library, store).await;
+        }
         crate::audio_gen::music_generate(&self.cfg, req, library, store).await
     }
 
@@ -399,6 +414,7 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
         crate::audio_gen::sfx_generate(&self.cfg, req, library, store).await
     }
 
@@ -408,6 +424,7 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
         self.provider_for(req.model.provider())?
             .image_generate(req, library, store)
             .await
@@ -419,6 +436,7 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
         self.provider_for(req.model.provider())?
             .image_edit(req, library, store)
             .await
@@ -430,6 +448,7 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
         if !models::get(req.model).capabilities.layer_decomposition {
             return Err(Error::invalid_mode(format!(
                 "layer decomposition is only supported on gemini-nano-banana-3 (got {})",
@@ -445,6 +464,7 @@ impl ProviderRouter {
         library: &Library,
         store: Option<&JobStore>,
     ) -> Result<JobResult> {
+        self.cfg.limits.check_model_license(req.model)?;
         if !models::get(req.model).capabilities.upscale {
             return Err(Error::invalid_mode(format!(
                 "direct upscale is only supported on gemini-nano-banana-3 (got {})",
@@ -464,6 +484,7 @@ impl ProviderRouter {
         let model = req
             .model
             .unwrap_or_else(|| models::default_video_model_for(VideoMode::TextToVideo));
+        self.cfg.limits.check_model_license(model)?;
         self.provider_for(model.provider())?
             .video_generate(req, library, store, wait)
             .await
@@ -477,6 +498,7 @@ impl ProviderRouter {
         wait: bool,
     ) -> Result<JobResult> {
         let model = req.model.unwrap_or(ModelId::Video);
+        self.cfg.limits.check_model_license(model)?;
         self.provider_for(model.provider())?
             .video_edit(req, library, store, wait)
             .await
@@ -490,6 +512,7 @@ impl ProviderRouter {
         wait: bool,
     ) -> Result<JobResult> {
         let model = req.model.unwrap_or(ModelId::Video);
+        self.cfg.limits.check_model_license(model)?;
         self.provider_for(model.provider())?
             .video_extend(req, library, store, wait)
             .await
