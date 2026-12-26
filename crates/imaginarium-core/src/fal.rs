@@ -1086,6 +1086,7 @@ mod tests {
                     enable_transcription: Some(true),
                     control: None,
                     timeline_guides: vec![],
+                    h3_omni: None,
                 },
                 &lib,
                 Some(&store),

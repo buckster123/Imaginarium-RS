@@ -583,6 +583,7 @@ impl Backend for LocalBackend {
                     enable_transcription,
                     control,
                     timeline_guides,
+                    h3_omni: None,
                 },
                 &self.library,
                 Some(&jobs),
