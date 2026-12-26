@@ -1,4 +1,4 @@
-# Agent Integration &amp; 52-Tool MCP Reference
+# Agent Integration &amp; 53-Tool MCP Reference
 
 ## Antigravity CLI / Claude Code / Cursor MCP JSON
 
@@ -60,7 +60,7 @@ restart = "always"
 
 ---
 
-## All 52 MCP Tools
+## All 53 MCP Tools
 
 ### Discovery, Spend &amp; Jobs (5)
 
@@ -153,6 +153,12 @@ restart = "always"
 | `imaginarium_visual_isf` | List built-in MIT ISF v2.0 presets, transpile custom ISF `.fs` shaders to WGSL via pure-Rust `naga 30`, or apply to a layer |
 | `imaginarium_visual_evolve` | GPU Evolutionary Look Discovery — evaluate 80+ visual genomes in ~104 ms against `VisionTelemetry` targets &amp; optionally apply the winner |
 | `imaginarium_visual_io` | Pro VJ &amp; Room Lighting I/O: `status`, `midi_devices`, `send_osc`, `send_dmx` (`artnet`/`sacn`/`wled_ddp`), and live GPU → Room Lights `sync_project_lights` |
+
+### Pure-Rust Video-Forge (1 — `$0` local LoRA/DSP/Chain + optional Gemini/Video renders)
+
+| Tool | Purpose |
+|---|---|
+| `imaginarium_video_forge` | Pure-Rust MiniMax H3 `.safetensors` LoRA inspection, selective 52-block/refiner surgery &amp; rank-concatenated multi-LoRA composition (`lora_list`, `lora_inspect`, `lora_export`, `lora_compose`), `5+17k` &amp; `40 Hz` continuation/loop timeline &amp; sigma planner (`timeline_plan`), 5-mode audio-reactive `(1,4,4,4,4)` envelope &amp; PNG chart (`audio_envelope`), `O(W*H)` 2D EDT spatial mask profiler &amp; 3-panel preview (`mask_profile`), 2-stage SQLite-cached Gemini `FFLF`/`Img2Vid` auto-prompt batching (`autoprompt`), and alternating `[S_i] ⇄ [B_k]` multi-clip chain projects with 4 seam-bridging strategies, non-cascading selective rerolls + Screening Room `TimelineNote` timestamp ingestion, master cut assembly, 1-click Screening Room publishing, and atomic checkpoints |
 
 ---
 

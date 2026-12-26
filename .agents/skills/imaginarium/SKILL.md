@@ -10,8 +10,10 @@ description: >-
   generating open-weight music/SFX (Lyria 4, Music3, ACE Music v1 Flash, ACE-Step, Stable Audio 3),
   running 3-tier V-JEPA 2 Video QA, publishing LAN Screening Room reviews, rendering
   local Blender 5.2 3D or animated SVG motion graphics, synthesizing speech, running
-  the 3-Stage Hybrid Musical Engine, slicing audio, extracting frames, or assembling
-  multi-clip video timelines with Imaginarium-RS (via 52 MCP tools, CLI, or HTTP API).
+  the 3-Stage Hybrid Musical Engine, running Pure-Rust Video-Forge (H3 .safetensors LoRA
+  surgeon/composer, 5+17k timeline, audio envelope, 2D EDT masks, Gemini FFLF auto-prompt &
+  non-cascading multi-clip chains), slicing audio, extracting frames, or assembling
+  multi-clip video timelines with Imaginarium-RS (via 53 MCP tools, CLI, or HTTP API).
 ---
 
 # Imaginarium-RS Media Studio
@@ -23,7 +25,7 @@ Imaginarium-RS is a local-first, 100% pure `MIT OR Apache-2.0` (12-crate) multi-
 > - **Short films, talking-character reels, 2.5D parallax & surreal latent-space shorts**: load **`imaginarium-short-film`**.
 >
 > **Deep reference manuals (load only the one you need):**
-> - Full **33-model** & **52-tool** catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
+> - Full **33-model** & **53-tool** catalog + `VideoTimeline` v1.1 schema: [references/models-and-params.md](./references/models-and-params.md)
 > - **Audio Forge Mk2** pure-Rust AI DAW (21 synths + SFZ, 17 tools, Airwindows/NAM/IR/Mastering v2, CLAP+VST3 host, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` curve): [references/audio-forge.md](./references/audio-forge.md)
 > - **Visual Forge Mk2** pure-Rust GPU VJ, 1080p60 visualizers, ISF v2.0, `SynthAnatomy`, 5-pass AI Video Bridge, GPU Evolution &amp; OSC/DMX/WLED I/O (10 tools): [references/visual-forge.md](./references/visual-forge.md)
 > - Open-weight commercial Music & SFX stack (`MiniMax-Music3`, `ACE Music v1 Flash`, `ACE-Step 1.5/XL`, `Stable Audio 3.0`): [references/open-audio-music-and-sfx.md](./references/open-audio-music-and-sfx.md)
@@ -64,6 +66,7 @@ Imaginarium-RS is a local-first, 100% pure `MIT OR Apache-2.0` (12-crate) multi-
 | **Open-weight SFX, foley, risers & beds (`$0` API)** | `stable-audio-3-small-sfx` (`sa3-sfx`), `stable-audio-3-medium` | Local CPU / GPU (`:8816`) | `imaginarium_sfx_generate`: 433M CPU-capable `small-sfx` (~2 GB RAM, 5s in ~0.7s) & 1.4B `medium` trained on licensed Freesound/AudioSparx data |
 | **Pure-Rust AI DAW (compose, 21 synths + SFZ, Airwindows/NAM/IR, CLAP/VST3, calibration)** | `imaginarium_forge_*` (17 tools) | Local Rust (`$0`) | Deterministic 48 kHz DAW, sub-50ms pitch/harmonicity audition, `wavetable_pro`/`sfz_sampler`/`partial_flock`/`eigen_mesh`/`chimera_splice`/`hyper_matrix`, crash-isolated CLAP+VST3 host, live Vue `/ws/audio/{id}`, `imaginarium_forge_compare` → `calibration_log.jsonl` |
 | **Pure-Rust GPU VJ, 1080p60 visualizers, 5-pass AI guides &amp; room lights** | `imaginarium_visual_*` (10 tools) | Local `wgpu 30` (`$0`) | Faster-than-realtime 1080p60 MP4 + simultaneous 5-pass (`beauty_alpha` WebM, `edges`, `depth`, `flow`), GPU Look Evolution (~104 ms / 80 genomes), WGSL + ISF v2.0 + 4 `SynthAnatomy` + `vello` overlays, dual WebGPU/WebGL2 browser stage (`/#/vj/:id`, `/#/vj/stage/:id`), OSC/Art-Net/sACN/WLED DDP |
+| **Pure-Rust Video-Forge (H3 LoRA surgeon, 5+17k timeline, EDT masks &amp; multi-clip chains)** | `imaginarium_video_forge` | Local Rust (`$0`) + optional Gemini/Video | `.safetensors` LoRA 208-target surgery &amp; rank-concatenated compose (`loras/`), `5+17k`/`40 Hz` planner, `(1,4,4,4,4)` audio envelope, `O(W*H)` 2D EDT masks, SQLite-cached Gemini `FFLF` auto-prompt, `[S_i] ⇄ [B_k]` 4-strategy seam bridging &amp; non-cascading Screening Room rerolls |
 | **3-Tier Video Quality &amp; Motion Gate (`accept\|retry\|escalate_to_vlm`)** | `imaginarium_video_qa` | Local (`$0`) + optional GPU/VLM | Tier-0 pure-Rust optical-flow motion-guide matcher + freeze/jump detector; optional Tier-1 Vast.ai **V-JEPA 2** physics sidecar (`IMAGINARIUM_JEPA_URL`); optional Tier-2 Gemini Flash VLM judge |
 | **LAN Human Screening Room (audio/video/still A/B sign-off)** | `imaginarium_review_create` / `imaginarium_review_wait` | Local LAN (`$0`) | Zero-auth local screening UI (`http://<host>:8792/#/screening/<id>`) w/ synced A/B compare so the user can audition on big speakers and send structured votes/notes back |
 | **Deep musical/lyrical & lip-sync cut analysis** | `imaginarium_analyze_audio` (`semantic: true`) | Local DSP + `gemini-4-neon` | 3-Stage Hybrid Musical Engine: BPM + stereo vocal-pause VAD + unbroken stanza `lipsync_blocks` + facial acting cues |
