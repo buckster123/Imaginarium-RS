@@ -596,3 +596,46 @@ fn resolve_fm6op_patch(preset: Option<&str>, project_dir: &Path) -> anyhow::Resu
 pub fn register_builtin_synths() {
     register_plugin_factory(Box::new(BuiltinSynthFactory));
 }
+
+#[cfg(test)]
+mod s3_dsp_safety_tests {
+    use super::*;
+
+    #[test]
+    fn wavetable_pro_reset_determinism_and_live_dsp_nan_clamp_safety() {
+        let mut wt = WavetableProSynth::new("basic_shapes", "formant_vocal", 0xABCD);
+        let _ = wt.set_param("noise_level", &ControlValue::Float { value: 0.25 });
+        let _ = wt.set_param("unison_voices", &ControlValue::Float { value: 4.0 });
+        let _ = wt.set_param("unison_detune", &ControlValue::Float { value: 25.0 });
+        wt.note_on(60, 0.9, 123);
+        let mut l1 = vec![0.0f32; 512];
+        let mut r1 = vec![0.0f32; 512];
+        wt.process_block(48_000, &mut l1, &mut r1);
+
+        wt.reset();
+        wt.note_on(60, 0.9, 123);
+        let mut l2 = vec![0.0f32; 512];
+        let mut r2 = vec![0.0f32; 512];
+        wt.process_block(48_000, &mut l2, &mut r2);
+        assert_eq!(
+            l1, l2,
+            "WavetableProSynth::reset() must reseed rng & drift deterministically"
+        );
+        assert_eq!(r1, r2);
+
+        // LiveDspSynth must never panic or emit NaN when clamp() / filters receive extreme or zero-div expressions.
+        let mut dsp = LiveDspSynth::compile(
+            "let mod_sig = sine(freq * 2.0) / 0.0; (saw(freq) + mod_sig) >> lowpass(1200, 0.8) >> clamp(1.0, -1.0)",
+            &std::collections::BTreeMap::new(),
+            77,
+        )
+        .unwrap();
+        assert!(!dsp.set_param("cutoff", &ControlValue::Float { value: f64::NAN }));
+        dsp.note_on_microtonal(60, 60.386, 0.85, 99);
+        let mut dl = vec![0.0f32; 512];
+        let mut dr = vec![0.0f32; 512];
+        dsp.process_block(48_000, &mut dl, &mut dr);
+        assert!(dl.iter().all(|s| s.is_finite()) && dr.iter().all(|s| s.is_finite()));
+        assert!(dl.iter().any(|&s| s.abs() > 1e-4));
+    }
+}

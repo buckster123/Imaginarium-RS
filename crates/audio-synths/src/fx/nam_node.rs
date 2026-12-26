@@ -198,6 +198,12 @@ pub struct NamCaptureFx {
     resamp_r: Vec<f32>,
     out_l: Vec<f32>,
     out_r: Vec<f32>,
+    fifo_l: Vec<f32>,
+    fifo_r: Vec<f32>,
+    fifo_read_l: usize,
+    fifo_len_l: usize,
+    fifo_read_r: usize,
+    fifo_len_r: usize,
 }
 
 impl NamCaptureFx {
@@ -313,6 +319,8 @@ impl NamCaptureFx {
             (None, None, None, None)
         };
 
+        let fifo_cap = (max_resamp_len * 4).next_power_of_two();
+        let fifo_cushion = if needs_resample { 16 } else { 0 };
         Ok(Self {
             model_l,
             model_r,
@@ -334,6 +342,12 @@ impl NamCaptureFx {
             resamp_r: vec![0.0; max_resamp_len],
             out_l: vec![0.0; max_resamp_len],
             out_r: vec![0.0; max_resamp_len],
+            fifo_l: vec![0.0; fifo_cap],
+            fifo_r: vec![0.0; fifo_cap],
+            fifo_read_l: 0,
+            fifo_len_l: fifo_cushion,
+            fifo_read_r: 0,
+            fifo_len_r: fifo_cushion,
         })
     }
 
@@ -382,9 +396,39 @@ impl TrackFx for NamCaptureFx {
                 let n_out_l = down_l.process(&self.resamp_l[..n_mid_l], &mut self.out_l);
                 let n_out_r = down_r.process(&self.resamp_r[..n_mid_r], &mut self.out_r);
 
+                let mask = self.fifo_l.len() - 1;
+                for &s in &self.out_l[..n_out_l] {
+                    if self.fifo_len_l < self.fifo_l.len() {
+                        let w = (self.fifo_read_l + self.fifo_len_l) & mask;
+                        self.fifo_l[w] = s;
+                        self.fifo_len_l += 1;
+                    }
+                }
+                for &s in &self.out_r[..n_out_r] {
+                    if self.fifo_len_r < self.fifo_r.len() {
+                        let w = (self.fifo_read_r + self.fifo_len_r) & mask;
+                        self.fifo_r[w] = s;
+                        self.fifo_len_r += 1;
+                    }
+                }
+
                 for i in 0..chunk {
-                    let wl = if i < n_out_l { self.out_l[i] } else { 0.0 };
-                    let wr = if i < n_out_r { self.out_r[i] } else { 0.0 };
+                    let wl = if self.fifo_len_l > 0 {
+                        let v = self.fifo_l[self.fifo_read_l];
+                        self.fifo_read_l = (self.fifo_read_l + 1) & mask;
+                        self.fifo_len_l -= 1;
+                        v
+                    } else {
+                        0.0
+                    };
+                    let wr = if self.fifo_len_r > 0 {
+                        let v = self.fifo_r[self.fifo_read_r];
+                        self.fifo_read_r = (self.fifo_read_r + 1) & mask;
+                        self.fifo_len_r -= 1;
+                        v
+                    } else {
+                        0.0
+                    };
                     let dl = self.dc_l.tick(f64::from(wl)) as f32 * out_scale;
                     let dr = self.dc_r.tick(f64::from(wr)) as f32 * out_scale;
                     let yl = left[offset + i] * dry_w + dl * wet_w;
@@ -436,9 +480,21 @@ impl TrackFx for NamCaptureFx {
 
 /// Build `NamCaptureFx` from an `FxSlot` (`slot.asset_path` points to a `.nam` file).
 pub fn build_nam_fx(slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn TrackFx>> {
-    let path = slot.asset_path.as_deref()?;
+    let Some(path) = slot.asset_path.as_deref() else {
+        eprintln!(
+            "[audio-synths] NamCaptureFx slot '{}' missing asset_path",
+            slot.id
+        );
+        return None;
+    };
     match NamCaptureFx::from_file(path, sample_rate, &slot.params) {
         Ok(fx) => Some(Box::new(fx)),
-        Err(_) => None,
+        Err(e) => {
+            eprintln!(
+                "[audio-synths] NamCaptureFx slot '{}' failed to load '{}': {e}",
+                slot.id, path
+            );
+            None
+        }
     }
 }

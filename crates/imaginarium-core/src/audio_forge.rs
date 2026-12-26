@@ -439,6 +439,11 @@ pub fn evolve_instrument_to_library(
     library: &Library,
     jobs: &JobStore,
 ) -> Result<ForgeEvolveLibraryResult> {
+    static EVOLVE_LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
+    let _evolve_guard = EVOLVE_LOCK
+        .get_or_init(|| std::sync::Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let evolved = audio_synths::evolve_hyper_matrix(req)
         .map_err(|e| Error::other(format!("hyper_matrix evolve failed: {e}")))?;
 

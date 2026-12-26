@@ -3,8 +3,7 @@
 //! Uses brand-free user-facing naming ("Macro-24 Synth").
 
 use audio_core::{
-    ControlSpec, ControlValue, InstrumentManifest, ProbeSpec, UniversalSynth, BLOCK_SIZE,
-    CANONICAL_SAMPLE_RATE,
+    ControlSpec, ControlValue, InstrumentManifest, ProbeSpec, UniversalSynth, CANONICAL_SAMPLE_RATE,
 };
 use mi_plaits_dsp::voice::{Modulations, Patch, Voice, NUM_ENGINES};
 
@@ -219,6 +218,9 @@ impl UniversalSynth for MacroSynth24 {
         let Some(v) = value.as_f64() else {
             return false;
         };
+        if !v.is_finite() {
+            return false;
+        }
         match param_id {
             "engine" => self.engine = (v.round() as usize).min(NUM_ENGINES - 1),
             "harmonics" => self.harmonics = (v as f32).clamp(0.0, 1.0),
@@ -235,7 +237,7 @@ impl UniversalSynth for MacroSynth24 {
     }
 
     fn process_block(&mut self, sample_rate: u32, out_l: &mut [f32], out_r: &mut [f32]) {
-        let frames = out_l.len().min(out_r.len()).min(BLOCK_SIZE);
+        let frames = out_l.len().min(out_r.len());
         let rel_coeff = (-1.0 / (self.release_s.max(0.01) * sample_rate.max(8_000) as f32)).exp();
         let gain = self.output_gain * 0.48;
         let aux_mix = self.aux_blend;

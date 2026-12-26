@@ -200,9 +200,22 @@ pub fn decode_wav_stereo(wav_bytes: &[u8]) -> anyhow::Result<(Vec<f32>, Vec<f32>
     let ch = spec.channels.max(1) as usize;
 
     let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Float => reader.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect(),
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .map(|s| match s {
+                Ok(v) if v.is_finite() => v,
+                _ => 0.0,
+            })
+            .collect(),
         hound::SampleFormat::Int => {
-            let max_val = ((1i64 << spec.bits_per_sample.saturating_sub(1).max(1)) - 1) as f32;
+            if !(8..=32).contains(&spec.bits_per_sample) {
+                anyhow::bail!(
+                    "unsupported PCM integer WAV bits_per_sample: {} (expected 8..=32)",
+                    spec.bits_per_sample
+                );
+            }
+            let shift = u32::from(spec.bits_per_sample.saturating_sub(1).clamp(1, 31));
+            let max_val = ((1i64 << shift) - 1) as f32;
             reader
                 .samples::<i32>()
                 .map(|s| s.unwrap_or(0) as f32 / max_val)

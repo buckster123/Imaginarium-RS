@@ -8,6 +8,7 @@
 //!   can NEVER take down the DAW, Vue UI, HTTP server, or MCP server!
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -304,9 +305,10 @@ pub fn inspect_plugin_in_process(
 }
 
 /// Run an arbitrary subprocess with a strict wall-clock timeout and capture stdout cleanly.
-/// If the child segfaults, aborts, or exceeds `timeout`, returns a descriptive error without
-/// harming the parent host process!
+/// Drains `stdout` and `stderr` concurrently on background threads so large payloads
+/// (e.g. >64 KB VST3 `state_b64` blobs from Vital / Surge XT) never deadlock on pipe capacity!
 pub fn run_sandboxed_worker_cmd(exe: &Path, args: &[&str], timeout: Duration) -> Result<String> {
+    const MAX_WORKER_PIPE_BYTES: u64 = 16 * 1024 * 1024;
     let mut child = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
@@ -315,19 +317,35 @@ pub fn run_sandboxed_worker_cmd(exe: &Path, args: &[&str], timeout: Duration) ->
         .spawn()
         .with_context(|| format!("spawn crash-isolated plugin worker '{}'", exe.display()))?;
 
+    let out_handle = child.stdout.take().map(|out_pipe| {
+        std::thread::spawn(move || -> Vec<u8> {
+            let mut buf = Vec::new();
+            let _ = out_pipe.take(MAX_WORKER_PIPE_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_handle = child.stderr.take().map(|err_pipe| {
+        std::thread::spawn(move || -> Vec<u8> {
+            let mut buf = Vec::new();
+            let _ = err_pipe.take(MAX_WORKER_PIPE_BYTES).read_to_end(&mut buf);
+            buf
+        })
+    });
+
     let start = Instant::now();
     loop {
         match child.try_wait() {
-            Ok(Some(_status)) => {
-                let output = child.wait_with_output()?;
-                if output.status.success() {
-                    return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+            Ok(Some(status)) => {
+                let stdout = out_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr_bytes = err_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+                if status.success() {
+                    return Ok(String::from_utf8_lossy(&stdout).into_owned());
                 }
-                let stderr = String::from_utf8_lossy(&output.stderr);
+                let stderr = String::from_utf8_lossy(&stderr_bytes);
                 #[cfg(unix)]
                 {
                     use std::os::unix::process::ExitStatusExt;
-                    if let Some(sig) = output.status.signal() {
+                    if let Some(sig) = status.signal() {
                         return Err(anyhow!(
                             "sandboxed plugin worker crashed with signal {sig} (isolated safely): {}",
                             stderr.trim()
@@ -336,7 +354,7 @@ pub fn run_sandboxed_worker_cmd(exe: &Path, args: &[&str], timeout: Duration) ->
                 }
                 return Err(anyhow!(
                     "sandboxed plugin worker exited with {} ({})",
-                    output.status,
+                    status,
                     stderr.trim()
                 ));
             }
@@ -344,6 +362,12 @@ pub fn run_sandboxed_worker_cmd(exe: &Path, args: &[&str], timeout: Duration) ->
                 if start.elapsed() >= timeout {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = out_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = err_handle {
+                        let _ = h.join();
+                    }
                     return Err(anyhow!(
                         "sandboxed plugin worker timed out after {:.1}s (killed safely)",
                         timeout.as_secs_f32()
@@ -351,7 +375,11 @@ pub fn run_sandboxed_worker_cmd(exe: &Path, args: &[&str], timeout: Duration) ->
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
-            Err(e) => return Err(anyhow!("wait on plugin worker: {e}")),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(anyhow!("wait on plugin worker: {e}"));
+            }
         }
     }
 }

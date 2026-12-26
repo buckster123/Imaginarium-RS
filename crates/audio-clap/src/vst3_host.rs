@@ -13,6 +13,8 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{c_void, CStr};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, SyncSender};
+use std::thread::JoinHandle;
 
 use anyhow::{anyhow, Context, Result};
 use audio_core::{
@@ -23,12 +25,12 @@ use base64::Engine;
 use libloading::Library;
 use serde::{Deserialize, Serialize};
 use vst3::Steinberg::Vst::{
-    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, Event, Event_, Event__type0,
+    AudioBusBuffers, AudioBusBuffers__type0, BusDirections_, BusInfo, Event, Event_, Event__type0,
     IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentTrait, IEditController,
     IEditControllerTrait, IEventList, IEventListTrait, IHostApplication, IHostApplicationTrait,
     IParamValueQueue, IParamValueQueueTrait, IParameterChanges, IParameterChangesTrait,
     MediaTypes_, NoteOffEvent, NoteOnEvent, ParamID, ParamValue, ParameterInfo, ParameterInfo_,
-    ProcessData, ProcessModes_, ProcessSetup, String128, SymbolicSampleSizes_,
+    ProcessData, ProcessModes_, ProcessSetup, SpeakerArrangement, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     char8, int32, int64, kInvalidArgument, kNoInterface, kResultFalse, kResultOk, tresult,
@@ -572,7 +574,7 @@ impl IParameterChangesTrait for HostParamChangesImpl {
 // ---------------------------------------------------------------------------
 
 struct LoadedVst3Module {
-    factory: ComPtr<IPluginFactory>,
+    factory: Option<ComPtr<IPluginFactory>>,
     #[cfg(target_os = "linux")]
     module_exit: Option<unsafe extern "C" fn() -> bool>,
     _lib: Library,
@@ -586,15 +588,25 @@ impl LoadedVst3Module {
                 .with_context(|| format!("dlopen VST3 binary '{}'", bin_path.display()))?;
 
             #[cfg(target_os = "linux")]
-            let module_exit = {
+            let (lib, module_exit) = {
+                let unix_lib = libloading::os::unix::Library::from(lib);
+                let raw_handle = unix_lib.into_raw();
+                let lib = Library::from(libloading::os::unix::Library::from_raw(raw_handle));
                 if let Ok(entry) =
                     lib.get::<unsafe extern "C" fn(*mut c_void) -> bool>(b"ModuleEntry\0")
                 {
-                    let _ = entry(std::ptr::null_mut());
+                    if !entry(raw_handle) {
+                        return Err(anyhow!(
+                            "VST3 ModuleEntry returned false for '{}'",
+                            bin_path.display()
+                        ));
+                    }
                 }
-                lib.get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0")
+                let exit_sym = lib
+                    .get::<unsafe extern "C" fn() -> bool>(b"ModuleExit\0")
                     .ok()
-                    .map(|sym| *sym)
+                    .map(|sym| *sym);
+                (lib, exit_sym)
             };
 
             let get_factory: libloading::Symbol<unsafe extern "C" fn() -> *mut IPluginFactory> =
@@ -606,21 +618,29 @@ impl LoadedVst3Module {
                 .ok_or_else(|| anyhow!("GetPluginFactory returned null"))?;
 
             Ok(Self {
-                factory,
+                factory: Some(factory),
                 #[cfg(target_os = "linux")]
                 module_exit,
                 _lib: lib,
             })
         }
     }
+
+    fn factory(&self) -> Result<&ComPtr<IPluginFactory>> {
+        self.factory
+            .as_ref()
+            .ok_or_else(|| anyhow!("VST3 module factory already released"))
+    }
 }
 
 impl Drop for LoadedVst3Module {
     fn drop(&mut self) {
-        // Note: `self.factory` drops right after `Drop::drop` finishes, BEFORE `_lib` drops,
-        // because Rust drops struct fields in declaration order!
+        // CRITICAL: Release `IPluginFactory` COM pointer BEFORE calling `ModuleExit()`!
+        // `ModuleExit()` tears down module-global singletons/allocators; dropping `ComPtr`
+        // afterward would call `IPluginFactory::release()` through a freed vtable (UAF).
+        drop(self.factory.take());
         #[cfg(target_os = "linux")]
-        if let Some(exit_fn) = self.module_exit {
+        if let Some(exit_fn) = self.module_exit.take() {
             unsafe {
                 let _ = exit_fn();
             }
@@ -631,18 +651,19 @@ impl Drop for LoadedVst3Module {
 /// Probe a single `.vst3` bundle and enumerate all Audio Module Class descriptors inside it.
 pub fn inspect_vst3_bundle_descriptors(bundle_path: &Path) -> Result<Vec<Vst3PluginInfo>> {
     let module = LoadedVst3Module::open(bundle_path)?;
+    let factory = module.factory()?;
     let mut out = Vec::new();
     unsafe {
         let mut finfo: PFactoryInfo = std::mem::zeroed();
-        let vendor = if module.factory.getFactoryInfo(&mut finfo) == kResultOk {
+        let vendor = if factory.getFactoryInfo(&mut finfo) == kResultOk {
             c_char8_to_string(&finfo.vendor)
         } else {
             String::new()
         };
-        let count = module.factory.countClasses().max(0);
+        let count = factory.countClasses().max(0);
         for i in 0..count {
             let mut cinfo: PClassInfo = std::mem::zeroed();
-            if module.factory.getClassInfo(i, &mut cinfo) != kResultOk {
+            if factory.getClassInfo(i, &mut cinfo) != kResultOk {
                 continue;
             }
             let cat = c_char8_to_string(&cinfo.category);
@@ -678,18 +699,20 @@ pub fn inspect_vst3_plugin_params(
     })
 }
 
-/// Hosted VST3 Instrument / Effect instance implementing `UniversalSynth` and `TrackFx`.
+/// VST3 stereo speaker arrangement (`kSpeakerL | kSpeakerR = 0x1 | 0x2`).
+const VST3_SPEAKER_STEREO: SpeakerArrangement = 0x3;
+
+/// `!Send` COM instance pinned exclusively to a single dedicated worker thread.
 ///
 /// Field declaration order guarantees COM objects are terminated & released BEFORE `_module` unloads!
-pub struct Vst3PluginHost {
+struct Vst3WorkerInstance {
     name: String,
-    plugin_id: String,
     params: Vec<Vst3ParamInfo>,
     param_id_by_name: BTreeMap<String, u32>,
-    in_scratch_l: Vec<f32>,
-    in_scratch_r: Vec<f32>,
-    out_scratch_l: Vec<f32>,
-    out_scratch_r: Vec<f32>,
+    in_channels: usize,
+    out_channels: usize,
+    in_scratch: Vec<Vec<f32>>,
+    out_scratch: Vec<Vec<f32>>,
     events: ComWrapper<HostEventListImpl>,
     param_changes: ComWrapper<HostParamChangesImpl>,
     _host_app: ComWrapper<HostAppImpl>,
@@ -700,28 +723,24 @@ pub struct Vst3PluginHost {
     _module: LoadedVst3Module,
 }
 
-// SAFETY: Vst3PluginHost is owned exclusively by one render thread at a time (audio-core offline renderer).
-unsafe impl Send for Vst3PluginHost {}
-
-impl Vst3PluginHost {
-    pub fn from_file(
+impl Vst3WorkerInstance {
+    fn open_on_thread(
         bundle_path: &Path,
         plugin_id: &str,
         state_b64: Option<&str>,
         initial_params: &BTreeMap<String, f64>,
     ) -> Result<Self> {
         let module = LoadedVst3Module::open(bundle_path)?;
+        let factory = module.factory()?;
         let target_cid = hex_to_tuid(plugin_id)?;
 
         // Find display name from class info
         let mut plugin_name = plugin_id.to_string();
         unsafe {
-            let count = module.factory.countClasses().max(0);
+            let count = factory.countClasses().max(0);
             for i in 0..count {
                 let mut cinfo: PClassInfo = std::mem::zeroed();
-                if module.factory.getClassInfo(i, &mut cinfo) == kResultOk
-                    && cinfo.cid == target_cid
-                {
+                if factory.getClassInfo(i, &mut cinfo) == kResultOk && cinfo.cid == target_cid {
                     plugin_name = c_char8_to_string(&cinfo.name);
                     break;
                 }
@@ -736,7 +755,7 @@ impl Vst3PluginHost {
         // 1. Create IComponent
         let component: ComPtr<IComponent> = unsafe {
             let mut raw: *mut c_void = std::ptr::null_mut();
-            let res = module.factory.createInstance(
+            let res = factory.createInstance(
                 target_cid.as_ptr(),
                 IComponent::IID.as_ptr() as *const char8,
                 &mut raw,
@@ -772,7 +791,7 @@ impl Vst3PluginHost {
             if got_cid && ctrl_cid.iter().any(|&b| b != 0) {
                 let ctrl_opt = unsafe {
                     let mut raw: *mut c_void = std::ptr::null_mut();
-                    let res = module.factory.createInstance(
+                    let res = factory.createInstance(
                         ctrl_cid.as_ptr(),
                         IEditController::IID.as_ptr() as *const char8,
                         &mut raw,
@@ -847,8 +866,8 @@ impl Vst3PluginHost {
             }
         }
 
-        // 6. Setup audio processing & activate buses
-        unsafe {
+        // 6. Negotiate stereo on bus 0, query actual channel counts, and activate strictly bus 0
+        let (in_channels, out_channels) = unsafe {
             let mut setup = ProcessSetup {
                 processMode: ProcessModes_::kOffline as int32,
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
@@ -857,55 +876,107 @@ impl Vst3PluginHost {
             };
             let _ = processor.setupProcessing(&mut setup);
 
-            let in_audio = component.getBusCount(
-                MediaTypes_::kAudio as int32,
-                BusDirections_::kInput as int32,
-            );
-            for b in 0..in_audio.max(0) {
+            let in_audio = component
+                .getBusCount(
+                    MediaTypes_::kAudio as int32,
+                    BusDirections_::kInput as int32,
+                )
+                .max(0);
+            let out_audio = component
+                .getBusCount(
+                    MediaTypes_::kAudio as int32,
+                    BusDirections_::kOutput as int32,
+                )
+                .max(0);
+
+            if in_audio > 0 && out_audio > 0 {
+                let mut in_arr = VST3_SPEAKER_STEREO;
+                let mut out_arr = VST3_SPEAKER_STEREO;
+                let _ = processor.setBusArrangements(&mut in_arr, 1, &mut out_arr, 1);
+            } else if out_audio > 0 {
+                let mut out_arr = VST3_SPEAKER_STEREO;
+                let _ = processor.setBusArrangements(std::ptr::null_mut(), 0, &mut out_arr, 1);
+            }
+
+            for b in 0..in_audio {
                 let _ = component.activateBus(
                     MediaTypes_::kAudio as int32,
                     BusDirections_::kInput as int32,
                     b,
-                    1,
+                    if b == 0 { 1 } else { 0 },
                 );
             }
-            let out_audio = component.getBusCount(
-                MediaTypes_::kAudio as int32,
-                BusDirections_::kOutput as int32,
-            );
-            for b in 0..out_audio.max(0) {
+            for b in 0..out_audio {
                 let _ = component.activateBus(
                     MediaTypes_::kAudio as int32,
                     BusDirections_::kOutput as int32,
                     b,
-                    1,
+                    if b == 0 { 1 } else { 0 },
                 );
             }
-            let in_events = component.getBusCount(
-                MediaTypes_::kEvent as int32,
-                BusDirections_::kInput as int32,
-            );
-            for b in 0..in_events.max(0) {
+
+            let in_ch = if in_audio > 0 {
+                let mut binfo: BusInfo = std::mem::zeroed();
+                if component.getBusInfo(
+                    MediaTypes_::kAudio as int32,
+                    BusDirections_::kInput as int32,
+                    0,
+                    &mut binfo,
+                ) == kResultOk
+                {
+                    binfo.channelCount.clamp(1, 32) as usize
+                } else {
+                    2
+                }
+            } else {
+                0
+            };
+
+            let out_ch = if out_audio > 0 {
+                let mut binfo: BusInfo = std::mem::zeroed();
+                if component.getBusInfo(
+                    MediaTypes_::kAudio as int32,
+                    BusDirections_::kOutput as int32,
+                    0,
+                    &mut binfo,
+                ) == kResultOk
+                {
+                    binfo.channelCount.clamp(1, 32) as usize
+                } else {
+                    2
+                }
+            } else {
+                0
+            };
+
+            let in_events = component
+                .getBusCount(
+                    MediaTypes_::kEvent as int32,
+                    BusDirections_::kInput as int32,
+                )
+                .max(0);
+            for b in 0..in_events {
                 let _ = component.activateBus(
                     MediaTypes_::kEvent as int32,
                     BusDirections_::kInput as int32,
                     b,
-                    1,
+                    if b == 0 { 1 } else { 0 },
                 );
             }
+
             let _ = component.setActive(1);
             let _ = processor.setProcessing(1);
-        }
+            (in_ch, out_ch)
+        };
 
-        let mut host = Self {
+        let mut inst = Self {
             name: plugin_name,
-            plugin_id: plugin_id.to_string(),
             params,
             param_id_by_name,
-            in_scratch_l: vec![0.0; BLOCK_SIZE],
-            in_scratch_r: vec![0.0; BLOCK_SIZE],
-            out_scratch_l: vec![0.0; BLOCK_SIZE],
-            out_scratch_r: vec![0.0; BLOCK_SIZE],
+            in_channels,
+            out_channels,
+            in_scratch: (0..in_channels).map(|_| vec![0.0; BLOCK_SIZE]).collect(),
+            out_scratch: (0..out_channels).map(|_| vec![0.0; BLOCK_SIZE]).collect(),
             events: ComWrapper::new(HostEventListImpl::new()),
             param_changes: ComWrapper::new(HostParamChangesImpl::new()),
             _host_app: host_app,
@@ -917,13 +988,12 @@ impl Vst3PluginHost {
         };
 
         for (k, &v) in initial_params {
-            let _ = UniversalSynth::set_param(&mut host, k, &ControlValue::Float { value: v });
+            inst.set_param_value(k, v);
         }
-        Ok(host)
+        Ok(inst)
     }
 
-    /// Snapshot VST3 component state as base64 for checkpoint persistence.
-    pub fn save_state_b64(&self) -> Result<String> {
+    fn save_state_b64(&self) -> Result<String> {
         let stream = ComWrapper::new(MemoryStreamImpl::new(Vec::new()));
         let ib = stream
             .as_com_ref::<IBStream>()
@@ -944,6 +1014,23 @@ impl Vst3PluginHost {
         self.param_id_by_name.get(&low).copied()
     }
 
+    fn set_param_value(&mut self, param_id: &str, v: f64) -> bool {
+        if !v.is_finite() {
+            return false;
+        }
+        let Some(pid) = self.resolve_param_id(param_id) else {
+            return false;
+        };
+        let norm = v.clamp(0.0, 1.0);
+        self.param_changes.push_param(pid, norm);
+        if let Some(ref ctrl) = self.controller {
+            unsafe {
+                let _ = ctrl.setParamNormalized(pid, norm);
+            }
+        }
+        true
+    }
+
     fn process_chunk_internal(
         &mut self,
         in_l: &[f32],
@@ -951,35 +1038,55 @@ impl Vst3PluginHost {
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
-        let n = in_l.len().min(in_r.len()).min(out_l.len()).min(out_r.len());
+        let n = in_l
+            .len()
+            .min(in_r.len())
+            .min(out_l.len())
+            .min(out_r.len())
+            .min(BLOCK_SIZE);
         if n == 0 {
             return;
         }
-        self.in_scratch_l[..n].copy_from_slice(&in_l[..n]);
-        self.in_scratch_r[..n].copy_from_slice(&in_r[..n]);
-        self.out_scratch_l[..n].fill(0.0);
-        self.out_scratch_r[..n].fill(0.0);
 
-        let mut in_ptrs = [
-            self.in_scratch_l.as_mut_ptr(),
-            self.in_scratch_r.as_mut_ptr(),
-        ];
-        let mut out_ptrs = [
-            self.out_scratch_l.as_mut_ptr(),
-            self.out_scratch_r.as_mut_ptr(),
-        ];
+        for (ch_idx, buf) in self.in_scratch.iter_mut().enumerate() {
+            match ch_idx {
+                0 => buf[..n].copy_from_slice(&in_l[..n]),
+                1 => buf[..n].copy_from_slice(&in_r[..n]),
+                _ => buf[..n].fill(0.0),
+            }
+        }
+        for buf in &mut self.out_scratch {
+            buf[..n].fill(0.0);
+        }
+
+        let mut in_ptrs: Vec<*mut f32> =
+            self.in_scratch.iter_mut().map(|b| b.as_mut_ptr()).collect();
+        let mut out_ptrs: Vec<*mut f32> = self
+            .out_scratch
+            .iter_mut()
+            .map(|b| b.as_mut_ptr())
+            .collect();
+
         let mut in_bus = AudioBusBuffers {
-            numChannels: 2,
+            numChannels: self.in_channels as int32,
             silenceFlags: 0,
             __field0: AudioBusBuffers__type0 {
-                channelBuffers32: in_ptrs.as_mut_ptr(),
+                channelBuffers32: if in_ptrs.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    in_ptrs.as_mut_ptr()
+                },
             },
         };
         let mut out_bus = AudioBusBuffers {
-            numChannels: 2,
+            numChannels: self.out_channels as int32,
             silenceFlags: 0,
             __field0: AudioBusBuffers__type0 {
-                channelBuffers32: out_ptrs.as_mut_ptr(),
+                channelBuffers32: if out_ptrs.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    out_ptrs.as_mut_ptr()
+                },
             },
         };
 
@@ -998,10 +1105,18 @@ impl Vst3PluginHost {
             processMode: ProcessModes_::kOffline as int32,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             numSamples: n as int32,
-            numInputs: 1,
-            numOutputs: 1,
-            inputs: &mut in_bus,
-            outputs: &mut out_bus,
+            numInputs: if self.in_channels > 0 { 1 } else { 0 },
+            numOutputs: if self.out_channels > 0 { 1 } else { 0 },
+            inputs: if self.in_channels > 0 {
+                &mut in_bus
+            } else {
+                std::ptr::null_mut()
+            },
+            outputs: if self.out_channels > 0 {
+                &mut out_bus
+            } else {
+                std::ptr::null_mut()
+            },
             inputParameterChanges: in_params_ptr,
             outputParameterChanges: std::ptr::null_mut(),
             inputEvents: in_events_ptr,
@@ -1015,16 +1130,25 @@ impl Vst3PluginHost {
         self.events.clear();
         self.param_changes.clear();
 
+        if self.out_channels == 0 {
+            out_l[..n].fill(0.0);
+            out_r[..n].fill(0.0);
+            return;
+        }
         for i in 0..n {
-            let l = self.out_scratch_l[i];
-            let r = self.out_scratch_r[i];
+            let l = self.out_scratch[0][i];
+            let r = if self.out_channels >= 2 {
+                self.out_scratch[1][i]
+            } else {
+                l
+            };
             out_l[i] = if l.is_finite() { l } else { 0.0 };
             out_r[i] = if r.is_finite() { r } else { 0.0 };
         }
     }
 }
 
-impl Drop for Vst3PluginHost {
+impl Drop for Vst3WorkerInstance {
     fn drop(&mut self) {
         unsafe {
             let _ = self.processor.setProcessing(0);
@@ -1035,6 +1159,197 @@ impl Drop for Vst3PluginHost {
                 }
             }
             let _ = self.component.terminate();
+        }
+    }
+}
+
+enum Vst3WorkerCmd {
+    NoteOn {
+        note: u8,
+        velocity: f32,
+    },
+    NoteOff {
+        note: u8,
+    },
+    SetParam {
+        pid: u32,
+        norm: f64,
+    },
+    ProcessSynthBlock {
+        frames: usize,
+        reply: SyncSender<(Vec<f32>, Vec<f32>)>,
+    },
+    ProcessFxBlock {
+        left: Vec<f32>,
+        right: Vec<f32>,
+        reply: SyncSender<(Vec<f32>, Vec<f32>)>,
+    },
+    SaveState {
+        reply: SyncSender<Result<String>>,
+    },
+    Reset,
+    Shutdown,
+}
+
+/// Safe `Send` VST3 Instrument / Effect host implementing `UniversalSynth` and `TrackFx`.
+///
+/// Mirrors `ClapSynthHost`: all COM pointers (`IComponent`, `IEditController`, `IAudioProcessor`)
+/// remain pinned to a dedicated single-thread worker for their entire lifetime (zero `unsafe impl Send`).
+pub struct Vst3PluginHost {
+    tx: SyncSender<Vst3WorkerCmd>,
+    worker: Option<JoinHandle<()>>,
+    pub(crate) name: String,
+    pub(crate) plugin_id: String,
+    pub(crate) params: Vec<Vst3ParamInfo>,
+    param_id_by_name: BTreeMap<String, u32>,
+}
+
+type Vst3InitPayload = (String, Vec<Vst3ParamInfo>, BTreeMap<String, u32>);
+
+impl Vst3PluginHost {
+    pub fn from_file(
+        bundle_path: &Path,
+        plugin_id: &str,
+        state_b64: Option<&str>,
+        initial_params: &BTreeMap<String, f64>,
+    ) -> Result<Self> {
+        let bundle_owned = bundle_path.to_path_buf();
+        let plugin_id_owned = plugin_id.to_string();
+        let state_owned = state_b64.map(str::to_string);
+        let init_params_owned = initial_params.clone();
+
+        let (cmd_tx, cmd_rx) = mpsc::sync_channel::<Vst3WorkerCmd>(64);
+        let (init_tx, init_rx) = mpsc::sync_channel::<Result<Vst3InitPayload>>(1);
+
+        let worker = std::thread::Builder::new()
+            .name(format!("vst3-host-{plugin_id}"))
+            .spawn(move || {
+                let mut inst = match Vst3WorkerInstance::open_on_thread(
+                    &bundle_owned,
+                    &plugin_id_owned,
+                    state_owned.as_deref(),
+                    &init_params_owned,
+                ) {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e));
+                        return;
+                    }
+                };
+                let _ = init_tx.send(Ok((
+                    inst.name.clone(),
+                    inst.params.clone(),
+                    inst.param_id_by_name.clone(),
+                )));
+                drop(init_tx);
+
+                let zeros = [0.0f32; BLOCK_SIZE];
+                while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        Vst3WorkerCmd::NoteOn { note, velocity } => {
+                            inst.events.push_note_on(note, velocity);
+                        }
+                        Vst3WorkerCmd::NoteOff { note } => {
+                            inst.events.push_note_off(note);
+                        }
+                        Vst3WorkerCmd::SetParam { pid, norm } => {
+                            inst.param_changes.push_param(pid, norm);
+                            if let Some(ref ctrl) = inst.controller {
+                                unsafe {
+                                    let _ = ctrl.setParamNormalized(pid, norm);
+                                }
+                            }
+                        }
+                        Vst3WorkerCmd::ProcessSynthBlock { frames, reply } => {
+                            let mut out_l = vec![0.0f32; frames];
+                            let mut out_r = vec![0.0f32; frames];
+                            let mut pos = 0usize;
+                            while pos < frames {
+                                let chunk = BLOCK_SIZE.min(frames - pos);
+                                inst.process_chunk_internal(
+                                    &zeros[..chunk],
+                                    &zeros[..chunk],
+                                    &mut out_l[pos..pos + chunk],
+                                    &mut out_r[pos..pos + chunk],
+                                );
+                                pos += chunk;
+                            }
+                            let _ = reply.send((out_l, out_r));
+                        }
+                        Vst3WorkerCmd::ProcessFxBlock {
+                            mut left,
+                            mut right,
+                            reply,
+                        } => {
+                            let total = left.len().min(right.len());
+                            let mut tmp_l = [0.0f32; BLOCK_SIZE];
+                            let mut tmp_r = [0.0f32; BLOCK_SIZE];
+                            let mut pos = 0usize;
+                            while pos < total {
+                                let chunk = BLOCK_SIZE.min(total - pos);
+                                tmp_l[..chunk].copy_from_slice(&left[pos..pos + chunk]);
+                                tmp_r[..chunk].copy_from_slice(&right[pos..pos + chunk]);
+                                inst.process_chunk_internal(
+                                    &tmp_l[..chunk],
+                                    &tmp_r[..chunk],
+                                    &mut left[pos..pos + chunk],
+                                    &mut right[pos..pos + chunk],
+                                );
+                                pos += chunk;
+                            }
+                            let _ = reply.send((left, right));
+                        }
+                        Vst3WorkerCmd::SaveState { reply } => {
+                            let _ = reply.send(inst.save_state_b64());
+                        }
+                        Vst3WorkerCmd::Reset => {
+                            inst.events.clear();
+                            inst.param_changes.clear();
+                        }
+                        Vst3WorkerCmd::Shutdown => break,
+                    }
+                }
+            })
+            .map_err(|e| anyhow!("failed to spawn VST3 worker thread: {e}"))?;
+
+        let (name, params, param_id_by_name) = init_rx
+            .recv()
+            .map_err(|_| anyhow!("VST3 worker thread terminated during init"))??;
+
+        Ok(Self {
+            tx: cmd_tx,
+            worker: Some(worker),
+            name,
+            plugin_id: plugin_id.to_string(),
+            params,
+            param_id_by_name,
+        })
+    }
+
+    /// Snapshot VST3 component state as base64 for checkpoint persistence.
+    pub fn save_state_b64(&self) -> Result<String> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.tx
+            .send(Vst3WorkerCmd::SaveState { reply: tx })
+            .map_err(|_| anyhow!("VST3 worker channel closed"))?;
+        rx.recv()
+            .map_err(|_| anyhow!("VST3 worker closed during save_state_b64"))?
+    }
+
+    fn resolve_param_id(&self, param_id: &str) -> Option<u32> {
+        if let Ok(num) = param_id.trim().parse::<u32>() {
+            return Some(num);
+        }
+        let low = param_id.trim().to_ascii_lowercase();
+        self.param_id_by_name.get(&low).copied()
+    }
+}
+
+impl Drop for Vst3PluginHost {
+    fn drop(&mut self) {
+        let _ = self.tx.send(Vst3WorkerCmd::Shutdown);
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
         }
     }
 }
@@ -1072,11 +1387,11 @@ impl UniversalSynth for Vst3PluginHost {
     }
 
     fn note_on(&mut self, note: u8, velocity: f32, _seed: u64) {
-        self.events.push_note_on(note, velocity);
+        let _ = self.tx.send(Vst3WorkerCmd::NoteOn { note, velocity });
     }
 
     fn note_off(&mut self, note: u8) {
-        self.events.push_note_off(note);
+        let _ = self.tx.send(Vst3WorkerCmd::NoteOff { note });
     }
 
     fn set_param(&mut self, param_id: &str, value: &ControlValue) -> bool {
@@ -1090,34 +1405,35 @@ impl UniversalSynth for Vst3PluginHost {
             return false;
         };
         let norm = v.clamp(0.0, 1.0);
-        self.param_changes.push_param(pid, norm);
-        if let Some(ref ctrl) = self.controller {
-            unsafe {
-                let _ = ctrl.setParamNormalized(pid, norm);
-            }
-        }
-        true
+        self.tx.send(Vst3WorkerCmd::SetParam { pid, norm }).is_ok()
     }
 
     fn process_block(&mut self, _sample_rate: u32, out_l: &mut [f32], out_r: &mut [f32]) {
         let total = out_l.len().min(out_r.len());
-        let zeros = [0.0f32; BLOCK_SIZE];
-        let mut pos = 0usize;
-        while pos < total {
-            let chunk = BLOCK_SIZE.min(total - pos);
-            self.process_chunk_internal(
-                &zeros[..chunk],
-                &zeros[..chunk],
-                &mut out_l[pos..pos + chunk],
-                &mut out_r[pos..pos + chunk],
-            );
-            pos += chunk;
+        if total == 0 {
+            return;
         }
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(Vst3WorkerCmd::ProcessSynthBlock {
+                frames: total,
+                reply: tx,
+            })
+            .is_ok()
+        {
+            if let Ok((l, r)) = rx.recv() {
+                out_l[..total].copy_from_slice(&l[..total]);
+                out_r[..total].copy_from_slice(&r[..total]);
+                return;
+            }
+        }
+        out_l[..total].fill(0.0);
+        out_r[..total].fill(0.0);
     }
 
     fn reset(&mut self) {
-        self.events.clear();
-        self.param_changes.clear();
+        let _ = self.tx.send(Vst3WorkerCmd::Reset);
     }
 }
 
@@ -1129,20 +1445,23 @@ impl TrackFx for Vst3PluginHost {
         _sidechain: Option<(&[f32], &[f32])>,
     ) {
         let total = left.len().min(right.len());
-        let mut tmp_l = [0.0f32; BLOCK_SIZE];
-        let mut tmp_r = [0.0f32; BLOCK_SIZE];
-        let mut pos = 0usize;
-        while pos < total {
-            let chunk = BLOCK_SIZE.min(total - pos);
-            tmp_l[..chunk].copy_from_slice(&left[pos..pos + chunk]);
-            tmp_r[..chunk].copy_from_slice(&right[pos..pos + chunk]);
-            self.process_chunk_internal(
-                &tmp_l[..chunk],
-                &tmp_r[..chunk],
-                &mut left[pos..pos + chunk],
-                &mut right[pos..pos + chunk],
-            );
-            pos += chunk;
+        if total == 0 {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        if self
+            .tx
+            .send(Vst3WorkerCmd::ProcessFxBlock {
+                left: left[..total].to_vec(),
+                right: right[..total].to_vec(),
+                reply: tx,
+            })
+            .is_ok()
+        {
+            if let Ok((l, r)) = rx.recv() {
+                left[..total].copy_from_slice(&l[..total]);
+                right[..total].copy_from_slice(&r[..total]);
+            }
         }
     }
 

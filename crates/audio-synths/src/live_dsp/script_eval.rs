@@ -37,6 +37,7 @@ pub struct CompiledDspScript {
 pub enum Expr {
     Num(f64),
     Var(String),
+    LocalSlot(usize),
     Param {
         name: String,
         default: f64,
@@ -81,6 +82,7 @@ pub fn compile_dsp_script(source: &str) -> anyhow::Result<CompiledDspScript> {
         tokens: &tokens,
         pos: 0,
         params: BTreeMap::new(),
+        local_slots: BTreeMap::new(),
         node_count: 0,
         next_slot: 0,
     };
@@ -91,7 +93,18 @@ pub fn compile_dsp_script(source: &str) -> anyhow::Result<CompiledDspScript> {
         parser.expect_tok(&Tok::Eq)?;
         let expr = parser.parse_expr(0)?;
         parser.expect_tok(&Tok::Semi)?;
-        bindings.push((name, expr));
+        let slot_idx = if let Some(&existing) = parser.local_slots.get(&name) {
+            existing
+        } else {
+            let idx = parser.local_slots.len();
+            parser.local_slots.insert(name.clone(), idx);
+            idx
+        };
+        if slot_idx < bindings.len() {
+            bindings[slot_idx] = (name, expr);
+        } else {
+            bindings.push((name, expr));
+        }
     }
     let body = parser.parse_expr(0)?;
     if parser.pos < parser.tokens.len() && parser.tokens[parser.pos] == Tok::Semi {
@@ -216,6 +229,9 @@ fn tokenize(s: &str) -> anyhow::Result<Vec<Tok>> {
                 let val: f64 = raw
                     .parse()
                     .map_err(|_| anyhow::anyhow!("invalid number '{raw}' in DSP script"))?;
+                if !val.is_finite() {
+                    anyhow::bail!("non-finite numeric literal '{raw}' in DSP script");
+                }
                 out.push(Tok::Num(val));
             }
             _ if c.is_ascii_alphabetic() || c == '_' => {
@@ -238,6 +254,7 @@ struct Parser<'a> {
     tokens: &'a [Tok],
     pos: usize,
     params: BTreeMap<String, f64>,
+    local_slots: BTreeMap<String, usize>,
     node_count: usize,
     next_slot: usize,
 }
@@ -405,6 +422,8 @@ impl<'a> Parser<'a> {
                     let slot = self.next_slot;
                     self.next_slot += 1;
                     Ok(Expr::Call { name, args, slot })
+                } else if let Some(&local_idx) = self.local_slots.get(&name) {
+                    Ok(Expr::LocalSlot(local_idx))
                 } else {
                     Ok(Expr::Var(name))
                 }
@@ -456,6 +475,7 @@ impl UnitState {
 struct LiveDspVoice {
     active_note: Option<u8>,
     note: u8,
+    midi_pitch: f64,
     velocity: f32,
     gate: bool,
     age: u64,
@@ -463,17 +483,18 @@ struct LiveDspVoice {
     env: Dahdsr,
     dc: DcBlocker,
     units: Vec<UnitState>,
-    locals: BTreeMap<String, f64>,
+    locals: Vec<f64>,
 }
 
 impl LiveDspVoice {
-    fn new(num_slots: usize, seed: u64, sr: f64) -> Self {
+    fn new(num_slots: usize, num_locals: usize, seed: u64, sr: f64) -> Self {
         let units = (0..num_slots.max(1))
             .map(|i| UnitState::new(seed.wrapping_add((i as u64 + 1) * 0x517C_C1B7), sr))
             .collect();
         Self {
             active_note: None,
             note: 48,
+            midi_pitch: 48.0,
             velocity: 0.0,
             gate: false,
             age: 0,
@@ -481,7 +502,7 @@ impl LiveDspVoice {
             env: Dahdsr::new(),
             dc: DcBlocker::new(sr, 12.0),
             units,
-            locals: BTreeMap::new(),
+            locals: vec![0.0; num_locals],
         }
     }
 
@@ -516,12 +537,22 @@ impl LiveDspSynth {
         let script = compile_dsp_script(source)?;
         let mut params = script.params.clone();
         for (k, &v) in initial_params {
-            params.insert(k.clone(), v);
+            if v.is_finite() {
+                params.insert(k.clone(), v);
+            }
         }
         let sr = f64::from(CANONICAL_SAMPLE_RATE);
         let num_slots = max_slot(&script).saturating_add(1);
+        let num_locals = script.bindings.len();
         let voices = (0..LIVE_DSP_VOICES)
-            .map(|i| LiveDspVoice::new(num_slots, seed.wrapping_add((i as u64 + 1) * 7919), sr))
+            .map(|i| {
+                LiveDspVoice::new(
+                    num_slots,
+                    num_locals,
+                    seed.wrapping_add((i as u64 + 1) * 7919),
+                    sr,
+                )
+            })
             .collect();
         Ok(Self {
             script,
@@ -637,6 +668,10 @@ impl UniversalSynth for LiveDspSynth {
     }
 
     fn note_on(&mut self, note: u8, velocity: f32, seed: u64) {
+        self.note_on_microtonal(note, f64::from(note), velocity, seed);
+    }
+
+    fn note_on_microtonal(&mut self, note: u8, midi_pitch: f64, velocity: f32, seed: u64) {
         self.age_counter = self.age_counter.wrapping_add(1);
         let idx = self
             .voices
@@ -654,6 +689,11 @@ impl UniversalSynth for LiveDspSynth {
         v.reset(seed ^ self.base_seed);
         v.active_note = Some(note);
         v.note = note;
+        v.midi_pitch = if midi_pitch.is_finite() {
+            midi_pitch.clamp(0.0, 127.0)
+        } else {
+            f64::from(note)
+        };
         v.velocity = velocity.clamp(0.0, 1.0);
         v.gate = true;
         v.age = self.age_counter;
@@ -674,6 +714,9 @@ impl UniversalSynth for LiveDspSynth {
         let Some(v) = value.as_f64() else {
             return false;
         };
+        if !v.is_finite() {
+            return false;
+        }
         match param_id {
             "attack_s" => {
                 self.env_params.attack_s = v.clamp(0.001, 4.0);
@@ -710,14 +753,14 @@ impl UniversalSynth for LiveDspSynth {
                     continue;
                 }
                 let env_val = v.env.tick(&self.env_params, sr);
-                let freq = midi_note_to_hz(f64::from(v.note));
-                v.locals.clear();
-                for (name, ex) in &self.script.bindings {
+                let freq = midi_note_to_hz(v.midi_pitch);
+                v.locals.fill(0.0);
+                for (slot_idx, (_name, ex)) in self.script.bindings.iter().enumerate() {
                     let val = eval_expr(
                         ex,
                         0.0,
                         freq,
-                        f64::from(v.note),
+                        v.midi_pitch,
                         f64::from(v.velocity),
                         env_val,
                         v.time_s,
@@ -727,13 +770,15 @@ impl UniversalSynth for LiveDspSynth {
                         &v.locals,
                         &mut v.units,
                     );
-                    v.locals.insert(name.clone(), val);
+                    if slot_idx < v.locals.len() {
+                        v.locals[slot_idx] = if val.is_finite() { val } else { 0.0 };
+                    }
                 }
                 let raw = eval_expr(
                     &self.script.body,
                     0.0,
                     freq,
-                    f64::from(v.note),
+                    v.midi_pitch,
                     f64::from(v.velocity),
                     env_val,
                     v.time_s,
@@ -779,6 +824,24 @@ impl UniversalSynth for LiveDspSynth {
     }
 }
 
+#[inline(always)]
+fn finite_or(v: f64, fallback: f64) -> f64 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
+#[inline(always)]
+fn safe_clamp(x: f64, lo: f64, hi: f64) -> f64 {
+    let xv = finite_or(x, 0.0);
+    let lv = finite_or(lo, -1.0);
+    let hv = finite_or(hi, 1.0);
+    let (a, b) = if lv <= hv { (lv, hv) } else { (hv, lv) };
+    xv.clamp(a, b)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn eval_expr(
     e: &Expr,
@@ -791,11 +854,12 @@ fn eval_expr(
     gate: f64,
     sr: f64,
     params: &BTreeMap<String, f64>,
-    locals: &BTreeMap<String, f64>,
+    locals: &[f64],
     units: &mut [UnitState],
 ) -> f64 {
     match e {
-        Expr::Num(v) => *v,
+        Expr::Num(v) => finite_or(*v, 0.0),
+        Expr::LocalSlot(idx) => locals.get(*idx).copied().unwrap_or(0.0),
         Expr::Var(name) => match name.as_str() {
             "in" | "x" => pipe_in,
             "freq" | "f" => freq,
@@ -805,13 +869,17 @@ fn eval_expr(
             "t" | "time" => time_s,
             "gate" => gate,
             "pi" => std::f64::consts::PI,
-            other => locals
+            other => params
                 .get(other)
                 .copied()
-                .or_else(|| params.get(other).copied())
+                .map(|v| finite_or(v, 0.0))
                 .unwrap_or(0.0),
         },
-        Expr::Param { name, default } => params.get(name).copied().unwrap_or(*default),
+        Expr::Param { name, default } => params
+            .get(name)
+            .copied()
+            .map(|v| finite_or(v, *default))
+            .unwrap_or_else(|| finite_or(*default, 0.0)),
         Expr::UnaryNeg(inner) => -eval_expr(
             inner, pipe_in, freq, note, vel, env, time_s, gate, sr, params, locals, units,
         ),
@@ -847,48 +915,50 @@ fn eval_expr(
             let mut av = [0.0f64; 4];
             let argc = args.len().min(4);
             for k in 0..argc {
-                av[k] = eval_expr(
+                let raw_arg = eval_expr(
                     &args[k], pipe_in, freq, note, vel, env, time_s, gate, sr, params, locals,
                     units,
                 );
+                av[k] = finite_or(raw_arg, 0.0);
             }
+            let pipe_in = finite_or(pipe_in, 0.0);
             let u = &mut units[*slot % units.len()];
             match name.as_str() {
                 "sine" | "sin_osc" => {
                     let hz = if argc >= 1 { av[0] } else { freq };
-                    let dt = hz.clamp(0.01, sr * 0.45) / sr;
-                    u.phase = (u.phase + dt).fract();
+                    let dt = safe_clamp(hz, 0.01, sr * 0.45) / sr;
+                    u.phase = (u.phase + dt).rem_euclid(1.0);
                     (2.0 * std::f64::consts::PI * u.phase).sin()
                 }
                 "saw" => {
                     let hz = if argc >= 1 { av[0] } else { freq };
-                    let dt = hz.clamp(0.01, sr * 0.45) / sr;
-                    u.phase = (u.phase + dt).fract();
+                    let dt = safe_clamp(hz, 0.01, sr * 0.45) / sr;
+                    u.phase = (u.phase + dt).rem_euclid(1.0);
                     (2.0 * u.phase - 1.0) - poly_blep(u.phase, dt)
                 }
                 "square" | "sqr" => {
                     let hz = if argc >= 1 { av[0] } else { freq };
-                    let dt = hz.clamp(0.01, sr * 0.45) / sr;
-                    u.phase = (u.phase + dt).fract();
+                    let dt = safe_clamp(hz, 0.01, sr * 0.45) / sr;
+                    u.phase = (u.phase + dt).rem_euclid(1.0);
                     let mut s = if u.phase < 0.5 { 1.0 } else { -1.0 };
                     s += poly_blep(u.phase, dt);
-                    s -= poly_blep((u.phase + 0.5).fract(), dt);
+                    s -= poly_blep((u.phase + 0.5).rem_euclid(1.0), dt);
                     s
                 }
                 "pulse" => {
                     let hz = if argc >= 1 { av[0] } else { freq };
-                    let pw = if argc >= 2 { av[1] } else { 0.5 }.clamp(0.05, 0.95);
-                    let dt = hz.clamp(0.01, sr * 0.45) / sr;
-                    u.phase = (u.phase + dt).fract();
+                    let pw = safe_clamp(if argc >= 2 { av[1] } else { 0.5 }, 0.05, 0.95);
+                    let dt = safe_clamp(hz, 0.01, sr * 0.45) / sr;
+                    u.phase = (u.phase + dt).rem_euclid(1.0);
                     let mut s = if u.phase < pw { 1.0 } else { -1.0 };
                     s += poly_blep(u.phase, dt);
-                    s -= poly_blep((u.phase - pw + 1.0).fract(), dt);
+                    s -= poly_blep((u.phase - pw + 1.0).rem_euclid(1.0), dt);
                     s - (2.0 * pw - 1.0)
                 }
                 "tri" | "triangle" => {
                     let hz = if argc >= 1 { av[0] } else { freq };
-                    let dt = hz.clamp(0.01, sr * 0.45) / sr;
-                    u.phase = (u.phase + dt).fract();
+                    let dt = safe_clamp(hz, 0.01, sr * 0.45) / sr;
+                    u.phase = (u.phase + dt).rem_euclid(1.0);
                     if u.phase < 0.5 {
                         4.0 * u.phase - 1.0
                     } else {
@@ -898,13 +968,13 @@ fn eval_expr(
                 "noise" | "white" => f64::from(u.rng.next_bipolar()),
                 "pink" => {
                     let w = f64::from(u.rng.next_bipolar());
-                    u.z1 = 0.96 * u.z1 + 0.04 * w;
-                    (u.z1 * 3.2).clamp(-1.0, 1.0)
+                    u.z1 = finite_or(0.96 * u.z1 + 0.04 * w, 0.0);
+                    safe_clamp(u.z1 * 3.2, -1.0, 1.0)
                 }
                 "lfo" => {
                     let hz = if argc >= 1 { av[0] } else { 2.0 };
-                    let dt = hz.clamp(0.01, 200.0) / sr;
-                    u.phase = (u.phase + dt).fract();
+                    let dt = safe_clamp(hz, 0.01, 200.0) / sr;
+                    u.phase = (u.phase + dt).rem_euclid(1.0);
                     (2.0 * std::f64::consts::PI * u.phase).sin()
                 }
                 "env" => env,
@@ -912,29 +982,29 @@ fn eval_expr(
                     let fc = if argc >= 1 { av[0] } else { 1200.0 };
                     let q = if argc >= 2 { av[1] } else { 0.35 };
                     u.ladder.fs_oversampled = sr;
-                    u.ladder.cutoff_hz = fc.clamp(20.0, sr * 0.42);
-                    u.ladder.resonance = q.clamp(0.0, 0.98);
+                    u.ladder.cutoff_hz = safe_clamp(fc, 20.0, sr * 0.42);
+                    u.ladder.resonance = safe_clamp(q, 0.0, 0.98);
                     u.ladder.tick(pipe_in)
                 }
                 "lowpass" | "lp" => {
-                    let fc = if argc >= 1 { av[0] } else { 1500.0 }.clamp(20.0, sr * 0.42);
-                    let q = if argc >= 2 { av[1] } else { 0.707 }.clamp(0.3, 12.0);
+                    let fc = safe_clamp(if argc >= 1 { av[0] } else { 1500.0 }, 20.0, sr * 0.42);
+                    let q = safe_clamp(if argc >= 2 { av[1] } else { 0.707 }, 0.3, 12.0);
                     svf_tick(pipe_in, fc, q, sr, &mut u.z1, &mut u.z2, 0)
                 }
                 "highpass" | "hp" => {
-                    let fc = if argc >= 1 { av[0] } else { 200.0 }.clamp(20.0, sr * 0.42);
-                    let q = if argc >= 2 { av[1] } else { 0.707 }.clamp(0.3, 12.0);
+                    let fc = safe_clamp(if argc >= 1 { av[0] } else { 200.0 }, 20.0, sr * 0.42);
+                    let q = safe_clamp(if argc >= 2 { av[1] } else { 0.707 }, 0.3, 12.0);
                     svf_tick(pipe_in, fc, q, sr, &mut u.z1, &mut u.z2, 1)
                 }
                 "bandpass" | "bp" => {
-                    let fc = if argc >= 1 { av[0] } else { 900.0 }.clamp(20.0, sr * 0.42);
-                    let q = if argc >= 2 { av[1] } else { 1.2 }.clamp(0.3, 12.0);
+                    let fc = safe_clamp(if argc >= 1 { av[0] } else { 900.0 }, 20.0, sr * 0.42);
+                    let q = safe_clamp(if argc >= 2 { av[1] } else { 1.2 }, 0.3, 12.0);
                     svf_tick(pipe_in, fc, q, sr, &mut u.z1, &mut u.z2, 2)
                 }
                 "tanh" | "softclip" => {
                     let x = if argc >= 1 { av[0] } else { pipe_in };
                     let drive = if argc >= 2 { av[1] } else { 1.0 };
-                    (x * drive).tanh()
+                    finite_or((x * drive).tanh(), 0.0)
                 }
                 "fold" | "wavefold" => {
                     let (x, amt) = if argc >= 2 {
@@ -944,16 +1014,19 @@ fn eval_expr(
                     } else {
                         (pipe_in, 2.0)
                     };
-                    (x * amt.clamp(0.2, 12.0) * std::f64::consts::FRAC_PI_2).sin()
+                    finite_or(
+                        (x * safe_clamp(amt, 0.2, 12.0) * std::f64::consts::FRAC_PI_2).sin(),
+                        0.0,
+                    )
                 }
-                "sin" => (if argc >= 1 { av[0] } else { pipe_in }).sin(),
-                "cos" => (if argc >= 1 { av[0] } else { pipe_in }).cos(),
-                "abs" => (if argc >= 1 { av[0] } else { pipe_in }).abs(),
+                "sin" => finite_or((if argc >= 1 { av[0] } else { pipe_in }).sin(), 0.0),
+                "cos" => finite_or((if argc >= 1 { av[0] } else { pipe_in }).cos(), 0.0),
+                "abs" => finite_or((if argc >= 1 { av[0] } else { pipe_in }).abs(), 0.0),
                 "clamp" => {
                     let x = if argc >= 1 { av[0] } else { pipe_in };
                     let lo = if argc >= 2 { av[1] } else { -1.0 };
                     let hi = if argc >= 3 { av[2] } else { 1.0 };
-                    x.clamp(lo.min(hi), hi.max(lo))
+                    safe_clamp(x, lo, hi)
                 }
                 _ => pipe_in,
             }
@@ -961,22 +1034,34 @@ fn eval_expr(
     }
 }
 
-/// Cytomic ZDF State-Variable Filter (0=LP, 1=HP, 2=BP).
+/// Cytomic ZDF State-Variable Filter (0=LP, 1=HP, 2=BP) with NaN/denormal state flushing.
 #[inline(always)]
 fn svf_tick(x: f64, fc: f64, q: f64, sr: f64, ic1eq: &mut f64, ic2eq: &mut f64, mode: u8) -> f64 {
-    let g = (std::f64::consts::PI * fc / sr).tan();
-    let k = 1.0 / q.max(0.3);
+    let x = finite_or(x, 0.0);
+    let g = (std::f64::consts::PI * safe_clamp(fc, 16.0, sr * 0.45) / sr).tan();
+    let k = 1.0 / safe_clamp(q, 0.3, 24.0);
     let a1 = 1.0 / (1.0 + g * (g + k));
     let a2 = g * a1;
     let a3 = g * a2;
     let v3 = x - *ic2eq;
     let v1 = a1 * *ic1eq + a2 * v3;
     let v2 = *ic2eq + a2 * *ic1eq + a3 * v3;
-    *ic1eq = 2.0 * v1 - *ic1eq;
-    *ic2eq = 2.0 * v2 - *ic2eq;
-    match mode {
+    let next1 = 2.0 * v1 - *ic1eq;
+    let next2 = 2.0 * v2 - *ic2eq;
+    *ic1eq = if next1.is_finite() && next1.abs() >= 1e-24 {
+        next1
+    } else {
+        0.0
+    };
+    *ic2eq = if next2.is_finite() && next2.abs() >= 1e-24 {
+        next2
+    } else {
+        0.0
+    };
+    let out = match mode {
         0 => v2,
         1 => x - k * v1 - v2,
         _ => v1,
-    }
+    };
+    finite_or(out, 0.0)
 }

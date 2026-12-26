@@ -142,6 +142,50 @@ impl HyperMatrixGenome {
             }
             *d = d.clamp(0.02, 48.0);
         }
+        for t in &mut self.out_l {
+            *t = if t.is_finite() {
+                t.clamp(-4.0, 4.0)
+            } else {
+                0.0
+            };
+        }
+        for t in &mut self.out_r {
+            *t = if t.is_finite() {
+                t.clamp(-4.0, 4.0)
+            } else {
+                0.0
+            };
+        }
+        self.attack_s = if self.attack_s.is_finite() {
+            self.attack_s.clamp(0.0005, 8.0)
+        } else {
+            0.004
+        };
+        self.decay_s = if self.decay_s.is_finite() {
+            self.decay_s.clamp(0.002, 12.0)
+        } else {
+            0.32
+        };
+        self.sustain = if self.sustain.is_finite() {
+            self.sustain.clamp(0.0, 1.0)
+        } else {
+            0.45
+        };
+        self.release_s = if self.release_s.is_finite() {
+            self.release_s.clamp(0.002, 12.0)
+        } else {
+            0.28
+        };
+        self.fm_depth = if self.fm_depth.is_finite() {
+            self.fm_depth.clamp(0.0, 12.0)
+        } else {
+            1.6
+        };
+        self.brightness = if self.brightness.is_finite() {
+            self.brightness.clamp(0.0, 1.0)
+        } else {
+            0.65
+        };
     }
 
     /// Smoothly interpolate all 256 weights, 256 delays, stereo taps, and envelopes between two genomes.

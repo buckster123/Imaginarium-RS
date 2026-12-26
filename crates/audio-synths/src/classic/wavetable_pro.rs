@@ -430,6 +430,7 @@ pub struct WavetableProSynth {
     bank_b: Arc<WavetableBank>,
     voices: Vec<WtVoice>,
     age_counter: u64,
+    base_seed: u64,
     rng: SeededRng,
     lfo1_phase: f64,
     lfo2_phase: f64,
@@ -493,6 +494,7 @@ impl WavetableProSynth {
             bank_b,
             voices,
             age_counter: 0,
+            base_seed: seed,
             rng: SeededRng::new(seed ^ 0x77A7_E001),
             lfo1_phase: 0.0,
             lfo2_phase: 0.0,
@@ -783,7 +785,6 @@ impl UniversalSynth for WavetableProSynth {
         let n = out_l.len().min(out_r.len());
         let sr = f64::from(sample_rate.max(8_000));
         let u_cnt = self.unison_voices.clamp(1, MAX_UNISON);
-        let u_norm = 1.0 / (u_cnt as f64).sqrt();
         let drive_gain = 1.0 + self.drive * 4.5;
 
         for i in 0..n {
@@ -834,9 +835,9 @@ impl UniversalSynth for WavetableProSynth {
                 let mut vr = 0.0f64;
 
                 for u in 0..u_cnt {
-                    let (cents, pan_l, pan_r) =
+                    // `unison_voice_spread` already returns `(pitch_ratio, pan_l_norm, pan_r_norm)`.
+                    let (u_ratio, pan_l, pan_r) =
                         unison_voice_spread(u, u_cnt, self.unison_detune_cents, self.unison_spread);
-                    let u_ratio = 2.0f64.powf(cents / 1200.0);
                     let f_a = base_freq * u_ratio;
                     let f_b = f_a * freq_b_ratio;
 
@@ -851,8 +852,8 @@ impl UniversalSynth for WavetableProSynth {
                     }
 
                     let osc_out = sa * (1.0 - self.osc_mix) + sb * self.osc_mix;
-                    vl += osc_out * pan_l * u_norm;
-                    vr += osc_out * pan_r * u_norm;
+                    vl += osc_out * pan_l;
+                    vr += osc_out * pan_r;
                 }
 
                 // Dedicated clean sub (-1 oct) + stereo air noise
@@ -904,7 +905,9 @@ impl UniversalSynth for WavetableProSynth {
     }
 
     fn reset(&mut self) {
-        for v in &mut self.voices {
+        self.age_counter = 0;
+        self.rng = SeededRng::new(self.base_seed ^ 0x77A7_E001);
+        for (i, v) in self.voices.iter_mut().enumerate() {
             v.active = false;
             v.env_amp = MsegEnv::new();
             v.env_flt = MsegEnv::new();
@@ -913,6 +916,7 @@ impl UniversalSynth for WavetableProSynth {
             v.svf_r.reset();
             v.adaa_l.reset();
             v.adaa_r.reset();
+            v.drift = AnalogDrift::new(self.base_seed.wrapping_add((i as u64 + 1) * 0x9E37_79B9));
         }
         self.lfo1_phase = 0.0;
         self.lfo2_phase = 0.0;
