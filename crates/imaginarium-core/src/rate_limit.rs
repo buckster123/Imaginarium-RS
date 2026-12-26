@@ -27,7 +27,7 @@ pub fn is_paid_upstream(method: &str, path: &str) -> bool {
     if !method.eq_ignore_ascii_case("POST") {
         return false;
     }
-    matches!(
+    if matches!(
         path,
         "/v1/images/generations"
             | "/v1/images/edits"
@@ -39,7 +39,16 @@ pub fn is_paid_upstream(method: &str, path: &str) -> bool {
             | "/v1/audio/speech"
             | "/v1/audio/music"
             | "/v1/audio/sfx"
-    )
+            | "/v1/video-forge/autoprompt"
+    ) {
+        return true;
+    }
+    if let Some(rest) = path.strip_prefix("/v1/video-forge/projects/") {
+        if rest.ends_with("/autoprompt") || rest.ends_with("/render") {
+            return true;
+        }
+    }
+    false
 }
 
 #[derive(Clone)]

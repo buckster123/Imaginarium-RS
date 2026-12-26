@@ -4,6 +4,7 @@ mod cli_types;
 mod cmd_forge;
 mod cmd_media;
 mod cmd_ops;
+mod cmd_video_forge;
 mod cmd_visual;
 
 use anyhow::Result;
@@ -141,6 +142,9 @@ async fn main() -> Result<()> {
         }
         Commands::Visual(_) => {
             cmd_visual::dispatch_visual(&cli).await?;
+        }
+        Commands::VideoForge(_) => {
+            cmd_video_forge::dispatch_video_forge(&cli).await?;
         }
         Commands::Forge(_) => {
             cmd_forge::dispatch_forge(&cli).await?;

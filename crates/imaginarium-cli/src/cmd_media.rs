@@ -227,6 +227,12 @@ pub(crate) async fn dispatch_media(cli: &Cli) -> Result<()> {
                     mask_reference,
                     control_scale,
                     timeline_guides,
+                    guide_files,
+                    loras,
+                    continue_from,
+                    continue_overlap,
+                    audio_mode,
+                    sigma_preset,
                     no_wait,
                     json,
                 } => {
@@ -268,6 +274,15 @@ pub(crate) async fn dispatch_media(cli: &Cli) -> Result<()> {
                         .iter()
                         .map(|s| imaginarium_core::TimelineGuide::parse_spec(s))
                         .collect::<std::result::Result<Vec<_>, _>>()?;
+                    let h3_omni = crate::cmd_video_forge::build_cli_h3_omni_options(
+                        loras,
+                        guide_files,
+                        continue_from.as_deref(),
+                        *continue_overlap,
+                        audio_mode.as_deref(),
+                        sigma_preset.as_deref(),
+                        &lib_dir,
+                    )?;
                     let default_res = if model.map(ModelId::is_minimax_h3).unwrap_or(false) {
                         "768p".into()
                     } else {
@@ -292,7 +307,7 @@ pub(crate) async fn dispatch_media(cli: &Cli) -> Result<()> {
                                 enable_transcription: None,
                                 control,
                                 timeline_guides: parsed_timeline_guides,
-                                h3_omni: None,
+                                h3_omni,
                             },
                             &library,
                             Some(&store),
@@ -316,6 +331,11 @@ pub(crate) async fn dispatch_media(cli: &Cli) -> Result<()> {
                     voices,
                     seed,
                     transcription,
+                    loras,
+                    continue_from,
+                    continue_overlap,
+                    audio_mode,
+                    sigma_preset,
                     no_wait,
                     json,
                 } => {
@@ -340,6 +360,15 @@ pub(crate) async fn dispatch_media(cli: &Cli) -> Result<()> {
                         .iter()
                         .map(|s| audio_from_local_input(s, &lib_dir))
                         .collect::<std::result::Result<Vec<_>, _>>()?;
+                    let h3_omni = crate::cmd_video_forge::build_cli_h3_omni_options(
+                        loras,
+                        &[],
+                        continue_from.as_deref(),
+                        *continue_overlap,
+                        audio_mode.as_deref(),
+                        sigma_preset.as_deref(),
+                        &lib_dir,
+                    )?;
                     let result = client
                         .video_generate(
                             VideoGenerateRequest {
@@ -359,7 +388,7 @@ pub(crate) async fn dispatch_media(cli: &Cli) -> Result<()> {
                                 enable_transcription: *transcription,
                                 control: None,
                                 timeline_guides: vec![],
-                                h3_omni: None,
+                                h3_omni,
                             },
                             &library,
                             Some(&store),

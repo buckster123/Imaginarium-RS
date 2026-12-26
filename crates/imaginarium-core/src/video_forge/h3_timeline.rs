@@ -110,14 +110,27 @@ pub fn loop_closing_window(window: usize, context: usize, extra_frames: i32) -> 
     (base_window as isize + snapped_extra).max(min_window as isize) as usize
 }
 
+fn default_anchor_count() -> usize {
+    2
+}
+fn default_window_frames() -> usize {
+    124
+}
+fn default_context_frames() -> usize {
+    22
+}
+
 /// Input specification for planning a multi-cycle H3 FLF / Flow continuation chain.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct H3ChainScheduleSpec {
     /// Number of keyframe slots / source anchors (`>= 2` for FLF transitions, `>= 1` for I2V chain).
+    #[serde(default = "default_anchor_count")]
     pub anchor_count: usize,
     /// Base generation window in frames (`5 + 17k`, default `107` or `124`; must be `>= 22`).
+    #[serde(default = "default_window_frames")]
     pub window_frames: usize,
     /// Overlap context carried between consecutive cycles (`5 + 17k < window_frames`, default `22`).
+    #[serde(default = "default_context_frames")]
     pub context_frames: usize,
     /// Close the sequence back into anchor `0` (`N -> 1` loop bridge + post-decode `ctx` opening trim).
     #[serde(default)]

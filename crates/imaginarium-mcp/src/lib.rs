@@ -1,4 +1,5 @@
 //! Imaginarium MCP library — stdio JSON-RPC (Cerebro/ApexOS wire format).
+#![recursion_limit = "256"]
 
 mod args;
 mod backend;
@@ -212,7 +213,8 @@ mod tests {
         assert!(names.contains(&"imaginarium_extract_frame"));
         assert!(names.contains(&"imaginarium_music_generate"));
         assert!(names.contains(&"imaginarium_sfx_generate"));
-        assert_eq!(names.len(), 52);
+        assert!(names.contains(&"imaginarium_video_forge"));
+        assert_eq!(names.len(), 53);
     }
 
     #[test]
@@ -309,6 +311,127 @@ mod tests {
             assert_eq!(body["model"], json!(model));
             assert!(body["estimated_usd"].as_f64().is_some());
         }
+
+        // 4. `imaginarium_video_forge` smoke test + `G1`/`D6` confinement checks
+        let plan_resp = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 14,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_video_forge",
+                    "arguments": {
+                        "action": "timeline_plan",
+                        "anchor_count": 3,
+                        "window_frames": 124,
+                        "context_frames": 22,
+                        "loop_all": true,
+                        "sigma_preset": "t2v_balanced_7"
+                    }
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert!(plan_resp["result"]["isError"].is_null());
+        let plan_body: serde_json::Value =
+            serde_json::from_str(plan_resp["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(plan_body["ok"], json!(true));
+        assert_eq!(plan_body["plan"]["cycle_count"], json!(3));
+        assert!(plan_body["sigma_schedule"]["video_sigmas"].is_array());
+
+        let create_resp = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 15,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_video_forge",
+                    "arguments": {
+                        "action": "project_create",
+                        "name": "MCP Chain Smoke",
+                        "sources": [
+                            { "label": "S0", "prompt": "Neon alley" },
+                            { "label": "S1", "prompt": "Rainy rooftop" }
+                        ]
+                    }
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert!(create_resp["result"]["isError"].is_null());
+        let create_body: serde_json::Value = serde_json::from_str(
+            create_resp["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        let pid = create_body["project"]["id"].as_str().unwrap().to_string();
+        assert_eq!(
+            create_body["project"]["bridges"].as_array().unwrap().len(),
+            1
+        );
+
+        let reroll_resp = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 16,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_video_forge",
+                    "arguments": {
+                        "action": "project_reroll",
+                        "project_id": pid,
+                        "timeline_notes": [{ "timestamp_s": 0.5, "note": "sharper neon reflections" }]
+                    }
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert!(reroll_resp["result"]["isError"].is_null());
+
+        // D6 traversal rejection on LoRA inspect
+        let lora_escape = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 17,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_video_forge",
+                    "arguments": {
+                        "action": "lora_inspect",
+                        "filename": "../escape.safetensors"
+                    }
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert_eq!(lora_escape["result"]["isError"], json!(true));
+
+        // G1 bare host path rejection on project_create
+        let host_path_escape = dispatch::dispatch_tool(
+            json!({
+                "jsonrpc": "2.0",
+                "id": 18,
+                "method": "tools/call",
+                "params": {
+                    "name": "imaginarium_video_forge",
+                    "arguments": {
+                        "action": "project_create",
+                        "name": "Bad Path",
+                        "sources": [{ "anchor_media": "/etc/passwd" }]
+                    }
+                }
+            }),
+            Arc::clone(&backend),
+        )
+        .await;
+        assert_eq!(host_path_escape["result"]["isError"], json!(true));
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

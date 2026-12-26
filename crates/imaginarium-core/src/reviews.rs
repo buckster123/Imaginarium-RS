@@ -171,10 +171,13 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TimelineNote {
     /// Candidate item identifier (`ReviewItem.id`).
+    #[serde(default)]
     pub item_id: String,
     /// Playback position in seconds (`>= 0.0`).
+    #[serde(alias = "timestamp_s")]
     pub time_s: f64,
     /// Feedback text recorded at this timestamp.
+    #[serde(alias = "note")]
     pub text: String,
 }
 

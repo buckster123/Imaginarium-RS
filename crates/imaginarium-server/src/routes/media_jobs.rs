@@ -472,9 +472,39 @@ pub(super) struct VideoGenBody {
     mask_reference: Option<String>,
     /// Optional conditioning strength (`0.0..=2.0`, default `1.0`).
     control_context_scale: Option<f32>,
-    /// Optional beat-pinned `timeline_guides` (`[{frame_index, upload_index}]`, max 8 entries, `vLLM-Omni` MiniMax H3).
+    /// Optional beat-pinned `timeline_guides` (max 8 entries, `vLLM-Omni` MiniMax H3).
     #[serde(default)]
     timeline_guides: Vec<imaginarium_core::TimelineGuide>,
+    /// Optional request-time dynamic LoRAs (`[{name, filename, scale}]`, `vLLM-Omni`).
+    #[serde(default)]
+    loras: Vec<imaginarium_core::VideoLoraSpec>,
+    /// Optional `-F "guide_files=@..."` media references for `timeline_guides`.
+    #[serde(default)]
+    guide_files: Vec<String>,
+    /// Optional `vLLM-Omni` latent-tail continuation job reference (`library:{job_id}` or upstream `video_id`).
+    #[serde(default)]
+    continue_from: Option<String>,
+    /// Optional `vLLM-Omni` continuation overlap frames (`5 + 17k`, default `22`).
+    #[serde(default)]
+    continue_overlap_frames: Option<u32>,
+    /// Optional `vLLM-Omni` H3 audio conditioning mode (`auto` | `lock_source`).
+    #[serde(default)]
+    audio_mode: Option<String>,
+    /// Optional curated `H3SigmaPreset` (`t2v_balanced_7`, `i2v_surreal_7`, etc.).
+    #[serde(default)]
+    sigma_preset: Option<String>,
+    /// Optional `vLLM-Omni` `flow_shift` override.
+    #[serde(default)]
+    flow_shift: Option<f32>,
+    /// Optional `vLLM-Omni` `audio_flow_shift` override.
+    #[serde(default)]
+    audio_flow_shift: Option<f32>,
+    /// Optional `vLLM-Omni` `num_inference_steps` override.
+    #[serde(default)]
+    num_inference_steps: Option<u32>,
+    /// Optional `vLLM-Omni` sampler (`euler` | `res_multistep` | `heun`).
+    #[serde(default)]
+    sampler: Option<String>,
     /// When true, return after submit without polling.
     no_wait: Option<bool>,
 }
@@ -607,6 +637,81 @@ pub(super) async fn video_gen(
             )
         }
     };
+    let guide_files = match body
+        .guide_files
+        .iter()
+        .map(|s| media_from_node_input(s, &lib_root))
+        .collect::<std::result::Result<Vec<_>, _>>()
+    {
+        Ok(g) => g,
+        Err(e) => return err_response(StatusCode::BAD_REQUEST, e),
+    };
+    let audio_mode = match body
+        .audio_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(imaginarium_core::H3AudioMode::parse)
+        .transpose()
+    {
+        Ok(m) => m,
+        Err(e) => return client_err(e),
+    };
+    let sigma_preset = match body
+        .sigma_preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(imaginarium_core::H3SigmaPreset::parse)
+        .transpose()
+    {
+        Ok(p) => p,
+        Err(e) => return client_err(e),
+    };
+    let sampler = match body
+        .sampler
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(imaginarium_core::H3SamplerKind::parse)
+        .transpose()
+    {
+        Ok(s) => s,
+        Err(e) => return client_err(e),
+    };
+    for lora in &body.loras {
+        if let Err(e) = imaginarium_core::validate_safe_lora_filename(&lora.filename) {
+            return client_err(e);
+        }
+    }
+    let h3_omni = if !body.loras.is_empty()
+        || !guide_files.is_empty()
+        || body.continue_from.is_some()
+        || body.continue_overlap_frames.is_some()
+        || audio_mode.is_some()
+        || sigma_preset.is_some()
+        || body.flow_shift.is_some()
+        || body.audio_flow_shift.is_some()
+        || body.num_inference_steps.is_some()
+        || sampler.is_some()
+    {
+        Some(imaginarium_core::H3OmniOptions {
+            loras: body.loras,
+            guide_files,
+            continue_from: body.continue_from,
+            continue_overlap_frames: body.continue_overlap_frames,
+            audio_mode,
+            flow_shift: body.flow_shift,
+            audio_flow_shift: body.audio_flow_shift,
+            sigma_preset,
+            num_inference_steps: body.num_inference_steps,
+            sampler,
+            seam_edit: None,
+        })
+    } else {
+        None
+    };
+
     let jobs = match JobStore::open(&state.cfg.db_path()) {
         Ok(j) => j,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -631,7 +736,7 @@ pub(super) async fn video_gen(
                 enable_transcription: body.enable_transcription,
                 control,
                 timeline_guides: body.timeline_guides,
-                h3_omni: None,
+                h3_omni,
             },
             &state.library,
             Some(&jobs),

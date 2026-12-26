@@ -36,9 +36,10 @@ mod craft_reviews;
 mod media_jobs;
 #[cfg(test)]
 mod tests;
+mod video_forge;
 mod visual_forge;
 
-use self::{audio_forge::*, craft_reviews::*, media_jobs::*, visual_forge::*};
+use self::{audio_forge::*, craft_reviews::*, media_jobs::*, video_forge::*, visual_forge::*};
 
 pub fn public_router() -> Router {
     Router::new().route("/health", get(health))
@@ -272,6 +273,43 @@ pub fn api_router(state: AppState) -> Router {
             get(visual_project_audio_stream),
         )
         .route("/ws/visual/{id}", get(crate::visual_ws::ws_visual_forge))
+        .route("/v1/video-forge/loras", get(vf_loras_list))
+        .route("/v1/video-forge/loras/inspect", post(vf_lora_inspect))
+        .route("/v1/video-forge/loras/export", post(vf_lora_export))
+        .route("/v1/video-forge/loras/compose", post(vf_lora_compose))
+        .route("/v1/video-forge/timeline/plan", post(vf_timeline_plan))
+        .route("/v1/video-forge/audio-envelope", post(vf_audio_envelope))
+        .route("/v1/video-forge/mask-profile", post(vf_mask_profile))
+        .route("/v1/video-forge/autoprompt", post(vf_autoprompt))
+        .route(
+            "/v1/video-forge/projects",
+            get(vf_projects_list).post(vf_projects_create),
+        )
+        .route("/v1/video-forge/projects/{id}", get(vf_project_get))
+        .route(
+            "/v1/video-forge/projects/{id}/autoprompt",
+            post(vf_project_autoprompt),
+        )
+        .route(
+            "/v1/video-forge/projects/{id}/reroll",
+            post(vf_project_reroll),
+        )
+        .route(
+            "/v1/video-forge/projects/{id}/render",
+            post(vf_project_render),
+        )
+        .route(
+            "/v1/video-forge/projects/{id}/publish-review",
+            post(vf_project_publish_review),
+        )
+        .route(
+            "/v1/video-forge/projects/{id}/checkpoints",
+            get(vf_checkpoints_list).post(vf_checkpoints_create),
+        )
+        .route(
+            "/v1/video-forge/projects/{id}/checkpoints/{chk_id}/rollback",
+            post(vf_checkpoint_rollback),
+        )
         .route("/v1/reviews/events", get(reviews_events))
         .route("/v1/reviews/{id}", get(reviews_get).delete(reviews_delete))
         .route("/v1/reviews/{id}/decide", post(reviews_decide))

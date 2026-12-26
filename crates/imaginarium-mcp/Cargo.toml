@@ -6,7 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 rust-version.workspace = true
-description = "52-tool NDJSON MCP-over-stdio server for Imaginarium-RS"
+description = "53-tool NDJSON MCP-over-stdio server for Imaginarium-RS"
 
 [lib]
 name = "imaginarium_mcp"

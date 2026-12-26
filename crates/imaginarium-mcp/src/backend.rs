@@ -120,6 +120,8 @@ pub trait Backend: Send + Sync {
     async fn visual_evolve(&self, args: &Value) -> Result<Value>;
     /// Visual Forge Mk2 Phase V5: Pro VJ I/O (OSC, Art-Net/sACN/WLED DMX, MIDI, stage caps).
     async fn visual_io(&self, args: &Value) -> Result<Value>;
+    /// Pure-Rust Video-Forge: H3 LoRA surgeon/composer, 5+17k timeline, audio envelope, EDT mask profiler, Gemini autoprompt & multi-clip chain projects.
+    async fn video_forge(&self, args: &Value) -> Result<Value>;
 }
 
 pub struct LocalBackend {
@@ -273,6 +275,123 @@ fn resolve_local_or_library_path(
     Err(anyhow!(
         "source not found as library job_id or local file: {trimmed}"
     ))
+}
+
+fn resolve_confined_mcp_library_ref(
+    raw: &str,
+    lib_root: &std::path::Path,
+) -> Result<(std::path::PathBuf, String, String)> {
+    let trimmed = raw.trim();
+    if let Some((job_id, idx)) = imaginarium_core::library::parse_library_ref(trimmed) {
+        let p = imaginarium_core::library::resolve_job_asset(lib_root, &job_id, idx).ok_or_else(
+            || {
+                anyhow!(imaginarium_core::Error::AssetNotFound(format!(
+                    "library asset not found: {job_id}#{idx}"
+                )))
+            },
+        )?;
+        let canon = if idx > 0 {
+            format!("library:{job_id}#{idx}")
+        } else {
+            format!("library:{job_id}")
+        };
+        return Ok((p, job_id, canon));
+    }
+    if imaginarium_core::library::is_safe_asset_id(trimmed) {
+        let p = imaginarium_core::library::resolve_job_asset(lib_root, trimmed, 0).ok_or_else(
+            || {
+                anyhow!(imaginarium_core::Error::AssetNotFound(format!(
+                    "library asset not found: {trimmed}"
+                )))
+            },
+        )?;
+        return Ok((p, trimmed.to_string(), format!("library:{trimmed}")));
+    }
+    Err(anyhow!(imaginarium_core::Error::forbidden(
+        "Video-Forge requires library:{job_id} media references (bare host paths are not accepted)"
+    )))
+}
+
+fn parse_mcp_h3_omni(
+    args: &Value,
+    lib_root: &std::path::Path,
+) -> Result<Option<imaginarium_core::H3OmniOptions>> {
+    let loras: Vec<imaginarium_core::VideoLoraSpec> = match args.get("loras") {
+        Some(v) if !v.is_null() => {
+            serde_json::from_value(v.clone()).map_err(|e| anyhow!("invalid loras: {e}"))?
+        }
+        _ => Vec::new(),
+    };
+    for l in &loras {
+        imaginarium_core::validate_safe_lora_filename(&l.filename).map_err(|e| anyhow!(e))?;
+    }
+    let guide_files = match args["guide_files"].as_array() {
+        Some(arr) => arr
+            .iter()
+            .filter_map(Value::as_str)
+            .map(|s| media_from_node_input(s, lib_root))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|e| anyhow!(e))?,
+        None => Vec::new(),
+    };
+    let continue_from = args["continue_from"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let continue_overlap_frames = crate::args::optional_u32(args, "continue_overlap_frames")?;
+    let audio_mode = args["audio_mode"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(imaginarium_core::H3AudioMode::parse)
+        .transpose()
+        .map_err(|e| anyhow!(e))?;
+    let sigma_preset = args["sigma_preset"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(imaginarium_core::H3SigmaPreset::parse)
+        .transpose()
+        .map_err(|e| anyhow!(e))?;
+    let flow_shift = crate::args::optional_f64(args, "flow_shift")?.map(|v| v as f32);
+    let audio_flow_shift = crate::args::optional_f64(args, "audio_flow_shift")?.map(|v| v as f32);
+    let num_inference_steps = crate::args::optional_u32(args, "num_inference_steps")?;
+    let sampler = args["sampler"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(imaginarium_core::H3SamplerKind::parse)
+        .transpose()
+        .map_err(|e| anyhow!(e))?;
+
+    if !loras.is_empty()
+        || !guide_files.is_empty()
+        || continue_from.is_some()
+        || continue_overlap_frames.is_some()
+        || audio_mode.is_some()
+        || sigma_preset.is_some()
+        || flow_shift.is_some()
+        || audio_flow_shift.is_some()
+        || num_inference_steps.is_some()
+        || sampler.is_some()
+    {
+        Ok(Some(imaginarium_core::H3OmniOptions {
+            loras,
+            guide_files,
+            continue_from,
+            continue_overlap_frames,
+            audio_mode,
+            flow_shift,
+            audio_flow_shift,
+            sigma_preset,
+            num_inference_steps,
+            sampler,
+            seam_edit: None,
+        }))
+    } else {
+        Ok(None)
+    }
 }
 
 fn parse_frame_position(args: &Value) -> Result<imaginarium_core::craft_video::FramePosition> {
@@ -561,6 +680,7 @@ impl Backend for LocalBackend {
                     .map_err(|e| anyhow!("invalid timeline_guides: {e}"))?,
                 _ => Vec::new(),
             };
+        let h3_omni = parse_mcp_h3_omni(args, &self.library.root)?;
         let no_wait = crate::args::bool_or(args, "no_wait", false)?;
         let jobs = self.jobs()?;
         let r = self
@@ -583,7 +703,7 @@ impl Backend for LocalBackend {
                     enable_transcription,
                     control,
                     timeline_guides,
-                    h3_omni: None,
+                    h3_omni,
                 },
                 &self.library,
                 Some(&jobs),
@@ -2187,6 +2307,547 @@ impl Backend for LocalBackend {
             other => Err(anyhow!("unknown visual_io action: {other}")),
         }
     }
+
+    async fn video_forge(&self, args: &Value) -> Result<Value> {
+        use imaginarium_core::reviews::{ReviewStore, TimelineNote};
+        use imaginarium_core::video_forge::{
+            autoprompt_video_forge_project, build_h3_preset_sigmas, compose_h3_loras,
+            compute_planned_slot_spans, export_selective_lora, extract_h3_audio_envelope_from_file,
+            ingest_screening_verdict_for_project, inspect_h3_lora, list_confined_loras,
+            plan_h3_continuation_chain, plan_selective_reroll, profile_png_mask_file,
+            publish_project_to_screening_room, render_video_forge_project,
+            resolve_confined_lora_path, run_h3_gemini_autoprompt_batch, H3AudioEnvelopeSpec,
+            H3BlockSelection, H3ChainScheduleSpec, H3GeminiBatchRequest, H3LoraComposeInput,
+            H3LoraComposeRequest, H3LoraExportRequest, H3LoraPreset, H3LoraRecipe,
+            H3MaskProfileSpec, H3SigmaPreset, SafetensorsDtype, VideoForgeCreateRequest,
+            VideoForgeStore,
+        };
+
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("action required for imaginarium_video_forge"))?;
+
+        match action {
+            "lora_list" => {
+                let loras = list_confined_loras(&self.cfg.loras_dir()).map_err(|e| anyhow!(e))?;
+                Ok(json!({
+                    "ok": true,
+                    "loras_dir_configured": true,
+                    "remote_lora_dir": self.cfg.minimax_omni.remote_lora_dir,
+                    "loras": loras,
+                }))
+            }
+            "lora_inspect" => {
+                let filename = args["filename"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("filename required for action=lora_inspect"))?;
+                let path = resolve_confined_lora_path(&self.cfg.loras_dir(), filename)
+                    .map_err(|e| anyhow!(e))?;
+                let inspection = tokio::task::spawn_blocking(move || inspect_h3_lora(&path))
+                    .await
+                    .map_err(|e| anyhow!("lora_inspect task failed: {e}"))?
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "inspection": inspection }))
+            }
+            "lora_export" => {
+                let source = args["source"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("source required for action=lora_export"))?;
+                let output = args["output"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("output required for action=lora_export"))?;
+                let loras_dir = self.cfg.loras_dir();
+                let source_path =
+                    resolve_confined_lora_path(&loras_dir, source).map_err(|e| anyhow!(e))?;
+                let output_path =
+                    resolve_confined_lora_path(&loras_dir, output).map_err(|e| anyhow!(e))?;
+                let preset = args["preset"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(H3LoraPreset::parse)
+                    .transpose()
+                    .map_err(|e| anyhow!(e))?;
+                let selection: Option<H3BlockSelection> = match args.get("selection") {
+                    Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
+                    _ => None,
+                };
+                let recipe: Option<H3LoraRecipe> = match args.get("recipe") {
+                    Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
+                    _ => None,
+                };
+                let req = H3LoraExportRequest {
+                    source_path,
+                    output_path,
+                    strength: args["strength"].as_f64().unwrap_or(1.0),
+                    preset,
+                    selection,
+                    recipe,
+                    base_schedule: args["base_schedule"].as_str().map(str::to_string),
+                    overwrite: args["overwrite"].as_bool().unwrap_or(false),
+                };
+                let report = tokio::task::spawn_blocking(move || export_selective_lora(&req))
+                    .await
+                    .map_err(|e| anyhow!("lora_export task failed: {e}"))?
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "export": report }))
+            }
+            "lora_compose" => {
+                let output = args["output"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("output required for action=lora_compose"))?;
+                let raw_inputs = args["inputs"]
+                    .as_array()
+                    .ok_or_else(|| anyhow!("inputs array required for action=lora_compose"))?;
+                let loras_dir = self.cfg.loras_dir();
+                let output_path =
+                    resolve_confined_lora_path(&loras_dir, output).map_err(|e| anyhow!(e))?;
+                let output_dtype = args["output_dtype"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(SafetensorsDtype::parse)
+                    .transpose()
+                    .map_err(|e| anyhow!(e))?;
+                let mut inputs = Vec::with_capacity(raw_inputs.len());
+                for item in raw_inputs {
+                    let src = item["source"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("inputs[].source required"))?;
+                    let source_path =
+                        resolve_confined_lora_path(&loras_dir, src).map_err(|e| anyhow!(e))?;
+                    let preset = item["preset"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(H3LoraPreset::parse)
+                        .transpose()
+                        .map_err(|e| anyhow!(e))?;
+                    let selection: Option<H3BlockSelection> = match item.get("selection") {
+                        Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
+                        _ => None,
+                    };
+                    let recipe: Option<H3LoraRecipe> = match item.get("recipe") {
+                        Some(v) if !v.is_null() => Some(serde_json::from_value(v.clone())?),
+                        _ => None,
+                    };
+                    inputs.push(H3LoraComposeInput {
+                        source_path,
+                        strength: item["strength"].as_f64().unwrap_or(1.0),
+                        preset,
+                        selection,
+                        recipe,
+                    });
+                }
+                let req = H3LoraComposeRequest {
+                    inputs,
+                    output_path,
+                    output_dtype,
+                    overwrite: args["overwrite"].as_bool().unwrap_or(false),
+                };
+                let report = tokio::task::spawn_blocking(move || compose_h3_loras(&req))
+                    .await
+                    .map_err(|e| anyhow!("lora_compose task failed: {e}"))?
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "compose": report }))
+            }
+            "timeline_plan" => {
+                let schedule: H3ChainScheduleSpec =
+                    serde_json::from_value(args.clone()).unwrap_or_default();
+                let plan = plan_h3_continuation_chain(&schedule).map_err(|e| anyhow!(e))?;
+                let sigma_schedule = match args["sigma_preset"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    Some(raw_p) => {
+                        let p = H3SigmaPreset::parse(raw_p).map_err(|e| anyhow!(e))?;
+                        let steps = args["steps"].as_u64().unwrap_or(20) as usize;
+                        Some(build_h3_preset_sigmas(p, steps).map_err(|e| anyhow!(e))?)
+                    }
+                    None => None,
+                };
+                Ok(json!({
+                    "ok": true,
+                    "plan": plan,
+                    "sigma_schedule": sigma_schedule,
+                }))
+            }
+            "audio_envelope" => {
+                let audio_source = args["audio_source"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("audio_source required for action=audio_envelope"))?;
+                let (audio_path, src_job_id, _) =
+                    resolve_confined_mcp_library_ref(audio_source, &self.library.root)?;
+                let spec: H3AudioEnvelopeSpec = match args.get("spec") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone())?,
+                    _ => H3AudioEnvelopeSpec::default(),
+                };
+                let import_chart = args["import_chart"].as_bool().unwrap_or(true);
+                let (report, chart_bytes) = tokio::task::spawn_blocking(move || {
+                    extract_h3_audio_envelope_from_file(&audio_path, &spec, import_chart)
+                })
+                .await
+                .map_err(|e| anyhow!("audio_envelope task failed: {e}"))?
+                .map_err(|e| anyhow!(e))?;
+
+                let mut chart_job_id = None;
+                if let Some(png_bytes) = chart_bytes {
+                    let jobs = self.jobs()?;
+                    if let Ok(imported) = self.library.import_bytes(
+                        &jobs,
+                        &png_bytes,
+                        "h3_audio_envelope_chart.png",
+                        Some("H3 audio-reactive envelope diagnostic chart"),
+                        Some(&src_job_id),
+                        Some(&json!({
+                            "source": "video_forge_audio_envelope",
+                            "mode": report.mode,
+                        })),
+                    ) {
+                        chart_job_id = Some(imported.job_id.0);
+                    }
+                }
+                Ok(json!({
+                    "ok": true,
+                    "envelope": report,
+                    "chart_job_id": chart_job_id,
+                }))
+            }
+            "mask_profile" => {
+                let mask_source = args["mask_source"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("mask_source required for action=mask_profile"))?;
+                let (mask_path, src_job_id, _) =
+                    resolve_confined_mcp_library_ref(mask_source, &self.library.root)?;
+                let spec: H3MaskProfileSpec = match args.get("spec") {
+                    Some(v) if !v.is_null() => serde_json::from_value(v.clone())?,
+                    _ => H3MaskProfileSpec::default(),
+                };
+                let want_preview = args["import_preview"].as_bool().unwrap_or(true);
+                let work_dir = std::env::temp_dir()
+                    .join(format!("imaginarium-mcp-vf-mask-{}", std::process::id()));
+                std::fs::create_dir_all(&work_dir)?;
+                let out_a = work_dir.join("mask_a.png");
+                let out_prev = work_dir.join("mask_preview.png");
+                let out_a_c = out_a.clone();
+                let out_prev_c = out_prev.clone();
+                let res = tokio::task::spawn_blocking(move || {
+                    profile_png_mask_file(
+                        &mask_path,
+                        &spec,
+                        &out_a_c,
+                        if want_preview {
+                            Some(out_prev_c.as_path())
+                        } else {
+                            None
+                        },
+                    )
+                })
+                .await;
+                let (w, h) = match res {
+                    Ok(Ok(dims)) => dims,
+                    Ok(Err(e)) => {
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        return Err(anyhow!(e));
+                    }
+                    Err(e) => {
+                        let _ = std::fs::remove_dir_all(&work_dir);
+                        return Err(anyhow!("mask_profile task failed: {e}"));
+                    }
+                };
+                let jobs = self.jobs()?;
+                let mask_bytes = std::fs::read(&out_a)?;
+                let mask_job = self
+                    .library
+                    .import_bytes(
+                        &jobs,
+                        &mask_bytes,
+                        "mask_a.png",
+                        Some("H3 spatial profiled mask A"),
+                        Some(&src_job_id),
+                        Some(&json!({
+                            "source": "video_forge_mask_profile",
+                            "width": w,
+                            "height": h,
+                        })),
+                    )
+                    .map_err(|e| anyhow!(e))?;
+                let mut preview_job_id = None;
+                if want_preview {
+                    if let Ok(prev_bytes) = std::fs::read(&out_prev) {
+                        if let Ok(pj) = self.library.import_bytes(
+                            &jobs,
+                            &prev_bytes,
+                            "mask_profile_preview.png",
+                            Some("H3 3-panel spatial mask profile preview"),
+                            Some(&src_job_id),
+                            None,
+                        ) {
+                            preview_job_id = Some(pj.job_id.0);
+                        }
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&work_dir);
+                Ok(json!({
+                    "ok": true,
+                    "width": w,
+                    "height": h,
+                    "mask_job_id": mask_job.job_id.0,
+                    "preview_job_id": preview_job_id,
+                }))
+            }
+            "autoprompt" => {
+                let raw_anchors = args["anchors"]
+                    .as_array()
+                    .ok_or_else(|| anyhow!("anchors array required for action=autoprompt"))?;
+                let mut anchors = Vec::with_capacity(raw_anchors.len());
+                for raw in raw_anchors {
+                    let s = raw
+                        .as_str()
+                        .ok_or_else(|| anyhow!("anchors[] entries must be strings"))?;
+                    let (_, _, canon) = resolve_confined_mcp_library_ref(s, &self.library.root)?;
+                    anchors.push(MediaRef::Path { path: canon });
+                }
+                let preset = args["preset"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(imaginarium_core::H3SystemPromptPreset::parse)
+                    .transpose()
+                    .map_err(|e| anyhow!(e))?;
+                let pair_guidances = args["pair_guidances"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let req = H3GeminiBatchRequest {
+                    anchors,
+                    loop_all: args["loop_all"].as_bool().unwrap_or(false),
+                    preset,
+                    use_shared_guidance: args["use_shared_guidance"].as_bool().unwrap_or(false),
+                    shared_guidance: args["shared_guidance"].as_str().map(str::to_string),
+                    pair_guidances,
+                    loop_guidance: args["loop_guidance"].as_str().map(str::to_string),
+                    lora_trigger: args["lora_trigger"].as_str().map(str::to_string),
+                    shared_audio_prompt: args["shared_audio_prompt"].as_str().map(str::to_string),
+                    wrap_h3_fl2va_duration_s: args["wrap_h3_fl2va_duration_s"].as_f64(),
+                    model: args["model"].as_str().map(str::to_string),
+                    thinking_level: args["thinking_level"].as_str().map(str::to_string),
+                    seed: args["seed"].as_u64(),
+                    force_refresh: args["force_refresh"].as_bool().unwrap_or(false),
+                };
+                let jobs = self.jobs()?;
+                let report = run_h3_gemini_autoprompt_batch(&self.cfg, &jobs, &self.library, &req)
+                    .await
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "autoprompt": report }))
+            }
+            "project_list" => {
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let projects = store.list_projects().map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "projects": projects }))
+            }
+            "project_get" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=project_get"))?;
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let project = store.get_project(id).map_err(|e| anyhow!(e))?;
+                let spans = compute_planned_slot_spans(&project);
+                Ok(json!({ "ok": true, "project": project, "planned_spans": spans }))
+            }
+            "project_create" => {
+                let mut req: VideoForgeCreateRequest = serde_json::from_value(args.clone())
+                    .map_err(|e| anyhow!("invalid project_create payload: {e}"))?;
+                for lora in &req.loras {
+                    imaginarium_core::validate_safe_lora_filename(&lora.filename)
+                        .map_err(|e| anyhow!(e))?;
+                }
+                if let Some(ref master_aud) = req.master_audio_job_id {
+                    let (_, _, canon) =
+                        resolve_confined_mcp_library_ref(master_aud, &self.library.root)?;
+                    req.master_audio_job_id = Some(canon);
+                }
+                for src in &mut req.sources {
+                    if let Some(ref raw) = src.anchor_media {
+                        let (_, _, canon) =
+                            resolve_confined_mcp_library_ref(raw, &self.library.root)?;
+                        src.anchor_media = Some(canon);
+                    }
+                    if let Some(ref raw) = src.last_frame_media {
+                        let (_, _, canon) =
+                            resolve_confined_mcp_library_ref(raw, &self.library.root)?;
+                        src.last_frame_media = Some(canon);
+                    }
+                    if let Some(ref raw) = src.existing_video_job_id {
+                        let (_, _, canon) =
+                            resolve_confined_mcp_library_ref(raw, &self.library.root)?;
+                        src.existing_video_job_id = Some(canon);
+                    }
+                    for list in [
+                        &mut src.reference_images,
+                        &mut src.reference_videos,
+                        &mut src.reference_audios,
+                    ] {
+                        for item in list.iter_mut() {
+                            let (_, _, canon) =
+                                resolve_confined_mcp_library_ref(item, &self.library.root)?;
+                            *item = canon;
+                        }
+                    }
+                }
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let project = store.create_project(req).map_err(|e| anyhow!(e))?;
+                let spans = compute_planned_slot_spans(&project);
+                Ok(json!({ "ok": true, "project": project, "planned_spans": spans }))
+            }
+            "project_autoprompt" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=project_autoprompt"))?;
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let mut project = store.get_project(id).map_err(|e| anyhow!(e))?;
+                let jobs = self.jobs()?;
+                let report = autoprompt_video_forge_project(
+                    &self.cfg,
+                    &jobs,
+                    &self.library,
+                    &mut project,
+                    args["model"].as_str().map(str::to_string),
+                    args["thinking_level"].as_str().map(str::to_string),
+                    args["force_refresh"].as_bool().unwrap_or(false),
+                )
+                .await
+                .map_err(|e| anyhow!(e))?;
+                store.save_project(&project).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "project": project, "autoprompt": report }))
+            }
+            "project_reroll" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=project_reroll"))?;
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let mut project = store.get_project(id).map_err(|e| anyhow!(e))?;
+                let review_id = args["review_id"].as_str();
+                let ingest_active = args["ingest_active_review"].as_bool().unwrap_or(false);
+                let plan = if review_id.is_some() || ingest_active {
+                    let rev_store =
+                        ReviewStore::open(&self.cfg.db_path()).map_err(|e| anyhow!(e))?;
+                    ingest_screening_verdict_for_project(&mut project, &rev_store, review_id)
+                        .map_err(|e| anyhow!(e))?
+                } else {
+                    let slot_ids: Vec<String> = args["slot_ids"]
+                        .as_array()
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let timeline_notes: Vec<TimelineNote> = match args.get("timeline_notes") {
+                        Some(v) if !v.is_null() => serde_json::from_value(v.clone())?,
+                        _ => Vec::new(),
+                    };
+                    let salt = format!(
+                        "mcp:{id}:{}",
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_nanos()
+                    );
+                    plan_selective_reroll(&mut project, &slot_ids, &timeline_notes, &salt)
+                        .map_err(|e| anyhow!(e))?
+                };
+                store.save_project(&project).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "project": project, "reroll_plan": plan }))
+            }
+            "project_render" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=project_render"))?;
+                let assemble = args["assemble_master"].as_bool().unwrap_or(true);
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let jobs = self.jobs()?;
+                let report = render_video_forge_project(
+                    &self.cfg,
+                    &self.router,
+                    &jobs,
+                    &self.library,
+                    &store,
+                    id,
+                    assemble,
+                )
+                .await
+                .map_err(|e| anyhow!(e))?;
+                let project = store.get_project(id).ok();
+                Ok(json!({ "ok": true, "render": report, "project": project }))
+            }
+            "project_publish_review" => {
+                let id = args["project_id"].as_str().ok_or_else(|| {
+                    anyhow!("project_id required for action=project_publish_review")
+                })?;
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let mut project = store.get_project(id).map_err(|e| anyhow!(e))?;
+                let rev_store = ReviewStore::open(&self.cfg.db_path()).map_err(|e| anyhow!(e))?;
+                let review = publish_project_to_screening_room(
+                    &mut project,
+                    &rev_store,
+                    &self.library,
+                    args["question"].as_str().map(str::to_string),
+                )
+                .map_err(|e| anyhow!(e))?;
+                store.save_project(&project).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "review": review, "project": project }))
+            }
+            "checkpoint_list" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=checkpoint_list"))?;
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let checkpoints = store.list_checkpoints(id).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "checkpoints": checkpoints }))
+            }
+            "checkpoint_create" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=checkpoint_create"))?;
+                let label = args["label"].as_str().unwrap_or("");
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let checkpoint = store.create_checkpoint(id, label).map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "checkpoint": checkpoint }))
+            }
+            "checkpoint_rollback" => {
+                let id = args["project_id"]
+                    .as_str()
+                    .ok_or_else(|| anyhow!("project_id required for action=checkpoint_rollback"))?;
+                let chk_id = args["checkpoint_id"].as_str().ok_or_else(|| {
+                    anyhow!("checkpoint_id required for action=checkpoint_rollback")
+                })?;
+                let store =
+                    VideoForgeStore::open(self.cfg.video_forge_dir()).map_err(|e| anyhow!(e))?;
+                let project = store
+                    .rollback_checkpoint(id, chk_id)
+                    .map_err(|e| anyhow!(e))?;
+                Ok(json!({ "ok": true, "project": project }))
+            }
+            other => Err(anyhow!("unknown video_forge action: {other}")),
+        }
+    }
 }
 
 /// RFC 3986 unreserved percent-encoding for URL path segments and query parameter values
@@ -2964,6 +3625,137 @@ impl Backend for ProxyBackend {
                 .await
             }
             other => Err(anyhow!("unknown visual_io action: {other}")),
+        }
+    }
+
+    async fn video_forge(&self, args: &Value) -> Result<Value> {
+        let action = args["action"]
+            .as_str()
+            .ok_or_else(|| anyhow!("action required for imaginarium_video_forge"))?;
+        match action {
+            "lora_list" => self.get("/v1/video-forge/loras").await,
+            "lora_inspect" => {
+                self.post("/v1/video-forge/loras/inspect", args.clone())
+                    .await
+            }
+            "lora_export" => {
+                self.post("/v1/video-forge/loras/export", args.clone())
+                    .await
+            }
+            "lora_compose" => {
+                self.post("/v1/video-forge/loras/compose", args.clone())
+                    .await
+            }
+            "timeline_plan" => {
+                self.post("/v1/video-forge/timeline/plan", args.clone())
+                    .await
+            }
+            "audio_envelope" => {
+                self.post("/v1/video-forge/audio-envelope", args.clone())
+                    .await
+            }
+            "mask_profile" => {
+                self.post("/v1/video-forge/mask-profile", args.clone())
+                    .await
+            }
+            "autoprompt" => self.post("/v1/video-forge/autoprompt", args.clone()).await,
+            "project_list" => self.get("/v1/video-forge/projects").await,
+            "project_create" => self.post("/v1/video-forge/projects", args.clone()).await,
+            "project_get" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.get(&format!("/v1/video-forge/projects/{id}")).await
+            }
+            "project_autoprompt" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.post(
+                    &format!("/v1/video-forge/projects/{id}/autoprompt"),
+                    args.clone(),
+                )
+                .await
+            }
+            "project_reroll" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.post(
+                    &format!("/v1/video-forge/projects/{id}/reroll"),
+                    args.clone(),
+                )
+                .await
+            }
+            "project_render" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.post(
+                    &format!("/v1/video-forge/projects/{id}/render"),
+                    args.clone(),
+                )
+                .await
+            }
+            "project_publish_review" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.post(
+                    &format!("/v1/video-forge/projects/{id}/publish-review"),
+                    args.clone(),
+                )
+                .await
+            }
+            "checkpoint_list" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.get(&format!("/v1/video-forge/projects/{id}/checkpoints"))
+                    .await
+            }
+            "checkpoint_create" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                self.post(
+                    &format!("/v1/video-forge/projects/{id}/checkpoints"),
+                    args.clone(),
+                )
+                .await
+            }
+            "checkpoint_rollback" => {
+                let id = encode_url_component(
+                    args["project_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("project_id required"))?,
+                );
+                let chk = encode_url_component(
+                    args["checkpoint_id"]
+                        .as_str()
+                        .ok_or_else(|| anyhow!("checkpoint_id required"))?,
+                );
+                self.post(
+                    &format!("/v1/video-forge/projects/{id}/checkpoints/{chk}/rollback"),
+                    json!({}),
+                )
+                .await
+            }
+            other => Err(anyhow!("unknown video_forge action: {other}")),
         }
     }
 }
