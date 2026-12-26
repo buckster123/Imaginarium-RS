@@ -1524,19 +1524,35 @@ fn pad_short_audio_to_wav(src: &Path, target_s: f64) -> Result<Vec<u8>> {
     );
     let tmp_out = std::env::temp_dir().join(unique);
     let filter = format!("apad=whole_dur={target_s:.3}");
-    let output = std::process::Command::new("ffmpeg")
-        .args(["-v", "error", "-y", "-i"])
-        .arg(src)
-        .args(["-af", &filter, "-ar", "24000", "-ac", "1", "-c:a", "pcm_s16le"])
-        .arg(&tmp_out)
-        .output()
-        .map_err(|e| {
-            Error::invalid_mode(format!(
-                "reference audio '{}' is shorter than {VLLM_OMNI_MIN_AUDIO_S:.1}s (vLLM-Omni minimum) \
-                 and failed to spawn ffmpeg for auto-padding: {e}",
-                src.display()
-            ))
-        })?;
+    let args = vec![
+        std::ffi::OsString::from("-nostdin"),
+        std::ffi::OsString::from("-v"),
+        std::ffi::OsString::from("error"),
+        std::ffi::OsString::from("-y"),
+        std::ffi::OsString::from("-i"),
+        src.as_os_str().to_os_string(),
+        std::ffi::OsString::from("-af"),
+        std::ffi::OsString::from(&filter),
+        std::ffi::OsString::from("-ar"),
+        std::ffi::OsString::from("24000"),
+        std::ffi::OsString::from("-ac"),
+        std::ffi::OsString::from("1"),
+        std::ffi::OsString::from("-c:a"),
+        std::ffi::OsString::from("pcm_s16le"),
+        tmp_out.as_os_str().to_os_string(),
+    ];
+    let output = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        Duration::from_secs(60),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )
+    .map_err(|e| {
+        Error::invalid_mode(format!(
+            "reference audio '{}' is shorter than {VLLM_OMNI_MIN_AUDIO_S:.1}s (vLLM-Omni minimum) \
+             and failed to run ffmpeg for auto-padding: {e}",
+            src.display()
+        ))
+    })?;
     if !output.status.success() {
         let _ = std::fs::remove_file(&tmp_out);
         let err = String::from_utf8_lossy(&output.stderr);

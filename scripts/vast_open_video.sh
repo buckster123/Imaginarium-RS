@@ -4,6 +4,8 @@
 # with single-rig multi-model `prefetch` + fast VRAM `switch` hot-swap (zero re-download!).
 #
 # Usage:
+#   ./scripts/vast_open_video.sh start <recipe>                      # start vLLM-Omni (:8813) for <recipe>
+#   ./scripts/vast_open_video.sh download <recipe>                   # download weights only
 #   ./scripts/vast_open_video.sh <recipe> [start|download|status|stop]
 #   ./scripts/vast_open_video.sh prefetch <recipe1> [recipe2 ...]   # pre-stage multiple models on one big disk
 #   ./scripts/vast_open_video.sh switch <recipe>                     # hot-swap active :8813 model (~20s, zero re-download)
@@ -209,6 +211,12 @@ case "$CMD" in
     ;;
   stop)
     stop_server
+    ;;
+  start)
+    start_server "${2:-wan22-ti2v-5b}"
+    ;;
+  download)
+    download_weights "${2:-wan22-ti2v-5b}"
     ;;
   *)
     RECIPE="${1:-wan22-ti2v-5b}"

@@ -19,7 +19,6 @@
 //!     Tier 0/1 clips when `escalate_vlm_model` is configured.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -413,6 +412,15 @@ struct Tier0Result {
     defect_flags: Vec<String>,
 }
 
+fn adaptive_qa_fps(duration_s: f64) -> f32 {
+    let window_s = QA_MAX_FRAMES as f64 / f64::from(QA_FPS);
+    if duration_s.is_finite() && duration_s > window_s {
+        ((QA_MAX_FRAMES as f64 / duration_s) as f32).clamp(0.5, QA_FPS)
+    } else {
+        QA_FPS
+    }
+}
+
 fn run_tier0_sync(video_path: &Path, ref_path: Option<&Path>) -> Result<Tier0Result> {
     let probe = probe_media(video_path)?;
     if !probe.has_video {
@@ -421,7 +429,8 @@ fn run_tier0_sync(video_path: &Path, ref_path: Option<&Path>) -> Result<Tier0Res
             video_path.display()
         )));
     }
-    let cand_frames = decode_gray_frames(video_path, QA_W, QA_H, QA_FPS, QA_MAX_FRAMES)?;
+    let cand_fps = adaptive_qa_fps(probe.duration_s);
+    let cand_frames = decode_gray_frames(video_path, QA_W, QA_H, cand_fps, QA_MAX_FRAMES)?;
     if cand_frames.len() < 2 {
         return Err(Error::other(format!(
             "could not decode >=2 frames from {}",
@@ -430,10 +439,13 @@ fn run_tier0_sync(video_path: &Path, ref_path: Option<&Path>) -> Result<Tier0Res
     }
 
     let (stability_score, glitch_timestamps_s, mut defect_flags) =
-        analyze_tier0_stability(&cand_frames, QA_FPS);
+        analyze_tier0_stability(&cand_frames, cand_fps);
 
     let (motion_similarity, camera_flow_cosine, spatial_motion_corr) = if let Some(rp) = ref_path {
-        let ref_frames = decode_gray_frames(rp, QA_W, QA_H, QA_FPS, QA_MAX_FRAMES)?;
+        let ref_fps = probe_media(rp)
+            .map(|p| adaptive_qa_fps(p.duration_s))
+            .unwrap_or(cand_fps);
+        let ref_frames = decode_gray_frames(rp, QA_W, QA_H, ref_fps, QA_MAX_FRAMES)?;
         if ref_frames.len() < 2 {
             return Err(Error::other(format!(
                 "could not decode >=2 frames from reference_video {}",
@@ -477,8 +489,8 @@ fn decode_gray_frames(
     let vf = format!(
         "fps={fps:.2},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black,format=gray"
     );
-    let output = Command::new("ffmpeg")
-        .args([
+    let output = crate::subprocess::run_ffmpeg_bounded(
+        [
             "-nostdin",
             "-hide_banner",
             "-loglevel",
@@ -494,12 +506,10 @@ fn decode_gray_frames(
             "-pix_fmt",
             "gray",
             "pipe:1",
-        ])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .output()
-        .map_err(|e| Error::other(format!("video_qa ffmpeg spawn failed: {e}")))?;
+        ],
+        Duration::from_secs(90),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
 
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
@@ -915,7 +925,8 @@ async fn call_vjepa2_sidecar(
         .timeout(Duration::from_secs(timeout_s))
         .build()?;
 
-    let vid_bytes = std::fs::read(video_path)
+    let vid_bytes = tokio::fs::read(video_path)
+        .await
         .map_err(|e| Error::other(format!("read video for Tier 1 QA: {e}")))?;
     let vid_name = video_path
         .file_name()
@@ -933,7 +944,8 @@ async fn call_vjepa2_sidecar(
         );
 
     if let Some(rp) = ref_path {
-        let ref_bytes = std::fs::read(rp)
+        let ref_bytes = tokio::fs::read(rp)
+            .await
             .map_err(|e| Error::other(format!("read reference_video for Tier 1 QA: {e}")))?;
         let ref_name = rp
             .file_name()
@@ -1005,16 +1017,17 @@ fn build_contact_strip_jpeg(video_path: &Path, duration_s: f64) -> Result<Vec<u8
         "4".into(),
         tmp.display().to_string(),
     ]);
-    let status = Command::new("ffmpeg")
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .status()
-        .map_err(|e| Error::other(format!("Tier 2 contact strip ffmpeg spawn failed: {e}")))?;
-    if !status.success() {
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        &args,
+        Duration::from_secs(60),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
+    if !out.status.success() {
         let _ = std::fs::remove_file(&tmp);
-        return Err(Error::other("Tier 2 contact strip ffmpeg render failed"));
+        return Err(Error::other(format!(
+            "Tier 2 contact strip ffmpeg render failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
     let bytes =
         std::fs::read(&tmp).map_err(|e| Error::other(format!("read Tier 2 contact strip: {e}")))?;

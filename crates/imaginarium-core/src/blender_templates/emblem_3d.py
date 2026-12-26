@@ -5,6 +5,7 @@ import math
 import os
 import sys
 import bpy
+from mathutils import Vector
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -42,19 +43,26 @@ def build_svg_emblem(svg_path, extrude_depth, mat):
     # Create parent pivot and scale nicely to ~2.4 units wide
     pivot = bpy.data.objects.new("EmblemPivot", None)
     bpy.context.scene.collection.objects.link(pivot)
-    xs, ys = [], []
+    xs, ys, zs = [], [], []
     for o in objs:
         for v in o.bound_box:
-            co = o.matrix_world @ bpy.mathutils.Vector(v) if hasattr(bpy, "mathutils") else v
+            co = o.matrix_world @ Vector(v)
             xs.append(co[0])
             ys.append(co[1])
+            zs.append(co[2])
     cx = (min(xs) + max(xs)) * 0.5
     cy = (min(ys) + max(ys)) * 0.5
+    cz = (min(zs) + max(zs)) * 0.5
     span = max(0.001, max(max(xs) - min(xs), max(ys) - min(ys)))
     scale = 2.4 / span
     for o in objs:
-        o.location.x = (o.location.x - cx) * scale
-        o.location.y = (o.location.y - cy) * scale
+        dx = (o.location.x - cx) * scale
+        dy = (o.location.y - cy) * scale
+        dz = (o.location.z - cz) * scale
+        # After +90deg X rotation, local Y becomes world Z and local Z becomes -world Y.
+        o.location.x = dx
+        o.location.y = -dz
+        o.location.z = dy
         o.scale = (scale, scale, scale)
         o.rotation_euler = (math.radians(90.0), 0.0, 0.0)
         o.parent = pivot
@@ -118,8 +126,6 @@ def build_png_emblem(png_path, extrude_depth, mat_spec):
 
 
 def main():
-    from mathutils import Vector
-
     params_path = sys.argv[sys.argv.index("--") + 1]
     with open(params_path, "r", encoding="utf-8") as f:
         params = json.load(f)

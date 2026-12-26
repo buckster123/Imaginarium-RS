@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -770,20 +769,35 @@ fn resolve_audio_path(source: &str, library: &Library) -> Result<PathBuf> {
 /// never hit streaming RIFF `0xFFFFFFFF` header issues.
 fn decode_audio_to_temp_wav(src: &Path, start_s: f64, dur_s: Option<f64>) -> Result<PathBuf> {
     let tmp_path = std::env::temp_dir().join(format!("imaginarium_vf_{}.wav", ulid::Ulid::new()));
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args(["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]);
+    let mut args: Vec<std::ffi::OsString> =
+        ["-nostdin", "-y", "-hide_banner", "-loglevel", "error"]
+            .into_iter()
+            .map(std::ffi::OsString::from)
+            .collect();
     if start_s > 0.001 {
-        cmd.args(["-ss", &format!("{start_s:.3}")]);
+        args.push(std::ffi::OsString::from("-ss"));
+        args.push(std::ffi::OsString::from(format!("{start_s:.3}")));
     }
-    cmd.arg("-i").arg(src);
+    args.push(std::ffi::OsString::from("-i"));
+    args.push(src.as_os_str().to_os_string());
     if let Some(d) = dur_s {
-        cmd.args(["-t", &format!("{:.3}", d.clamp(0.25, 180.0))]);
+        args.push(std::ffi::OsString::from("-t"));
+        args.push(std::ffi::OsString::from(format!(
+            "{:.3}",
+            d.clamp(0.25, MAX_VISUAL_CLIP_DURATION_S)
+        )));
     }
-    cmd.args(["-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le"])
-        .arg(&tmp_path);
-    let out = cmd
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffmpeg for audio decode: {e}")))?;
+    args.extend(
+        ["-ar", "44100", "-ac", "2", "-c:a", "pcm_s16le"]
+            .into_iter()
+            .map(std::ffi::OsString::from),
+    );
+    args.push(tmp_path.as_os_str().to_os_string());
+    let out = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        std::time::Duration::from_secs(120),
+        crate::subprocess::DEFAULT_MAX_STDOUT_BYTES,
+    )?;
     if !out.status.success() {
         let _ = std::fs::remove_file(&tmp_path);
         return Err(Error::other(format!(
