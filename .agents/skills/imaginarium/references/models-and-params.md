@@ -65,12 +65,12 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 
 ---
 
-## 2. All 48 MCP Tools at a Glance
+## 2. All 52 MCP Tools at a Glance
 
 | Tool | Spend | Default Blocking? | Primary Use |
 |---|---|---|---|
-| `imaginarium_models` | Free | Sync | List 26 models, capabilities, active provider keys, Blender &amp; SVG status |
-| `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating (resolution-aware up to `8k`) |
+| `imaginarium_models` | Free | Sync | List 33 models (filterable by `license_tier`), capabilities, active provider keys, Blender, SVG &amp; Video QA status |
+| `imaginarium_estimate` | Free | Sync | Estimate USD cost before generating (`image \| video \| music \| sfx \| speech`, resolution-aware up to `8k`) |
 | `imaginarium_image_generate` | Paid | Sync | T2I (NB3 `transparent`, `svg`, `thinking_level`, `google_search`, `continue_job`) |
 | `imaginarium_image_edit` | Paid | Sync | 1–14 ref edit / NB3 pixel-locked hard binary `mask` fill |
 | `imaginarium_image_decompose` | Paid | Sync | NB3 multi-layer scene decomposition (`#0` BG + `#1..#N` RGBA cutouts) |
@@ -82,7 +82,7 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_craft_svg` | Free (`$0`) | Sync | Offline headless Chromium animated SVG → MP4 or VP9 `yuva420p` transparent alpha WebM (`custom`/NB3 `--svg`, `lower_third`, `rubber_stamp`, `terminal_type`, `kinetic_lyrics`) |
 | `imaginarium_import_media` | Free | Sync | Import local file (≤40 MB) or base64 into library |
 | `imaginarium_speech_generate` | Paid / Free | Sync | Synthesize VO into `library:{job_id}` (Google 3.8 TTS, Grok TTS, Local TTS) |
-| `imaginarium_music_generate` | Free (`$0` API) | Sync | Open-weight songs & scores (`minimax-music-3`, `ace-music-v1-flash`, `acestep-1.5/xl`, `stable-audio-3-medium`), `n=1..8` sweeps |
+| `imaginarium_music_generate` | `$0.10` (`lyria-4`) / Free (`$0` API) | Sync | Google `lyria-4` (`$0.10`/track, Song Plan, `reference_audio`, `continue_job`) + open-weight songs (`minimax-music-3`, `ace-music-v1-flash`, `acestep-1.5/xl`, `stable-audio-3-medium`), `n=1..8` sweeps |
 | `imaginarium_sfx_generate` | Free (`$0` API) | Sync | Open-weight foley, risers & beds (`stable-audio-3-small-sfx` CPU-capable or `stable-audio-3-medium`) |
 | `imaginarium_analyze_audio` | Free / ~$0.02–$0.15 | Sync | Stage-1 DSP (BPM, downbeats, stereo `vocal_pauses`) + optional `semantic: true` Stage-2/3 (`lipsync_blocks`, `facial_expression_cue`, `emotional_peaks`) |
 | `imaginarium_slice_audio` | Free | Sync | Sample-accurate `ffmpeg` trim `[start_s, start_s + duration_s]` → `library:{job_id}` WAV/MP3 |
@@ -94,15 +94,19 @@ Uses your existing `[google] api_key` (`GEMINI_API_KEY`):
 | `imaginarium_jobs_list` | Free | Sync | Recent library jobs (default 20, max 100) |
 | `imaginarium_review_create` | Free (`$0`) | Sync | Publish media candidates (audio, video, images, scripts, synced A/B) to LAN Screening Room (`/#/screening/{id}`) |
 | `imaginarium_review_wait` | Free (`$0`) | Blocks until user submits | Wait for user votes, star ratings, winner picks, and notes from the LAN Screening Room |
-| `imaginarium_forge_project` | Free (`$0`) | Sync | Create, get, or list Audio Forge Mk1.2 projects |
-| `imaginarium_forge_command` | Free (`$0`) | Sync | Dispatch ordered `AudioCommand` mutations (tempo, tracks, patterns, clips, params, mixer, FX, `LockMode`) |
+| `imaginarium_forge_project` | Free (`$0`) | Sync | Create, get, or list Audio Forge Mk2 projects |
+| `imaginarium_forge_command` | Free (`$0`) | Sync | Dispatch ordered `AudioCommand` mutations (tempo, tracks, patterns, clips, params, mixer, sends, automation, groove, FX, `LockMode`) |
 | `imaginarium_forge_checkpoint` | Free (`$0`) | Sync | Create, list, or rollback atomic Audio Forge checkpoints |
 | `imaginarium_forge_render` | Free (`$0`) | Sync | Deterministic 48 kHz 24-bit WAV render (+ stems, MIR report, spectrogram) → `library:{job_id}` |
 | `imaginarium_forge_analyze` | Free (`$0`) | Sync | Pure-Rust MIR perception (BS.1770 LUFS/TP, 7-band FFT, pitch/harmonicity, stem clash, spectrogram) |
 | `imaginarium_forge_audition` | Free (`$0`) | Sync (`<50ms`) | Single-track patch audition w/ temporary `param_overrides`, `tuning_error_cents`, optional library WAV |
 | `imaginarium_forge_sample` | Free (`$0`) | Sync | Sample Forge &amp; Mic lab (`ingest`, `inspect`, `recipe`, `auto_slice`, `pitch_to_midi`, `bounce`) |
-| `imaginarium_forge_synth` | Free (`$0`) | Sync | List 20 synths, inspect `InstrumentManifest`, list/morph presets, hot-eval `live_dsp` scripts |
-| `imaginarium_forge_clap` | Free (`$0`) | Sync | Scan local `.clap` bundles and inspect parameter schemas via pure-Rust `clack-host` |
+| `imaginarium_forge_synth` | Free (`$0`) | Sync | List 21 synths + SFZ, inspect `InstrumentManifest`, list/morph presets, hot-eval `live_dsp` scripts |
+| `imaginarium_forge_clap` | Free (`$0`) | Sync | Scan confined `.clap` bundles and inspect parameter schemas via pure-Rust `clack-host` |
+| `imaginarium_forge_plugin_scan` | Free (`$0`) | Sync | Unified crash-isolated CLAP + MIT VST3 scanner across confined OS plugin directories |
+| `imaginarium_forge_plugin_inspect` | Free (`$0`) | Sync | Paginated &amp; search-filtered CLAP/VST3 parameter introspection via crash-isolated worker |
+| `imaginarium_forge_plugin_load` | Free (`$0`) | Sync | Mount a confined external CLAP or VST3 plugin onto an Audio Forge track |
+| `imaginarium_forge_plugin_set` | Free (`$0`) | Sync | Update parameters or opaque `state_b64` on a mounted CLAP/VST3 plugin track |
 | `imaginarium_forge_evolve` | Free (`$0`) | Sync | Parallel `rayon` evolutionary sound discovery breeding `hyper_matrix` genomes against acoustic targets |
 | `imaginarium_forge_chimera` | Free (`$0`) | Sync | 4-gene sub-acoustic DNA cross-breeding (`transient`+`pitch`+`body`+`overtones`) → `chimera_splice` |
 | `imaginarium_forge_compare` | Free (`$0`) | Sync | Mk1.2 seed-vs-reference 7-band/LUFS/LRA/width X-ray + auto mastering recs → `calibration_log.jsonl` |

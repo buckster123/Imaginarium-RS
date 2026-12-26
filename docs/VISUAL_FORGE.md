@@ -2,7 +2,7 @@
 
 > **`wgpu 30` + `naga 30` + `vello 0.12` · Dual-Backend WebGPU/WebGL2 Browser Stage · Pure-Rust ISF v2.0 Transpiler · 4 Post-Human `SynthAnatomy` Modes · 5-Pass AI Video Bridge · GPU Evolutionary Look Discovery · OSC / Art-Net 4 / sACN / WLED DDP / MIDI**
 
-**Visual Forge Mk2** is Imaginarium-RS's built-in, zero-copyleft, 100% pure-Rust real-time GPU synthesizer, multiplayer browser VJ deck, faster-than-realtime 1080p60 visualizer renderer, and multi-pass AI video control bridge — built to pair directly with **Audio Forge Mk1.2** or **any standalone audio track** (Suno, MiniMax-Music3, ACE Music v1 Flash, ACE-Step, or local WAV/MP3).
+**Visual Forge Mk2** is Imaginarium-RS's built-in, zero-copyleft, 100% pure-Rust real-time GPU synthesizer, multiplayer browser VJ deck, faster-than-realtime 1080p60 visualizer renderer, and multi-pass AI video control bridge — built to pair directly with **Audio Forge Mk2** or **any standalone audio track** (Lyria 4, Suno, MiniMax-Music3, ACE Music v1 Flash, ACE-Step, or local WAV/MP3).
 
 Like Audio Forge, every primitive — shader layers, audio-reactive signal bindings, custom WGSL & ISF v2.0 code, GPU vector overlays, ITU-R BT.1702 photosensitivity governance, evolutionary look discovery, multi-pass rendering, and room-lighting I/O — flows through one **full-duplex command bus** shared by both the live browser VJ Deck (`/ws/visual/{id}`) and **10 native MCP tools** (`imaginarium_visual_*`).
 
@@ -30,23 +30,24 @@ crates/
 ## 2. Quick Start (Browser VJ Deck, LAN TV Stage, CLI & MCP)
 
 ```bash
-# 1. Start the LAN Studio (add --allow-lan-review-no-auth for Pi-5 / TV / couch access)
-imaginarium serve --bind 0.0.0.0:8792 --allow-localhost-no-auth --allow-lan-review-no-auth
+# 1. Start the LAN Studio (requiresIMAGINARIUM_TOKEN on non-loopback binds; --allow-lan-review-no-auth opens RFC1918 Screening Room)
+export IMAGINARIUM_TOKEN=$(openssl rand -hex 32)
+imaginarium serve --bind 0.0.0.0:8792 --allow-lan-review-no-auth
 
 # 2. Create a Visual Forge project bound to any library audio track (or Audio Forge project!)
-imaginarium visual project create "Filth Meridian" --audio library:<audio_job_id> --fps 60 --preset obsidian_meridian
+imaginarium visual new "Filth Meridian" --audio-source library:<audio_job_id> --fps 60 --preset obsidian_meridian
 
 # 3. Open the live 60fps multiplayer VJ Deck or zero-chrome LAN TV Stage:
 #    VJ Deck:      http://<host>:8792/#/vj/<project_id>
-#    LAN TV Stage: http://<host>:8792/#/vj/stage/<project_id>   (works even on Raspberry Pi 5 over HTTP!)
+#    LAN TV Stage: http://<host>:8792/?token=$IMAGINARIUM_TOKEN#/vj/stage/<project_id>
 
-# 4. Evolve 80 GPU visual looks in ~104 ms and apply the winner:
-imaginarium visual evolve <project_id> --target-mood "liquid obsidian neon prism" --apply-best
+# 4. Evolve 80 GPU visual looks in ~104 ms and auto-mount the #1 winner:
+imaginarium visual evolve <project_id> --generations 8 --population 10
 
 # 5. Render 1080p60 MP4 (or simultaneous 5-pass AI Video Bridge!) straight into library:{job_id}:
-imaginarium visual render <project_id> --start 0 --duration 15 --width 1920 --height 1080 --fps 60
-imaginarium visual render <project_id> --start 0 --duration 8 --width 1280 --height 720 --fps 24 \
-  --extra-passes beauty_alpha,edges,depth,flow
+imaginarium visual render <project_id> --start-s 0 --dur-s 15 --width 1920 --height 1080 --fps 60
+imaginarium visual render <project_id> --start-s 0 --dur-s 8 --width 1280 --height 720 --fps 24 \
+  --extra-pass beauty_alpha --extra-pass edges --extra-pass depth --extra-pass flow
 ```
 
 ---
@@ -79,7 +80,7 @@ Hardware-accelerated 2D vector layers composited directly over any 3D/WGSL shade
 
 - **Dual-Backend `naga 30` Browser Shader Bundler:** Every project compiles its active shader layer into **both** raw WGSL (WebGPU) and `#version 300 es` WebGL2 GLSL ES 3.00 (with vertically aligned ping-pong FBO UVs) — delivering smooth 60 fps live playback over plain-HTTP LAN even on a **Raspberry Pi 5** or smart TV browser.
 - **Per-Band Adaptive Dynamic Contrast (`crates/audio-analyze/src/telemetry_track.rs`):** Brick-walled mastered tracks (`-5 LUFS` Suno / dubstep / EDM) normally saturate raw FFT meters. Visual Forge normalizes every frequency band across a sliding `p15..p98` percentile window plus transient onset punch so drops, hats, and wobbles visibly pump across `0.05..1.0`.
-- **ITU-R BT.1702 / WCAG 2.3.1 Photosensitivity Governor:** Monitors frame-to-frame luminance delta and flash cadence on the GPU/host seam, clamping unsafe strobe spikes automatically.
+- **Post-Compositor ITU-R BT.1702 / WCAG 2.3.1 Photosensitivity Governor:** Monitors frame-to-frame luminance delta and `4×4` spatial-tile turning points (`< 3 flashes/s`) and enforces `apply_post_compositor_gain_rgba` after final layer/Vello compositing so even custom shaders ignoring `u_gain()` cannot emit unsafe strobes.
 
 ---
 
@@ -127,9 +128,9 @@ Evaluates **80+ shader/color/motion genomes in ~104 ms** on local Vulkan GPU (AM
 | `imaginarium_visual_capture` | Render a single GPU frame PNG + `VisionTelemetry` (luminance, dominant RGB/hex, edge density, flash safety) |
 | `imaginarium_visual_render` | Faster-than-realtime headless GPU MP4 render + optional simultaneous 5-pass AI Video Bridge (`beauty_alpha`, `edges`, `depth`, `flow`) → `library:{job_id}` |
 | `imaginarium_visual_events` | Read/drain full-duplex `VisualDuplexEvent` stream (human VJ Deck slider/toggle gestures, lock changes, checkpoints) |
-| `imaginarium_visual_isf` | List built-in MIT ISF presets, transpile ISF v2.0 `.fs` shaders to WGSL via `naga 30`, or apply directly to a layer |
-| `imaginarium_visual_evolve` | GPU Evolutionary Look Discovery — evaluate 80+ visual genomes in ~104 ms, score with `VisionTelemetry`, optionally apply winner |
-| `imaginarium_visual_io` | Pro VJ & Room Lighting I/O: `status`, `midi_devices`, `send_osc`, `send_dmx` (`artnet`/`sacn`/`wled_ddp`), and `sync_project_lights` |
+| `imaginarium_visual_isf` | List built-in MIT ISF presets (`list_builtin`), transpile ISF v2.0 `.fs` shaders to WGSL via `naga 30` (`transpile`), or hot-load onto a layer (`load`) |
+| `imaginarium_visual_evolve` | GPU Evolutionary Look Discovery — evaluate 80+ visual genomes in ~104 ms, score with `VisionTelemetry`, optionally `mount_winner` |
+| `imaginarium_visual_io` | Pro VJ & Room Lighting I/O: `status`, `midi_devices`, `osc_send`, `dmx_send` (`artnet`/`sacn`/`wled_ddp`), and `sync_lights` |
 
 ---
 
@@ -137,7 +138,7 @@ Evaluates **80+ shader/color/motion genomes in ~104 ms** on local Vulkan GPU (AM
 
 Verified across 40 bespoke 60 fps acts (`95,000+` local Radeon 840M GPU frames, `$0.00` API spend):
 
-- **Split Full Songs Into 4 Downbeat-Locked Acts:** `visual_render_clip` caps single calls at `120s`, and switching visual architecture (custom WGSL → `SynthAnatomy` → ISF v2.0 → GPU-evolved finale) on DSP-detected downbeats near `25% / 50% / 75%` with `+1.0s` overlap and `0.85s` `xfade` transitions eliminates 4-minute visual fatigue while holding `±0.01s` audio sync.
+- **Split Full Songs Into 4 Downbeat-Locked Acts:** `visual_render_clip` caps single calls at `180s`, and switching visual architecture (custom WGSL → `SynthAnatomy` → ISF v2.0 → GPU-evolved finale) on DSP-detected downbeats near `25% / 50% / 75%` with `+1.0s` overlap and `0.85s` `xfade` transitions eliminates 4-minute visual fatigue while holding `±0.01s` audio sync.
 - **Capture a 2-Second Contact Sheet First:** Previewing custom WGSL/ISF shaders before launching full renders instantly catches wgpu top-down `uv.y = 0` horizon inversions, overexposed centers (aim for `mean_relative_luminance ~ 0.20–0.34` with soft Reinhard tone-mapping), and tight camera framing.
 - **Motion, Framing & Retro Taste Rules:**
   - High-BPM colour-bass/riddim tracks need continuous forward depth flow (`1.25 / r + t * 2.6`) and `min_motion_energy: 0.12–0.15` in `imaginarium_visual_evolve`.

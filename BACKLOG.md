@@ -1,6 +1,17 @@
 # Imaginarium-RS — Backlog
 
-**Updated: 2026-12-09** (PRs #21 xAI Dec 2026 parity, #22 pure-Rust music-video toolkit + transitions + uniform `yuv420p` fix, #23 `MediaProvider` trait + Google Gemini Interactions adapter, #24 Dec 2026 docs/OpenAPI refresh, #25 portable agent skills, #26 **Gemini Nano Banana 3** core + power tools live-verified, #27 RGBA `image_overlays` + Studio+ NB3 Web UI + docs/skills). Previous full-tree rematch: **2026-08-17** (`docs/audit/2026-08-17-codebase-audit.md`). Original source: 2026-07-28 pre-integration audit (`SECURITY.md`). **This file is the current ledger.**
+**Updated: 2026-12-26** — Full 9-Slice Gemini-Era Makeover (`S0`–`S8`, `PR #91`–`#99`, full audit in [`docs/reviews/2026-12-26-FULL-REVIEW.md`](docs/reviews/2026-12-26-FULL-REVIEW.md)) completed onto `master`:
+- [x] **S0 (`PR #91`)** — `GEMINI.md`, `CLAUDE.md`, `docs/CHARTER.md` (`D1`–`D14`), `docs/gotchas.md`, WAL backup/install scripts, retired standalone GPL `crates/imaginarium-slint` (`D3` — 12 pure `MIT OR Apache-2.0` crates, `500/500` permissive deps), upgraded GitHub Actions CI.
+- [x] **S1 (`PR #92`)** — HTTP/WS `Host` &amp; `Origin` CSWSH guards, `Admin`-only confined `.clap`/`.vst3`, `G1` `library:{job_id}` confinement across Reviews/Visual/Audio/Sample Forge, SFZ confinement, SSRF &amp; Chromium CDP network lockdown, SVG `CSP: sandbox`, LAN UDP confinement, `RequestAuth` paid-escalation checks.
+- [x] **S2 (`PR #93`)** — `open_sqlite_wal` (`0600`), 256-bit `/dev/urandom` CSPRNG tokens, immutable `Done(ok=true)` rows, atomic `BEGIN IMMEDIATE` `spend_ledger`, Google SVG slice fix &amp; recoverable background polling, `[limits] license_tier` enforcement, `:8813` `/v1/models` check, canonical Wan `1280×704` / `832×480` grids.
+- [x] **S3 (`PR #94`)** — VST3 Linux COM teardown before `ModuleExit()` + stereo `setBusArrangements`, concurrent worker pipe readers, `ClapSynthHost` multi-block &amp; pre-save flush, `WavetableProSynth` deterministic `reset()`, `LiveDspSynth` `NaN`/`safe_clamp` + indexed locals + microtonal support, `NamCaptureFx` ring-FIFO resampler, descendant `HardLock` &amp; per-project store locks.
+- [x] **S4 (`PR #95`)** — Post-compositor ITU-R BT.1702 `4×4` tile `PhotosensitivityGovernor` across `HeadlessVisualRenderer` &amp; `ui-web/src/visualEngine.js`, `wgpu 30` finite timeouts + `SHARED_GPU` recovery, cached `VelloOverlayCompositor`, multi-layer `BlendMode` compositing, RAII `FfmpegPassEncoder`, `180s` clip / `1080p` stage caps, exact `+1` WGSL line diagnostics, ISF macro-injection guard &amp; `color`/`point2d` lowering, persistent `SacnSource` &amp; WLED DDP triplet padding.
+- [x] **S5 (`PR #96`)** — Centralized bounded `subprocess::{run_command_bounded, run_ffmpeg_bounded, run_ffprobe_bounded}` (`-nostdin` + `Stdio::null()`, capped reader threads, RAII kill-on-drop), `BLENDER_LOCK` + `emblem_3d.py` fix, single-pass HME stereo VAD + `12 MiB` inline audio cap, full-duration Tier-0 `video_qa`, `craft_video` post-FX onset offset &amp; `SegmentCachePinGuard`, Vast.ai bootstrap fixes.
+- [x] **S6 (`PR #97`)** — Closed **MCP-02..10**, **CLI-01..05**, **SEC-02**, **H-24**, **M-16..18**: byte-safe MCP stdio, correlated oversized-frame `"id"`, MCP `result.isError=true` + `error_type`, HTTP `"error_type"`, `"auto"` model parity, `Config::load_with_overrides` (zero `set_var` UB), SQLite-direct `CraftExport` wait, domain module splits (`craft_video/`, `routes/`, `imaginarium-cli/src/cmd_*.rs`), and 100% 99-operation `openapi/imaginarium-v1.yaml` CI parity test.
+- [x] **S7 (`PR #98`)** — Resolved `ForgeSampleLab.vue` 422s &amp; zero-feedback mic, `ForgeMixHud`/`BlenderStudio`/`AudioStudio` bugs, `AudioContext`/`BrowserVisualStage`/60fps RAF leaks, `App.vue` LAN TV Stage &amp; Vite `/ws` proxy, atomic `BEGIN IMMEDIATE` Co-Op review merge + `dirtyDraft`, `ImageCraft` `Shift+Click` binary mask erase, and split `VisualForgeDeck.vue`, `ScreeningAbCompare.vue`, `ScreeningCueDock.vue`.
+- [x] **S8 (`PR #99`)** — Archived historical wiring plans into `docs/archive/`, synced all docs &amp; 3 Agent Skills to `12 crates / 33 models / 52 MCP tools / 21 synths + SFZ / 99 HTTP+SSE+WS operations`, fixed all CLI &amp; Visual Forge skill examples, and synced workstation `--release` binaries.
+
+**Next Horizon:** Pure-Rust `H3-Forge` customization/tuning integration (zero-Python MIT port).
 
 Provenance: **[confirmed]** traced to current code · **[swarm]** audit-verified.
 
@@ -79,36 +90,12 @@ Provenance: **[confirmed]** traced to current code · **[swarm]** audit-verified
 
 Track-it and rematch leftovers. Not blockers for LAN loopback.
 
-### Honesty (Wave 1)
+### Honesty, Studio U1 &amp; MCP/CLI Rematch Items (All Closed in `S2` / `S6` / `S7`)
 
-- [ ] **CORE-02** Video generate/edit/extend media-read after upsert uses `?` — missing `library:` leaves `Running`. `client.rs`
-- [ ] **CORE-01** Library walk: non-dir under `YYYY/` / `YYYY/MM/` aborts lookup; fallback nth-media + video-first `00.mp4` can hide `00.png`. `library.rs`
-- [ ] **CORE-03** Daily USD cap does not reserve in-flight `usage`; check-then-act. `client.rs` / `jobs.rs`
-- [ ] **MCP-04 / SEC-02** Spend / invalid_mode: MCP `-32000` and HTTP `{ok:false,error}` omit `error_type`. `dispatch.rs` / `routes.rs`
-
-### Studio U1 (Wave 2)
-
-- [ ] Web studio adoption: `assetSrc` uses `?i=`; chain loads use `library:` refs;
-      JobBoard shows projected prompt. *2026-08-17: still open (UI-01/02/03). Plus toast `ok=false` (UI-04).*
-
-### MCP / CLI (Wave 3)
-
-- [x] MCP `initialize` / `ping` loop & re-init handshake guard. `mcp/lib.rs`
-- [ ] One invalid UTF-8 byte on stdin kills the MCP session. `mcp/transport.rs`
-- [ ] Oversized MCP frame answered with a null-id error. `mcp/transport.rs`
-- [x] **MCP-05** Proxy accepts `voice_id` / `voice` shorthand in `VideoGenBody`. `routes.rs`
-- [ ] **MCP-06** HTTP video edit/extend reject `model:"auto"`. `routes.rs`
-- [ ] **CLI-01** `imaginarium --model auto` is `unknown model`. `cli/main.rs`
-
-### Parked (not Wave 1–3)
-
-- [ ] MCP `job_wait` on craft: local errors, proxy returns current row. `backend.rs`
-- [ ] `imaginarium-mcp` binary ignores `--config` / `--data-home`. `mcp/main.rs`
-- [ ] Remote CLI (`IMAGINARIUM_URL` + `video gen`) — documented, not built.
-- [x] `library import` on CLI + `imaginarium_import_media` MCP tool (still missing `library ls`).
-- [ ] Slint 6.2 library / 6.3 video / 6.4 linuxkms.
-- [ ] Additional `MediaProvider` adapters: `fal.ai`, local `ComfyUI`, vocal-stem lip-sync (`notes/queued-open-model-upstreams.md`).
-- [ ] SSE / library CRUD / `GET /v1/videos/{id}` — **not in OpenAPI; do not build.**
+- [x] **CORE-01 / CORE-02 / CORE-03** Closed in `S2` (`PR #93`): WAL SQLite, immutable `Done(ok=true)`, atomic `BEGIN IMMEDIATE` `spend_ledger`, media-ext filtering.
+- [x] **MCP-02 / MCP-03 / MCP-04 / MCP-06 / SEC-02 / CLI-01 / CLI-05** Closed in `S6` (`PR #97`): byte-safe MCP stdio, oversized frame `"id"` peek, MCP `result.isError=true` + HTTP `error_type`, `"auto"` on HTTP `video_edit`/`video_extend` &amp; CLI `--model auto`, SQLite `CraftExport` `job_wait`, standalone `imaginarium-mcp` `--config`/`--data-home`/`--proxy`.
+- [x] **Studio U1 / UI-01..04** Closed in `S7` (`PR #98`): `JobBoard` multi-asset `?i=` pills &amp; `ok=false` badges, `VideoCraft` `library:` normalization, `ScreeningRoom` Co-Op atomic merge &amp; `dirtyDraft`.
+- [x] **Slint standalone crate** Retired in `S0` (`PR #91`, `D3`) in favor of `../ApexOS-RS` native Slint Imagine app &amp; embedded Vue 3 Studio+.
 
 ---
 

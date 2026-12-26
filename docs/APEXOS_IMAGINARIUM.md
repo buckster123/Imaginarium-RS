@@ -1,9 +1,9 @@
 # ApexOS-RS ← Imaginarium integration requirements
 
 **Audience:** ApexOS-RS specialized developer agent  
-**Source of truth for Imagine API:** Imaginarium-RS `openapi/imaginarium-v1.yaml` + running `imaginarium serve`  
-**Native reference client:** Imaginarium-RS `crates/imaginarium-slint` (standalone winit; GPL)  
-**Date:** 2026-07-28 · rematch **2026-12-15** (PRs #21–#65)
+**Source of truth for Imagine API:** Imaginarium-RS `openapi/imaginarium-v1.yaml` (92 paths / 99 operations) + running `imaginarium serve`  
+**Native reference client:** `ApexOS-RS` `ui-slint` Imagine app (standalone `crates/imaginarium-slint` retired in `D3` / Dec 2026 makeover so `Imaginarium-RS` is 100% pure `MIT OR Apache-2.0`)  
+**Date:** 2026-07-28 · rematch **2026-12-26** (PRs #21–#99)
 
 This doc is a **feature implementation brief** for embedding Imagine studio capabilities inside ApexOS-RS `ui-slint`. It is not an Imaginarium-RS task list.
 
@@ -111,9 +111,9 @@ Body size: server `DefaultBodyLimit` is **64 MB** (craft/edit data-URLs). `POST 
 
 Full route/param/auth reference: **`openapi/imaginarium-v1.yaml`** (rematched to shipped code, 2026-12-08).
 
-### Contract notes (verified against code 2026-12-15)
+### Contract notes (verified against code 2026-12-26)
 
-- **Multi-provider routing (26 models / 38 MCP tools)** — xAI Imagine (`XAI_API_KEY`), Google Gemini (`GEMINI_API_KEY`: Nano Banana 3, Omni 1.2 Flash, Gemini 3.8 TTS, `gemini-4-neon` HME), `fal.ai` MiniMax H3 (`FAL_KEY`), self-hosted zero-ComfyUI MiniMax H3 `vLLM-Omni` (`:8813`), Open-Weight Commercial Audio Studio (`minimax-music-3` `:8814`, `ace-music-v1-flash` `:23765`, `acestep-1.5`/`xl` `:8815`, `stable-audio-3` `:8816`), Local TTS (`:8770`), optional Blender 5.2 + SVG motion graphics, 3-Tier Video QA (`POST /v1/videos/qa`, optional `IMAGINARIUM_JEPA_URL`), LAN Screening Room (`/v1/reviews/*`, `/#/screening/{id}`), and **Audio Forge Mk1.2** (`/v1/audio-forge/*`, `WS /ws/audio/{id}`, `/#/forge/{id}`). Providers initialize lazily on first use.
+- **Multi-provider routing (33 models / 52 MCP tools / 99 HTTP+SSE+WS operations)** — xAI Imagine (`XAI_API_KEY`), Google Gemini &amp; Lyria 4 (`GEMINI_API_KEY`), Artist-Safe Open Video (`wan22-*`, `wan-vace-14b`, `wan-animate-2`, `ltx-2.5` with 4-tier `LicenseTier`), `fal.ai` MiniMax H3 (`FAL_KEY`), self-hosted MiniMax H3 `vLLM-Omni` (`:8813`), Open-Weight Commercial Audio (`minimax-music-3` `:8814`, `ace-music-v1-flash` `:23765`, `acestep-1.5`/`xl` `:8815`, `stable-audio-3` `:8816`), Local TTS (`:8770`), Blender 5.2 + SVG motion graphics, 3-Tier Video QA (`POST /v1/videos/qa`), LAN Screening Room Co-Op v2 (`/v1/reviews*`), **Audio Forge Mk2** (21 synths + SFZ, CLAP/VST3, `/v1/audio-forge/*`, `WS /ws/audio/{id}`), and **Visual Forge Mk2** (`/v1/visual-forge/*`, `WS /ws/visual/{id}`). Providers initialize lazily on first use.
 - **`model: "auto"`** — accepted on image/video/estimate (or omit `model`). Image default is `grok-imagine-image`. **Every generate mode** (T2V / I2V / R2V) defaults to `grok-imagine-video-1.5`. Edit/extend stay on legacy `grok-imagine-video` unless the caller names a model. Concrete names still validate; unknown names 400.
 - **Image 2.0 & Gemini images** — `grok-imagine-image-2.0` (`2.0`) accepts optional `quality`=`low`|`medium` (400 on other models), `1.5k` resolution, and up to 5 edit refs. Google Gemini image models (`gemini-nano-banana-3`, `2.1`, `pro`, `lite`) support up to 14 edit refs and up to `8k` resolution (`nb3`).
 - **Video 1.5 & 1.5-lite** — `grok-imagine-video-1.5` and budget `grok-imagine-video-1.5-lite` (`1.5-lite` / `lite`) freely combine `image`, `last_frame`, up to 4 `keyframes` (1/3s grid), up to 14 `reference_images`, and up to 3 `reference_audios` (`voice_id` / `voice` shorthand supported) in one call, plus cinema `21:9` & `5:2` aspect ratios. 1080p is T2V/I2V only; R2V + voices cap at 720p. Google `gemini-omni-1.2-flash` (`omni`) is also available for native audio-visual generation.

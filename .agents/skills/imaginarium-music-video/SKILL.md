@@ -15,8 +15,8 @@ description: >-
 This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a **phrase- & beat-locked, lip-synced, visually coherent, EBU R128-mastered cinema music video** using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
 
 > **Companion references (load on demand):**
-> - Base studio rules & 26-model / 48-tool matrix: **`imaginarium`** skill
-> - **Audio Forge Mk1.2** pure-Rust DAW seed composition, Studio Smile mastering, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` hybrid covers: [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
+> - Base studio rules & 33-model / 52-tool matrix: **`imaginarium`** skill
+> - **Audio Forge Mk2** pure-Rust DAW seed composition (21 synths + SFZ, Airwindows/NAM/IR, CLAP/VST3), Studio Smile mastering, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` hybrid covers: [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
 > - **Visual Forge Mk2** `$0` GPU 1080p60 visualizers, GPU Look Evolution, `SynthAnatomy` / ISF v2.0, transparent `beauty_alpha` WebM overlays &amp; 5-pass AI Video Bridge (`edges`/`depth`/`flow`): [`imaginarium/references/visual-forge.md`](../imaginarium/references/visual-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & Minimal Slot-Packing: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync, `Ref2VA`, zero-drift sync math & Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
@@ -58,9 +58,9 @@ Whether the track came from Sonus, Open-Weight Audio (`minimax-music-3` / `ace-m
 1. Call `imaginarium_import_media({ path: "/abs/path/to/track.mp3", note: "master track" })` → save `audio_job_id`.
 2. If the user also provided lyrics or a Suno prompt `.txt`, read it now so the visual narrative honors every emotional beat.
 
-### Path C: Compose Pure-Rust Seed in Audio Forge Mk1.2 (Standalone OR Hybrid AI Cover)
+### Path C: Compose Pure-Rust Seed in Audio Forge Mk2 (Standalone OR Hybrid AI Cover)
 For 100% original compositions or hybrid AI vocal covers:
-1. Compose &amp; audition in **Audio Forge Mk1.2** (`imaginarium_forge_*`) and master with the split Studio Smile chain (`eq3` → `air_exciter` → gentle `tape_glue drive=0.18`).
+1. Compose &amp; audition in **Audio Forge Mk2** (`imaginarium_forge_*`) and master with the split Studio Smile / Mastering v2 chain (`dynamic_eq3` → `eq3` → `air_exciter` → gentle `tape_glue drive=0.18` → `tp_limiter`).
 2. If sending to an AI vocal cover model (`sonus::upload_cover` or open-weight cover), use the **"Guide-Vocal Baton"** rule (single-line melodic guide synth in `350–2000 Hz` where vocals should sing; scooped backing pads) and keep Suno V5.5 `audioWeight ≤ 0.85` (`0.30–0.50` balanced / `0.70–0.85` tight beat lock; `0.90` hits the catalog wall!). Always log covers with `imaginarium_forge_compare` (see [`audio-forge.md`](../imaginarium/references/audio-forge.md)).
 
 ---
