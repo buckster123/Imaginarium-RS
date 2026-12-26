@@ -1795,3 +1795,124 @@ paths:
         - { name: id, in: path, required: true, schema: { type: string } }
       responses:
         "101": { description: WebSocket Switching Protocols }
+
+  /v1/video-forge/loras:
+    get:
+      summary: List confined H3 .safetensors LoRAs inside {IMAGINARIUM_HOME}/loras/
+      responses:
+        "200": { description: "{ ok, loras, remote_lora_dir }" }
+
+  /v1/video-forge/loras/inspect:
+    post:
+      summary: Inspect an H3 .safetensors LoRA across all 208 canonical linear projections
+      responses:
+        "200": { description: "{ ok, inspection: H3LoraInspection }" }
+
+  /v1/video-forge/loras/export:
+    post:
+      summary: Export a selectively scaled / block-pruned H3 .safetensors LoRA (e.g. late_mlp_refiner blocks 25-49)
+      responses:
+        "200": { description: "{ ok, export: H3LoraExportReport }" }
+
+  /v1/video-forge/loras/compose:
+    post:
+      summary: Additively compose K H3 .safetensors LoRAs via rank-growing concatenation with alpha-absent normalization
+      responses:
+        "200": { description: "{ ok, compose: H3LoraComposeReport }" }
+
+  /v1/video-forge/timeline/plan:
+    post:
+      summary: Compute an exact zero-drift H3 5+17k & 40 Hz continuation/loop schedule and optional sigma preset curve
+      responses:
+        "200": { description: "{ ok, plan: H3ChainPlan, sigma_schedule }" }
+
+  /v1/video-forge/audio-envelope:
+    post:
+      summary: Extract a 5-mode periodic-Hann (1,4,4,4,4) H3 audio-reactive envelope and optional 960x360 PNG diagnostic chart
+      responses:
+        "200": { description: "{ ok, envelope: H3AudioEnvelopeReport, chart_job_id }" }
+
+  /v1/video-forge/mask-profile:
+    post:
+      summary: Apply O(W*H) 2D Euclidean Distance Transform or mirror-Gaussian spatial mask profiling and optional 3-panel preview
+      responses:
+        "200": { description: "{ ok, width, height, mask_job_id, preview_job_id }" }
+
+  /v1/video-forge/autoprompt:
+    post:
+      summary: Run SQLite-cached Gemini FFLF / Img2Vid auto-prompt batching across mixed stills and video clips
+      responses:
+        "200": { description: "{ ok, autoprompt: H3GeminiBatchReport }" }
+
+  /v1/video-forge/projects:
+    get:
+      summary: List persistent Video-Forge multi-clip chain projects
+      responses:
+        "200": { description: "{ ok, projects: [...] }" }
+    post:
+      summary: Create a persistent Video-Forge [S_i] <-> [B_k] multi-clip chain project
+      responses:
+        "200": { description: "{ ok, project, planned_spans }" }
+
+  /v1/video-forge/projects/{id}:
+    get:
+      summary: Fetch a Video-Forge project and its planned master-clock slot spans
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project, planned_spans }" }
+
+  /v1/video-forge/projects/{id}/autoprompt:
+    post:
+      summary: Auto-populate source/bridge prompts on a Video-Forge project via Gemini FFLF / Img2Vid batcher
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project, autoprompt }" }
+
+  /v1/video-forge/projects/{id}/reroll:
+    post:
+      summary: Plan a non-cascading selective source/bridge reroll (from slot_ids, timeline_notes, or a Screening Room verdict)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project, reroll_plan: SelectiveRerollPlan }" }
+
+  /v1/video-forge/projects/{id}/render:
+    post:
+      summary: Render all dirty/repair source and bridge takes and optionally assemble the zero-drift master MP4 via craft_video
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, render: VideoForgeRenderReport, project }" }
+
+  /v1/video-forge/projects/{id}/publish-review:
+    post:
+      summary: Publish the assembled Master Cut and individual chain segments to LAN Screening Room Co-Op v2
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, review: ReviewRecord, project }" }
+
+  /v1/video-forge/projects/{id}/checkpoints:
+    get:
+      summary: List saved checkpoints for a Video-Forge project
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, checkpoints }" }
+    post:
+      summary: Save a named checkpoint for a Video-Forge project
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, checkpoint }" }
+
+  /v1/video-forge/projects/{id}/checkpoints/{chk_id}/rollback:
+    post:
+      summary: Roll back a Video-Forge project to a saved checkpoint
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: chk_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project }" }

@@ -148,7 +148,30 @@ async fn s1_security_gates_block_bare_paths_read_paid_escalation_and_write_plugi
     let res_plug = app.clone().oneshot(req_plug).await.unwrap();
     assert_eq!(res_plug.status(), StatusCode::FORBIDDEN);
 
-    // 5. DNS rebinding Host header -> 403 FORBIDDEN (C-03 fix!)
+    // 5. Video-Forge G1 & D6 confinement: bare host paths & LoRA path traversal -> 400 BAD_REQUEST
+    let req_vfc = Request::builder()
+        .method("POST")
+        .uri("/v1/video-forge/projects")
+        .header("authorization", format!("Bearer {write_tok}"))
+        .header("content-type", "application/json")
+        .body(Body::from(
+            r#"{"name":"Leak","sources":[{"anchor_media":"/etc/passwd"}]}"#,
+        ))
+        .unwrap();
+    let res_vfc = app.clone().oneshot(req_vfc).await.unwrap();
+    assert_eq!(res_vfc.status(), StatusCode::BAD_REQUEST);
+
+    let req_lora_esc = Request::builder()
+        .method("POST")
+        .uri("/v1/video-forge/loras/inspect")
+        .header("authorization", format!("Bearer {write_tok}"))
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"filename":"../escape.safetensors"}"#))
+        .unwrap();
+    let res_lora_esc = app.clone().oneshot(req_lora_esc).await.unwrap();
+    assert_eq!(res_lora_esc.status(), StatusCode::BAD_REQUEST);
+
+    // 6. DNS rebinding Host header -> 403 FORBIDDEN (C-03 fix!)
     let req_rebind = Request::builder()
         .method("GET")
         .uri("/v1/models")
@@ -206,8 +229,8 @@ fn openapi_v1_yaml_covers_all_99_shipped_route_operations() {
     }
     assert_eq!(
         router_ops.len(),
-        99,
-        "expected 99 HTTP/SSE/WS route operations, found {}",
+        117,
+        "expected 117 HTTP/SSE/WS route operations, found {}",
         router_ops.len()
     );
 

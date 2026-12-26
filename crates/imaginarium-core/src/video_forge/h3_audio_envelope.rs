@@ -16,10 +16,11 @@ use crate::video_forge::h3_timeline::{
 };
 
 /// Audio feature extraction modes (`sampling/audio_lora.py`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum H3AudioEnvelopeMode {
     /// Positive log-spectral flux in `30..=180 Hz` (kick & sub-bass transients; default).
+    #[default]
     OnsetBass,
     /// Positive log-spectral flux in `30..=8000 Hz` (full kit & percussive transients).
     OnsetFull,
@@ -56,14 +57,20 @@ impl H3AudioEnvelopeMode {
     }
 }
 
+fn default_num_frames() -> usize {
+    124
+}
+
 /// Parameters for [`extract_h3_audio_envelope`] / [`extract_h3_audio_envelope_from_file`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct H3AudioEnvelopeSpec {
+    #[serde(default)]
     pub mode: H3AudioEnvelopeMode,
     /// Offset into the source audio in seconds corresponding to video frame `0` (default `0.0`).
     #[serde(default)]
     pub start_seconds: f64,
     /// Video frame count at `24 fps` (snapped or arbitrary `>= 5`, default `124`).
+    #[serde(default = "default_num_frames")]
     pub num_frames: usize,
     /// Anticipation lead shift in `24 fps` frames (`0..=12`, default `0`).
     #[serde(default)]

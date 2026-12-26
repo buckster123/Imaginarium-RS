@@ -78,6 +78,9 @@ pub(crate) enum Commands {
     /// Visual Forge Mk2 (pure-Rust wgpu 30 + naga 30 audio-reactive GPU shaders & MP4 renders, $0)
     #[command(subcommand)]
     Visual(VisualCmd),
+    /// Pure-Rust Video-Forge (H3 LoRA surgeon/composer, 5+17k timeline, audio envelope, EDT masks, Gemini autoprompt & multi-clip chain)
+    #[command(name = "video-forge", subcommand)]
+    VideoForge(VideoForgeCmd),
     /// Local job history
     #[command(subcommand)]
     Jobs(JobsCmd),
@@ -400,9 +403,27 @@ pub(crate) enum VideoCmd {
         /// Optional control conditioning strength (default 1.0)
         #[arg(long = "control-scale")]
         control_scale: Option<f32>,
-        /// Optional beat-pinned H3 timeline guide as FRAME_INDEX:UPLOAD_INDEX (repeatable, max 8)
-        #[arg(long = "timeline-guide")]
+        /// Optional beat-pinned or signed-tail H3 timeline guide as FRAME_INDEX:UPLOAD_INDEX or -22:video=1,audio=2 (repeatable, max 8)
+        #[arg(long = "timeline-guide", allow_hyphen_values = true)]
         timeline_guides: Vec<String>,
+        /// Dedicated vLLM-Omni guide_files upload referenced by --timeline-guide (repeatable, max 16)
+        #[arg(long = "guide-file")]
+        guide_files: Vec<String>,
+        /// Request-time vLLM-Omni H3 LoRA as [NAME=]FILENAME.safetensors[:SCALE] (repeatable, max 8; confined to loras/)
+        #[arg(long = "lora")]
+        loras: Vec<String>,
+        /// Continue seamlessly from a prior vLLM-Omni H3 job (library:{job_id} or upstream video_id)
+        #[arg(long = "continue-from")]
+        continue_from: Option<String>,
+        /// Continuation overlap frames (5 + 17k, default 22)
+        #[arg(long = "continue-overlap")]
+        continue_overlap: Option<u32>,
+        /// vLLM-Omni H3 audio mode (auto | lock_source)
+        #[arg(long = "audio-mode")]
+        audio_mode: Option<String>,
+        /// Curated H3 sigma / flow_shift preset (t2v_max_surreal_6 | t2v_balanced_7 | t2v_safest_8 | i2v_surreal_7 | i2v_safe_surreal_8)
+        #[arg(long = "sigma-preset")]
+        sigma_preset: Option<String>,
         /// Submit and return immediately (poll with status/wait)
         #[arg(long)]
         no_wait: bool,
@@ -444,6 +465,21 @@ pub(crate) enum VideoCmd {
         /// Enable transcription guidance on minimax-h3-lipsync (default true)
         #[arg(long)]
         transcription: Option<bool>,
+        /// Request-time vLLM-Omni H3 LoRA as [NAME=]FILENAME.safetensors[:SCALE] (repeatable, max 8; confined to loras/)
+        #[arg(long = "lora")]
+        loras: Vec<String>,
+        /// Continue seamlessly from a prior vLLM-Omni H3 job (library:{job_id} or upstream video_id)
+        #[arg(long = "continue-from")]
+        continue_from: Option<String>,
+        /// Continuation overlap frames (5 + 17k, default 22)
+        #[arg(long = "continue-overlap")]
+        continue_overlap: Option<u32>,
+        /// vLLM-Omni H3 audio mode (auto | lock_source)
+        #[arg(long = "audio-mode")]
+        audio_mode: Option<String>,
+        /// Curated H3 sigma / flow_shift preset (t2v_max_surreal_6 | t2v_balanced_7 | t2v_safest_8 | i2v_surreal_7 | i2v_safe_surreal_8)
+        #[arg(long = "sigma-preset")]
+        sigma_preset: Option<String>,
         #[arg(long)]
         no_wait: bool,
         #[arg(long)]
@@ -1558,6 +1594,221 @@ pub(crate) struct BlenderRenderArgs {
     pub(crate) note: Option<String>,
     #[arg(long)]
     pub(crate) json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub(crate) enum VideoForgeCmd {
+    /// List confined .safetensors LoRAs in {IMAGINARIUM_HOME}/loras/
+    Loras {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect an H3 .safetensors LoRA (208-target coverage, rank, alpha, dtype, metadata)
+    LoraInspect {
+        filename: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export a selective H3 LoRA (block/refiner/component preset or range surgery)
+    LoraExport {
+        #[arg(long)]
+        source: String,
+        #[arg(long)]
+        output: String,
+        #[arg(long, default_value_t = 1.0, allow_hyphen_values = true)]
+        strength: f64,
+        /// Preset: full | late_mlp_refiner | main_blocks_only | motion_peak_34_37 | mid_style_12_32 | attn_only | mlp_only
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compose multiple H3 LoRAs offline via alpha-normalized rank concatenation
+    LoraCompose {
+        /// Repeatable FILENAME.safetensors[:STRENGTH[:PRESET]]
+        #[arg(long = "input", required = true)]
+        inputs: Vec<String>,
+        #[arg(long)]
+        output: String,
+        /// Target dtype: BF16 | F16 | F32
+        #[arg(long = "dtype")]
+        output_dtype: Option<String>,
+        #[arg(long)]
+        overwrite: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan deterministic H3 5+17k frames, (1,4,4,4,4) video latents, 40 Hz audio ticks & sigma schedule
+    TimelinePlan {
+        #[arg(long = "anchors", default_value_t = 3)]
+        anchor_count: usize,
+        #[arg(long = "window", default_value_t = 124)]
+        window_frames: usize,
+        #[arg(long = "context", default_value_t = 22)]
+        context_frames: usize,
+        #[arg(long)]
+        loop_all: bool,
+        #[arg(long = "inset", default_value_t = 0, allow_hyphen_values = true)]
+        endpoint_inset_frames: i32,
+        #[arg(long = "sigma-preset")]
+        sigma_preset: Option<String>,
+        #[arg(long, default_value_t = 20)]
+        steps: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Extract 5-mode H3 audio-reactive (1,4,4,4,4) envelope & diagnostic 960x360 PNG chart
+    Envelope {
+        #[arg(long)]
+        audio: String,
+        /// onset_bass | onset_full | bass_energy | rms_energy | hybrid
+        #[arg(long, default_value = "onset_bass")]
+        mode: String,
+        #[arg(long, default_value_t = 124)]
+        frames: usize,
+        #[arg(long = "start-s", default_value_t = 0.0)]
+        start_seconds: f64,
+        #[arg(long)]
+        no_chart: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Profile a PNG spatial mask via O(W*H) 2D EDT + export 3-panel preview PNG
+    MaskProfile {
+        #[arg(long)]
+        mask: String,
+        /// original | gaussian | interior_gradient | outward_overlap | average_inside
+        #[arg(long, default_value = "interior_gradient")]
+        mode: String,
+        #[arg(long = "transition", default_value_t = 96.0)]
+        transition_width: f32,
+        #[arg(long = "outer-fade", default_value_t = 24.0)]
+        outer_fade: f32,
+        /// smoothstep | linear
+        #[arg(long, default_value = "smoothstep")]
+        curve: String,
+        #[arg(long)]
+        no_preview: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run 2-stage SQLite-cached Gemini FFLF/Img2Vid auto-prompt batch
+    Autoprompt {
+        #[arg(long = "anchor", required = true)]
+        anchors: Vec<String>,
+        #[arg(long)]
+        loop_all: bool,
+        #[arg(long)]
+        preset: Option<String>,
+        #[arg(long)]
+        guidance: Option<String>,
+        #[arg(long = "lora-trigger")]
+        lora_trigger: Option<String>,
+        #[arg(long = "audio-prompt")]
+        audio_prompt: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        force_refresh: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List Video-Forge multi-clip chain projects
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show a Video-Forge project and its planned master timeline spans
+    Get {
+        project_id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a new Video-Forge multi-clip chain project ([S_i] ⇄ [B_k])
+    Create {
+        /// Optional JSON VideoForgeCreateRequest spec file
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        #[arg(long)]
+        name: Option<String>,
+        /// Repeatable anchor media (library:{job_id} or local file imported automatically)
+        #[arg(long = "anchor")]
+        anchors: Vec<String>,
+        /// Repeatable prompt for each source slot (when creating without --spec)
+        #[arg(long = "prompt")]
+        prompts: Vec<String>,
+        /// endpoint_fl2va | continue_from_chain | timeline_guide_clips | latent_mask_seam
+        #[arg(long, default_value = "endpoint_fl2va")]
+        bridge: String,
+        #[arg(long)]
+        loop_all: bool,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long = "window", default_value_t = 124)]
+        window_frames: usize,
+        #[arg(long = "bridge-frames", default_value_t = 73)]
+        bridge_frames: usize,
+        #[arg(long = "lora")]
+        loras: Vec<String>,
+        #[arg(long = "master-audio")]
+        master_audio: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Auto-prompt all source/bridge pairs in a Video-Forge project via Gemini
+    ProjectAutoprompt {
+        project_id: String,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        force_refresh: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Selectively reroll dirty slots or ingest Screening Room verdict/timeline notes without cascading
+    Reroll {
+        project_id: String,
+        /// Repeatable slot ID (e.g. source:1 or bridge:0)
+        #[arg(long = "slot")]
+        slots: Vec<String>,
+        /// Repeatable timestamped note as TIMESTAMP_S:NOTE (e.g. 4.2:fix hand motion)
+        #[arg(long = "note")]
+        notes: Vec<String>,
+        #[arg(long = "review-id")]
+        review_id: Option<String>,
+        #[arg(long = "ingest-review")]
+        ingest_review: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Render all dirty source/bridge slots and assemble zero-drift master MP4
+    Render {
+        project_id: String,
+        #[arg(long)]
+        no_master: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Publish project master cut & segment takes to LAN Screening Room
+    PublishReview {
+        project_id: String,
+        #[arg(long)]
+        question: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, create, or rollback atomic Video-Forge project checkpoints
+    Checkpoint {
+        project_id: String,
+        #[arg(long)]
+        create: Option<String>,
+        #[arg(long)]
+        rollback: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

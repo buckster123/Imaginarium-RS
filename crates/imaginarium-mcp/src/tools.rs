@@ -147,16 +147,70 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "timeline_guides": {
                         "type": "array",
                         "maxItems": 8,
-                        "description": "Optional beat-pinned keyframe anchors for self-hosted vLLM-Omni MiniMax H3 (up to 8 entries / 16 uploads, lossless quality).",
+                        "description": "Optional beat-pinned or signed-tail keyframe/clip/audio anchors for self-hosted vLLM-Omni Base MiniMax H3 (quality='lossless', up to 8 entries / 16 guide_files uploads; negative frame_index like -22 anchors from window tail).",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "frame_index": { "type": "integer", "minimum": 0, "description": "Zero-based 24 fps target frame index" },
-                                "upload_index": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Zero-based index into attached input_references" }
+                                "frame_index": { "type": "integer", "description": "Signed 24 fps target frame index (0 = opening, 36 = frame 36, -22 = 22 frames before end)" },
+                                "upload_index": { "type": "integer", "minimum": 0, "maximum": 15, "description": "Legacy shorthand for image.upload_index (0..15)" },
+                                "image": {
+                                    "type": "object",
+                                    "properties": {
+                                        "upload_index": { "type": "integer", "minimum": 0, "maximum": 15 },
+                                        "source_frame": { "type": "integer", "minimum": 0 }
+                                    },
+                                    "required": ["upload_index"]
+                                },
+                                "video": {
+                                    "type": "object",
+                                    "properties": {
+                                        "upload_index": { "type": "integer", "minimum": 0, "maximum": 15 },
+                                        "start_frame": { "type": "integer", "minimum": 0 },
+                                        "num_frames": { "type": "integer", "minimum": 1 }
+                                    },
+                                    "required": ["upload_index"]
+                                },
+                                "audio": {
+                                    "type": "object",
+                                    "properties": {
+                                        "upload_index": { "type": "integer", "minimum": 0, "maximum": 15 },
+                                        "start_s": { "type": "number", "minimum": 0.0 },
+                                        "duration_s": { "type": "number", "minimum": 0.0 }
+                                    },
+                                    "required": ["upload_index"]
+                                }
                             },
-                            "required": ["frame_index", "upload_index"]
+                            "required": ["frame_index"]
                         }
                     },
+                    "guide_files": {
+                        "type": "array",
+                        "maxItems": 16,
+                        "items": { "type": "string" },
+                        "description": "Dedicated vLLM-Omni guide_files uploads (library:{job_id} or URL) referenced by timeline_guides upload_index."
+                    },
+                    "loras": {
+                        "type": "array",
+                        "maxItems": 8,
+                        "description": "Request-time dynamic LoRA stack for vLLM-Omni MiniMax H3 (confined leaf .safetensors filenames in {IMAGINARIUM_HOME}/loras/).",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "filename": { "type": "string" },
+                                "scale": { "type": "number", "default": 1.0 }
+                            },
+                            "required": ["name", "filename"]
+                        }
+                    },
+                    "continue_from": { "type": "string", "description": "Continue seamlessly from a prior vLLM-Omni H3 job (library:{job_id}, job_id, or upstream video_id; 22-frame latent tail carry)." },
+                    "continue_overlap_frames": { "type": "integer", "minimum": 5, "description": "vLLM-Omni continuation overlap frames (5 + 17k, default 22)." },
+                    "audio_mode": { "type": "string", "enum": ["auto", "lock_source"], "description": "vLLM-Omni H3 audio mode ('lock_source' locks uploaded soundtrack latent at clean timestep 1.0)." },
+                    "sigma_preset": { "type": "string", "enum": ["t2v_max_surreal_6", "t2v_balanced_7", "t2v_safest_8", "i2v_surreal_7", "i2v_safe_surreal_8"], "description": "Curated H3 sigma / flow_shift preset for vLLM-Omni." },
+                    "flow_shift": { "type": "number", "description": "Optional vLLM-Omni video flow_shift override." },
+                    "audio_flow_shift": { "type": "number", "description": "Optional vLLM-Omni audio_flow_shift override." },
+                    "num_inference_steps": { "type": "integer", "minimum": 1, "maximum": 100, "description": "Optional vLLM-Omni inference step override." },
+                    "sampler": { "type": "string", "enum": ["euler", "res_multistep", "heun"], "description": "Optional vLLM-Omni ODE solver." },
                     "no_wait": { "type": "boolean", "default": false }
                 }
             }),
@@ -1027,6 +1081,96 @@ pub fn all_tool_schemas() -> Vec<Value> {
                     "color_hex": { "type": "string", "description": "Hex RGB color (e.g. '#EEBA58') for WLED / DMX fill or override" },
                     "led_count": { "type": "integer", "description": "LED count for WLED DDP color fill (default 30)" },
                     "brightness": { "type": "number", "default": 1.0 }
+                },
+                "required": ["action"]
+            }),
+        ),
+        tool(
+            "imaginarium_video_forge",
+            "Pure-Rust Video-Forge (zero Python, zero ComfyUI): MiniMax H3 .safetensors LoRA inspection, selective 52-block/refiner surgery & rank-concatenated multi-LoRA composition (lora_list, lora_inspect, lora_export, lora_compose), 5+17k & 40 Hz continuation/loop timeline & sigma planner (timeline_plan), 5-mode audio-reactive (1,4,4,4,4) envelope & PNG chart (audio_envelope), O(W*H) 2D EDT spatial mask profiler & 3-panel preview (mask_profile), 2-stage SQLite-cached Gemini FFLF/Img2Vid auto-prompt batching (autoprompt), and alternating [S_i] ⇄ [B_k] multi-clip chain projects with 4 bridge strategies (endpoint_fl2va, continue_from_chain, timeline_guide_clips, latent_mask_seam), non-cascading selective rerolls + Screening Room TimelineNote timestamp ingestion (project_reroll), master cut assembly (project_render), 1-click Screening Room publishing (project_publish_review), and atomic checkpoints.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "lora_list",
+                            "lora_inspect",
+                            "lora_export",
+                            "lora_compose",
+                            "timeline_plan",
+                            "audio_envelope",
+                            "mask_profile",
+                            "autoprompt",
+                            "project_list",
+                            "project_get",
+                            "project_create",
+                            "project_autoprompt",
+                            "project_reroll",
+                            "project_render",
+                            "project_publish_review",
+                            "checkpoint_list",
+                            "checkpoint_create",
+                            "checkpoint_rollback"
+                        ]
+                    },
+                    "filename": { "type": "string", "description": "Confined leaf .safetensors filename inside {IMAGINARIUM_HOME}/loras/ (action=lora_inspect)" },
+                    "source": { "type": "string", "description": "Source leaf .safetensors filename in loras/ (action=lora_export)" },
+                    "output": { "type": "string", "description": "Output leaf .safetensors filename in loras/ (action=lora_export, lora_compose)" },
+                    "strength": { "type": "number", "default": 1.0, "description": "Global LoRA scale baked into lora_B (action=lora_export)" },
+                    "preset": { "type": "string", "description": "H3 LoRA preset (full|late_mlp_refiner|main_blocks_only|motion_peak_34_37|mid_style_12_32|attn_only|mlp_only) for lora_export, OR Gemini system prompt preset (fflf_cinematic|fflf_surreal|img2vid_motion|audio_reactive_mv) for autoprompt" },
+                    "selection": { "type": "object", "description": "Optional fine-grained H3BlockSelection {main_blocks, refiner_blocks, attn_qkv, attn_out, mlp_fc1, mlp_fc2}" },
+                    "recipe": { "type": "object", "description": "Optional H3LoraRecipe per-block/component multipliers" },
+                    "base_schedule": { "type": "string", "description": "Optional schedule tag stored in exported .safetensors __metadata__" },
+                    "inputs": { "type": "array", "items": { "type": "object" }, "description": "Array of {source, strength?, preset?, selection?, recipe?} for action=lora_compose" },
+                    "output_dtype": { "type": "string", "enum": ["BF16", "F16", "F32"], "description": "Target tensor dtype for action=lora_compose" },
+                    "overwrite": { "type": "boolean", "default": false },
+                    "anchor_count": { "type": "integer", "default": 2, "description": "Source anchor count (action=timeline_plan)" },
+                    "window_frames": { "type": "integer", "default": 124, "description": "H3 5+17k window frames (action=timeline_plan or project_create)" },
+                    "bridge_frames": { "type": "integer", "default": 73, "description": "H3 5+17k bridge frames (action=project_create)" },
+                    "context_frames": { "type": "integer", "default": 22, "description": "H3 5+17k continuation overlap frames (action=timeline_plan or project_create)" },
+                    "loop_all": { "type": "boolean", "default": false, "description": "Close N -> 1 seamless loop (action=timeline_plan, autoprompt, project_create)" },
+                    "closing_extra_frames": { "type": "integer", "default": 0 },
+                    "endpoint_inset_frames": { "type": "integer", "default": 0 },
+                    "skip_every_fourth_inset": { "type": "boolean", "default": false },
+                    "song_start_seconds": { "type": "number", "default": 0.0 },
+                    "sigma_preset": { "type": "string", "enum": ["t2v_max_surreal_6", "t2v_balanced_7", "t2v_safest_8", "i2v_surreal_7", "i2v_safe_surreal_8"] },
+                    "steps": { "type": "integer", "default": 20 },
+                    "audio_source": { "type": "string", "description": "library:{job_id} audio track (action=audio_envelope)" },
+                    "mask_source": { "type": "string", "description": "library:{job_id} PNG mask (action=mask_profile)" },
+                    "spec": { "type": "object", "description": "H3AudioEnvelopeSpec (action=audio_envelope) or H3MaskProfileSpec (action=mask_profile)" },
+                    "import_chart": { "type": "boolean", "default": true },
+                    "import_preview": { "type": "boolean", "default": true },
+                    "anchors": { "type": "array", "items": { "type": "string" }, "description": "Ordered library:{job_id} anchor frames for action=autoprompt" },
+                    "use_shared_guidance": { "type": "boolean", "default": false },
+                    "shared_guidance": { "type": "string" },
+                    "pair_guidances": { "type": "array", "items": { "type": "string" } },
+                    "loop_guidance": { "type": "string" },
+                    "lora_trigger": { "type": "string" },
+                    "shared_audio_prompt": { "type": "string" },
+                    "wrap_h3_fl2va_duration_s": { "type": "number" },
+                    "model": { "type": "string", "description": "Gemini model override (autoprompt/project_autoprompt) or video model (project_create, default minimax-h3-omni)" },
+                    "thinking_level": { "type": "string", "enum": ["minimal", "medium", "high"] },
+                    "seed": { "type": "integer" },
+                    "base_seed": { "type": "integer" },
+                    "force_refresh": { "type": "boolean", "default": false },
+                    "project_id": { "type": "string", "description": "Video-Forge project ID (action=project_get, project_autoprompt, project_reroll, project_render, project_publish_review, checkpoint_*)" },
+                    "name": { "type": "string", "description": "Project name (action=project_create)" },
+                    "aspect_ratio": { "type": "string" },
+                    "resolution": { "type": "string" },
+                    "bridge_strategy": { "type": "string", "enum": ["endpoint_fl2va", "continue_from_chain", "timeline_guide_clips", "latent_mask_seam"] },
+                    "loras": { "type": "array", "items": { "type": "object" }, "description": "Array of {name, filename, scale} LoRAs for action=project_create" },
+                    "master_audio_job_id": { "type": "string", "description": "Optional master song library:{job_id} for 40 Hz stem lock & zero-drift muxing" },
+                    "audio_mode": { "type": "string", "enum": ["auto", "lock_source"] },
+                    "sources": { "type": "array", "items": { "type": "object" }, "description": "Ordered VideoForgeCreateSourceInput objects {label?, anchor_media?, last_frame_media?, existing_video_job_id?, reference_images?, reference_videos?, reference_audios?, user_guidance?, prompt?, frames?, seed?} for action=project_create" },
+                    "slot_ids": { "type": "array", "items": { "type": "string" }, "description": "Slots to selectively reroll without cascading (e.g. ['source:1', 'bridge:0']) for action=project_reroll" },
+                    "timeline_notes": { "type": "array", "items": { "type": "object" }, "description": "Timestamped Screening Room notes [{timestamp_s, note}] auto-mapped to source/bridge slots (action=project_reroll)" },
+                    "review_id": { "type": "string", "description": "Screening Room review_id to ingest verdict + timeline_notes from (action=project_reroll)" },
+                    "ingest_active_review": { "type": "boolean", "default": false },
+                    "assemble_master": { "type": "boolean", "default": true, "description": "Assemble zero-drift master cut via craft_video after rendering dirty slots (action=project_render)" },
+                    "question": { "type": "string", "description": "Optional Screening Room reviewer question (action=project_publish_review)" },
+                    "checkpoint_id": { "type": "string", "description": "Checkpoint ID (action=checkpoint_rollback)" },
+                    "label": { "type": "string", "description": "Checkpoint label (action=checkpoint_create)" }
                 },
                 "required": ["action"]
             }),

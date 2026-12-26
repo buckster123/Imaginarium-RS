@@ -43,7 +43,7 @@ impl H3MaskCurve {
 }
 
 /// Spatial mask profiling modes (`masks/mask_profile.py`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum H3MaskProfileMode {
     /// Pass-through (`mask_A = input`, `mask_B = 1 - mask_A`).
@@ -51,6 +51,7 @@ pub enum H3MaskProfileMode {
     /// Separable mirror-reflected Gaussian feathering (`sigma = 0.15 * kernel + 0.35`).
     Gaussian,
     /// Euclidean-distance interior ramp + optional outward tail (`0.25` contour boundary weight when `outer_fade > 0`).
+    #[default]
     InteriorGradient,
     /// Non-complementary zero-gap overlap (`mask_A + mask_B >= 1.0`).
     OutwardOverlap,
@@ -86,6 +87,7 @@ impl H3MaskProfileMode {
 /// Configuration for [`profile_mask_2d`] and [`profile_png_mask_file`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct H3MaskProfileSpec {
+    #[serde(default)]
     pub mode: H3MaskProfileMode,
     /// Gaussian kernel width (`0..=256`, default `32`; used in `Gaussian` mode).
     #[serde(default = "default_blur")]
