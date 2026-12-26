@@ -3,7 +3,6 @@
 //! `ffmpeg` universal decode fallback, and full-duplex `DuplexEvent::SampleCaptured`.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -567,19 +566,31 @@ fn ensure_wav_bytes(raw: &[u8], path_hint: Option<&Path>) -> Result<Vec<u8>> {
         &tmp_holder
     };
 
-    let out = Command::new("ffmpeg")
-        .args(["-nostdin", "-v", "error", "-i"])
-        .arg(src_path)
-        .args([
+    let mut args = vec![
+        std::ffi::OsString::from("-nostdin"),
+        std::ffi::OsString::from("-v"),
+        std::ffi::OsString::from("error"),
+        std::ffi::OsString::from("-i"),
+        src_path.as_os_str().to_os_string(),
+    ];
+    args.extend(
+        [
             "-t", "300", "-ar", "48000", "-ac", "2", "-f", "wav", "pipe:1",
-        ])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .map_err(|e| Error::other(format!("spawn ffmpeg for sample ingest: {e}")))?;
+        ]
+        .into_iter()
+        .map(std::ffi::OsString::from),
+    );
+    let out_res = crate::subprocess::run_ffmpeg_bounded(
+        args,
+        std::time::Duration::from_secs(120),
+        crate::subprocess::PCM_MAX_STDOUT_BYTES,
+    );
 
     if path_hint.is_none() {
         let _ = std::fs::remove_file(src_path);
     }
+
+    let out = out_res?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);

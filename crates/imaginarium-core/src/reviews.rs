@@ -494,68 +494,163 @@ impl ReviewStore {
         timeline_notes: Vec<TimelineNote>,
         note: Option<String>,
     ) -> Result<ReviewRecord> {
-        let mut rec = self
-            .get(review_id)?
-            .ok_or_else(|| Error::JobNotFound(format!("review not found: {review_id}")))?;
-        let now = Utc::now();
-        let cleaned_note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        self.decide_with_options(
+            review_id,
+            verdict,
+            selected_ids,
+            saved_shader_ids,
+            timeline_notes,
+            note,
+            false,
+        )
+    }
 
-        let mut cleaned_shaders: Vec<String> = Vec::new();
-        for sid in saved_shader_ids {
-            let trimmed = sid.trim().to_string();
-            if !trimmed.is_empty() && !cleaned_shaders.contains(&trimmed) {
-                cleaned_shaders.push(trimmed);
+    /// Record a Screening Room decision inside an atomic `BEGIN IMMEDIATE` SQLite transaction.
+    /// When `merge_existing` is `true`, merges `selected_ids`, `saved_shader_ids`, and
+    /// `timeline_notes` with any prior decision so concurrent LAN Co-Op reviewers never
+    /// clobber each other's timestamped cues (`M-19`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn decide_with_options(
+        &self,
+        review_id: &str,
+        verdict: ReviewStatus,
+        mut selected_ids: Vec<String>,
+        mut saved_shader_ids: Vec<String>,
+        mut timeline_notes: Vec<TimelineNote>,
+        note: Option<String>,
+        merge_existing: bool,
+    ) -> Result<ReviewRecord> {
+        let conn = self.conn.lock().map_err(|e| Error::Db(e.to_string()))?;
+        conn.execute_batch("BEGIN IMMEDIATE;")?;
+        let outcome = (|| -> Result<ReviewRecord> {
+            let mut stmt = conn.prepare(
+                r#"
+                SELECT review_id, status, title, question, allow_multi_select, items_json, decision_json, created_at, updated_at
+                FROM reviews
+                WHERE review_id = ?1
+                "#,
+            )?;
+            let mut rows = stmt.query(params![review_id])?;
+            let Some(row) = rows.next()? else {
+                return Err(Error::JobNotFound(format!("review not found: {review_id}")));
+            };
+            let mut rec = row_to_record(row)?;
+            drop(rows);
+            drop(stmt);
+
+            let now = Utc::now();
+            let mut cleaned_note = note.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+
+            if merge_existing {
+                if let Some(prev) = rec.decision.take() {
+                    let mut merged_sel = prev.selected_ids;
+                    for sid in selected_ids {
+                        if !merged_sel.contains(&sid) {
+                            merged_sel.push(sid);
+                        }
+                    }
+                    selected_ids = if rec.allow_multi_select {
+                        merged_sel
+                    } else {
+                        merged_sel.into_iter().last().into_iter().collect()
+                    };
+
+                    let mut merged_sh = prev.saved_shader_ids;
+                    merged_sh.extend(saved_shader_ids);
+                    saved_shader_ids = merged_sh;
+
+                    let mut merged_notes = prev.timeline_notes;
+                    merged_notes.extend(timeline_notes);
+                    timeline_notes = merged_notes;
+
+                    if let (Some(prev_n), Some(cur_n)) =
+                        (prev.note.as_deref(), cleaned_note.as_deref())
+                    {
+                        if prev_n != cur_n && !cur_n.contains(prev_n) {
+                            cleaned_note = Some(format!("{prev_n} | {cur_n}"));
+                        }
+                    } else if cleaned_note.is_none() {
+                        cleaned_note = prev.note;
+                    }
+                }
             }
-        }
 
-        let mut cleaned_timeline: Vec<TimelineNote> = timeline_notes
-            .into_iter()
-            .filter_map(|n| {
+            let mut cleaned_selected: Vec<String> = Vec::new();
+            for sid in selected_ids {
+                let trimmed = sid.trim().to_string();
+                if !trimmed.is_empty() && !cleaned_selected.contains(&trimmed) {
+                    cleaned_selected.push(trimmed);
+                }
+            }
+
+            let mut cleaned_shaders: Vec<String> = Vec::new();
+            for sid in saved_shader_ids {
+                let trimmed = sid.trim().to_string();
+                if !trimmed.is_empty() && !cleaned_shaders.contains(&trimmed) {
+                    cleaned_shaders.push(trimmed);
+                }
+            }
+
+            let mut cleaned_timeline: Vec<TimelineNote> = Vec::new();
+            for n in timeline_notes {
                 let item_id = n.item_id.trim().to_string();
                 let text = n.text.trim().to_string();
                 if item_id.is_empty() || text.is_empty() || !n.time_s.is_finite() {
-                    return None;
+                    continue;
                 }
                 let time_s = (n.time_s.max(0.0) * 100.0).round() / 100.0;
-                Some(TimelineNote {
+                let cand = TimelineNote {
                     item_id,
                     time_s,
                     text,
-                })
-            })
-            .collect();
-        cleaned_timeline.sort_by(|a, b| {
-            a.item_id
-                .cmp(&b.item_id)
-                .then_with(|| a.time_s.total_cmp(&b.time_s))
-        });
+                };
+                if !cleaned_timeline.contains(&cand) {
+                    cleaned_timeline.push(cand);
+                }
+            }
+            cleaned_timeline.sort_by(|a, b| {
+                a.item_id
+                    .cmp(&b.item_id)
+                    .then_with(|| a.time_s.total_cmp(&b.time_s))
+            });
 
-        let decision = if verdict == ReviewStatus::Pending {
-            None
-        } else {
-            Some(ReviewDecision {
-                verdict,
-                selected_ids,
-                saved_shader_ids: cleaned_shaders,
-                timeline_notes: cleaned_timeline,
-                note: cleaned_note,
-                decided_at: now,
-            })
-        };
-        let decision_json = decision.as_ref().map(serde_json::to_string).transpose()?;
-        let conn = self.conn.lock().map_err(|e| Error::Db(e.to_string()))?;
-        conn.execute(
-            r#"
-            UPDATE reviews
-            SET status = ?1, decision_json = ?2, updated_at = ?3
-            WHERE review_id = ?4
-            "#,
-            params![verdict.as_str(), decision_json, now.to_rfc3339(), review_id],
-        )?;
-        rec.status = verdict;
-        rec.decision = decision;
-        rec.updated_at = now;
-        Ok(rec)
+            let decision = if verdict == ReviewStatus::Pending {
+                None
+            } else {
+                Some(ReviewDecision {
+                    verdict,
+                    selected_ids: cleaned_selected,
+                    saved_shader_ids: cleaned_shaders,
+                    timeline_notes: cleaned_timeline,
+                    note: cleaned_note,
+                    decided_at: now,
+                })
+            };
+            let decision_json = decision.as_ref().map(serde_json::to_string).transpose()?;
+            conn.execute(
+                r#"
+                UPDATE reviews
+                SET status = ?1, decision_json = ?2, updated_at = ?3
+                WHERE review_id = ?4
+                "#,
+                params![verdict.as_str(), decision_json, now.to_rfc3339(), review_id],
+            )?;
+            rec.status = verdict;
+            rec.decision = decision;
+            rec.updated_at = now;
+            Ok(rec)
+        })();
+
+        match outcome {
+            Ok(rec) => {
+                conn.execute_batch("COMMIT;")?;
+                Ok(rec)
+            }
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK;");
+                Err(e)
+            }
+        }
     }
 
     pub fn delete(&self, review_id: &str) -> Result<bool> {
@@ -753,5 +848,31 @@ mod tests {
         let parsed: ReviewDecision = serde_json::from_str(legacy_json).unwrap();
         assert!(parsed.saved_shader_ids.is_empty());
         assert!(parsed.timeline_notes.is_empty());
+
+        // Atomic Co-Op merge preserves earlier reviewer cues & shader bookmarks (`M-19`)
+        let merged = store
+            .decide_with_options(
+                &created.review_id,
+                ReviewStatus::Approved,
+                vec![],
+                vec!["item-2".into()],
+                vec![TimelineNote {
+                    item_id: "m3-1".into(),
+                    time_s: 12.5,
+                    text: "Co-op listener #2 loves the chorus drop".into(),
+                }],
+                Some("Ship it".into()),
+                true,
+            )
+            .unwrap();
+        let mdec = merged.decision.as_ref().unwrap();
+        assert_eq!(mdec.selected_ids, vec!["m3-1"]);
+        assert_eq!(mdec.saved_shader_ids, vec!["m3-1", "item-2"]);
+        assert_eq!(mdec.timeline_notes.len(), 3);
+        assert!(mdec
+            .note
+            .as_deref()
+            .unwrap_or("")
+            .contains("Save shader & trim intro by 1s | Ship it"));
     }
 }

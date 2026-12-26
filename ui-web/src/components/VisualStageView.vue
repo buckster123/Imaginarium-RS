@@ -123,7 +123,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('keydown', onKey)
   if (hideTimer) clearTimeout(hideTimer)
-  audioTel.disableMic()
+  audioTel.destroy()
 })
 </script>
 

@@ -29,6 +29,10 @@ async function request(path, opts = {}) {
     data = { raw: text }
   }
   if (!res.ok) {
+    if (res.status === 401 && token && !opts.skipAuthRedirect) {
+      clearToken()
+      window.dispatchEvent(new CustomEvent('imaginarium-unauthorized'))
+    }
     let msg = data?.error || data?.message || res.statusText || `HTTP ${res.status}`
     if (res.status === 413 || /payload too large/i.test(String(msg))) {
       msg =

@@ -15,6 +15,10 @@ export default defineConfig({
     proxy: {
       '/v1': 'http://127.0.0.1:8791',
       '/health': 'http://127.0.0.1:8791',
+      '/ws': {
+        target: 'ws://127.0.0.1:8791',
+        ws: true,
+      },
     },
   },
 })

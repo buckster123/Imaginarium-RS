@@ -5,7 +5,7 @@
       :project-id="vjStageProjectId"
       @exit="exitVjStage"
     />
-    <header v-if="!vjStageProjectId" class="top">
+    <header v-if="!(authed && vjStageProjectId)" class="top">
       <div class="brand">
         <span class="mark" aria-hidden="true">◆</span>
         <div class="brand-text">
@@ -300,8 +300,17 @@ async function onUnlock() {
 function logout() {
   clearToken()
   authed.value = false
+  vjStageProjectId.value = ''
   providers.value = []
   toastOk('Locked')
+}
+
+function onUnauthorized() {
+  if (!authed.value) return
+  authed.value = false
+  vjStageProjectId.value = ''
+  providers.value = []
+  toastErr('Session locked (401 Unauthorized) — please enter a valid token')
 }
 
 function onJob(job) {
@@ -399,6 +408,7 @@ function onHashChange() {
 onMounted(async () => {
   window.addEventListener('imaginarium-chain', onChainEvent)
   window.addEventListener('imaginarium-to-jobs', onToJobsEvent)
+  window.addEventListener('imaginarium-unauthorized', onUnauthorized)
   window.addEventListener('hashchange', onHashChange)
   await probe()
   await tryAuth()
@@ -407,6 +417,7 @@ onMounted(async () => {
 onUnmounted(() => {
   window.removeEventListener('imaginarium-chain', onChainEvent)
   window.removeEventListener('imaginarium-to-jobs', onToJobsEvent)
+  window.removeEventListener('imaginarium-unauthorized', onUnauthorized)
   window.removeEventListener('hashchange', onHashChange)
 })
 </script>

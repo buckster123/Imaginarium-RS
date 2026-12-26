@@ -548,12 +548,12 @@ function canvasPt(e) {
   return { x, y }
 }
 
-function brushStroke(ctx, x0, y0, x1, y1, color, erase = false) {
+function brushStroke(ctx, x0, y0, x1, y1, color, erase = false, alphaOverride = null) {
   ctx.lineCap = 'round'
   ctx.lineJoin = 'round'
   ctx.lineWidth = brushSize.value
   ctx.strokeStyle = color
-  ctx.globalAlpha = hardness.value
+  ctx.globalAlpha = alphaOverride ?? hardness.value
   if (erase) {
     ctx.globalCompositeOperation = 'destination-out'
     ctx.strokeStyle = 'rgba(0,0,0,1)'
@@ -592,11 +592,12 @@ function onDown(e) {
   }
   if (tool.value === 'paint' || tool.value === 'eraser' || tool.value === 'mask') {
     strokeDirty = true
-    const ctx =
-      tool.value === 'mask' ? maskCanvas.getContext('2d') : paintCanvas.getContext('2d')
-    const col = tool.value === 'mask' ? '#000000' : brushColor.value
-    const erase = tool.value === 'eraser' || (tool.value === 'mask' && e.shiftKey)
-    brushStroke(ctx, p.x, p.y, p.x + 0.01, p.y + 0.01, col, erase || tool.value === 'eraser')
+    const isMask = tool.value === 'mask'
+    const ctx = isMask ? maskCanvas.getContext('2d') : paintCanvas.getContext('2d')
+    // Mask canvas stores opaque white (#ffffff = preserve) and black (#000000 = edit);
+    // never use destination-out on maskCanvas or alpha=0 reads as R=0 (<200 = edit!).
+    const col = isMask ? (e.shiftKey ? '#ffffff' : '#000000') : brushColor.value
+    brushStroke(ctx, p.x, p.y, p.x + 0.01, p.y + 0.01, col, tool.value === 'eraser', isMask ? 1 : null)
     render()
   }
 }
@@ -616,10 +617,10 @@ function onMove(e) {
     return
   }
   if (tool.value === 'paint' || tool.value === 'eraser' || tool.value === 'mask') {
-    const ctx =
-      tool.value === 'mask' ? maskCanvas.getContext('2d') : paintCanvas.getContext('2d')
-    const col = tool.value === 'mask' ? (e.shiftKey ? '#ffffff' : '#000000') : brushColor.value
-    brushStroke(ctx, lastPt.x, lastPt.y, p.x, p.y, col, tool.value === 'eraser')
+    const isMask = tool.value === 'mask'
+    const ctx = isMask ? maskCanvas.getContext('2d') : paintCanvas.getContext('2d')
+    const col = isMask ? (e.shiftKey ? '#ffffff' : '#000000') : brushColor.value
+    brushStroke(ctx, lastPt.x, lastPt.y, p.x, p.y, col, tool.value === 'eraser', isMask ? 1 : null)
     render()
   }
   lastPt = p
@@ -898,16 +899,20 @@ function emitJobs(job) {
   emit('done', job)
 }
 
+function onWindowResize() {
+  fitCanvas()
+  render()
+}
+
 onMounted(() => {
-  window.addEventListener('resize', () => {
-    fitCanvas()
-    render()
-  })
+  window.addEventListener('resize', onWindowResize)
   window.addEventListener('keydown', onKeyHistory)
 })
 
 onUnmounted(() => {
+  window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('keydown', onKeyHistory)
+  clearTimeout(adjustTimer)
 })
 
 // Debounced history for adjust sliders (one step after you stop dragging)

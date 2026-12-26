@@ -57,6 +57,7 @@ const liveBands = ref([0, 0, 0, 0, 0, 0, 0])
 let stage = null
 let hudTimer = 0
 let ownedAudio = null
+let disposed = false
 
 function toggleFullscreen() {
   const el = canvasRef.value?.parentElement
@@ -120,19 +121,26 @@ watch(
 )
 
 onMounted(async () => {
+  disposed = false
   const audio = props.audioTelemetry || (ownedAudio = new LiveAudioTelemetry())
   audio.reactivity = props.reactivity
   audio.bpm = props.bpm
-  stage = new BrowserVisualStage(canvasRef.value, audio)
-  const b = await stage.init()
-  backend.value = b
-  engineError.value = stage.error || ''
-  if (props.project) stage.setProject(props.project)
-  if (props.shaderBundle) {
-    stage.setShaderBundle(props.shaderBundle)
-    engineError.value = stage.error || ''
+  const nextStage = new BrowserVisualStage(canvasRef.value, audio)
+  stage = nextStage
+  const b = await nextStage.init()
+  if (disposed || stage !== nextStage) {
+    nextStage.destroy()
+    ownedAudio?.destroy()
+    return
   }
-  stage.start()
+  backend.value = b
+  engineError.value = nextStage.error || ''
+  if (props.project) nextStage.setProject(props.project)
+  if (props.shaderBundle) {
+    nextStage.setShaderBundle(props.shaderBundle)
+    engineError.value = nextStage.error || ''
+  }
+  nextStage.start()
 
   hudTimer = window.setInterval(() => {
     if (!stage) return
@@ -143,9 +151,14 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-  if (hudTimer) clearInterval(hudTimer)
+  disposed = true
+  if (hudTimer) {
+    clearInterval(hudTimer)
+    hudTimer = 0
+  }
   stage?.destroy()
-  ownedAudio?.disableMic()
+  ownedAudio?.destroy()
+  ownedAudio = null
   stage = null
 })
 </script>

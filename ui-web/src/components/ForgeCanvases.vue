@@ -97,6 +97,7 @@ const dragging = ref(false)
 const flockTool = ref('well')
 const meshTool = ref('strike')
 let rafId = 0
+let visObserver = null
 let tSec = 0
 let lastCommitMs = 0
 let localXY = { x: 0.5, y: 0.5 }
@@ -244,28 +245,41 @@ function onPointerUp(ev) {
   applyGesture(ev, true)
 }
 
-function drawFrame() {
+function shouldAnimate() {
   const el = canvasRef.value
-  if (el && isTactile.value) {
-    const ctx = el.getContext('2d')
-    const w = el.width
-    const h = el.height
-    tSec += 0.016
+  return Boolean(el && isTactile.value && !document.hidden && el.offsetParent !== null)
+}
 
-    ctx.fillStyle = '#090d14'
-    ctx.fillRect(0, 0, w, h)
+function ensureAnimLoop() {
+  if (!rafId && shouldAnimate()) {
+    rafId = requestAnimationFrame(drawFrame)
+  }
+}
 
-    if (props.modelId === 'hyper_matrix') {
-      drawHyperMatrix(ctx, w, h)
-    } else if (props.modelId === 'partial_flock') {
-      drawPartialFlock(ctx, w, h)
-    } else if (props.modelId === 'eigen_mesh') {
-      drawEigenMesh(ctx, w, h)
-    } else if (props.modelId === 'airway_vox') {
-      drawAirwayVox(ctx, w, h)
-    } else if (props.modelId === 'chimera_splice') {
-      drawChimeraHelix(ctx, w, h)
-    }
+function drawFrame() {
+  rafId = 0
+  const el = canvasRef.value
+  if (!el || !isTactile.value || document.hidden || el.offsetParent === null) {
+    return
+  }
+  const ctx = el.getContext('2d')
+  const w = el.width
+  const h = el.height
+  tSec += 0.016
+
+  ctx.fillStyle = '#090d14'
+  ctx.fillRect(0, 0, w, h)
+
+  if (props.modelId === 'hyper_matrix') {
+    drawHyperMatrix(ctx, w, h)
+  } else if (props.modelId === 'partial_flock') {
+    drawPartialFlock(ctx, w, h)
+  } else if (props.modelId === 'eigen_mesh') {
+    drawEigenMesh(ctx, w, h)
+  } else if (props.modelId === 'airway_vox') {
+    drawAirwayVox(ctx, w, h)
+  } else if (props.modelId === 'chimera_splice') {
+    drawChimeraHelix(ctx, w, h)
   }
   rafId = requestAnimationFrame(drawFrame)
 }
@@ -516,15 +530,31 @@ watch(
   () => props.modelId,
   () => {
     ripples = []
+    ensureAnimLoop()
   }
 )
 
+watch(isTactile, () => {
+  ensureAnimLoop()
+})
+
 onMounted(() => {
-  rafId = requestAnimationFrame(drawFrame)
+  document.addEventListener('visibilitychange', ensureAnimLoop)
+  if (typeof IntersectionObserver !== 'undefined') {
+    visObserver = new IntersectionObserver(() => ensureAnimLoop())
+    if (canvasRef.value) visObserver.observe(canvasRef.value)
+  }
+  ensureAnimLoop()
 })
 
 onBeforeUnmount(() => {
-  cancelAnimationFrame(rafId)
+  document.removeEventListener('visibilitychange', ensureAnimLoop)
+  visObserver?.disconnect()
+  visObserver = null
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
 })
 </script>
 

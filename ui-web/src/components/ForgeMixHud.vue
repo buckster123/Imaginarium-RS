@@ -111,12 +111,12 @@
           <button class="btn btn-sm btn-primary" @click="saveChk">Save</button>
         </div>
         <div class="chk-list">
-          <div v-for="c in state.checkpoints" :key="c.id" class="chk-row">
+          <div v-for="c in state.checkpoints" :key="c.checkpoint_id || c.id" class="chk-row">
             <div>
               <strong>{{ c.label }}</strong>
-              <div class="muted mono chk-id">{{ c.id.slice(0, 12) }} · {{ formatTime(c.created_at) }}</div>
+              <div class="muted mono chk-id">{{ String(c.checkpoint_id || c.id || '').slice(0, 12) }} · {{ formatTime(c.created_at) }}</div>
             </div>
-            <button class="btn btn-sm" @click="forge.rollbackCheckpoint(c.id)">Rollback</button>
+            <button class="btn btn-sm" @click="forge.rollbackCheckpoint(c.checkpoint_id || c.id)">Rollback</button>
           </div>
           <p v-if="!state.checkpoints.length" class="muted empty-msg">
             Save snapshots anytime to compare arrangements A/B or roll back an agent's pass cleanly.
@@ -205,7 +205,8 @@ async function sendToScreeningRoom() {
       question: 'Audition this Audio Forge render and leave mix feedback.',
       items,
     })
-    toastOk(`Published to Screening Room: /#/screening/${res.review_id || res.review?.id}`)
+    const rid = res.review_id || res.review?.review_id || res.review?.id
+    toastOk(`Published to Screening Room: /#/screening/${rid}`)
   } catch (e) {
     toastErr(`Screening Room export failed: ${e.message}`)
   }
