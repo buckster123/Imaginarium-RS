@@ -488,6 +488,12 @@ pub fn build_convolver_fx(slot: &FxSlot, sample_rate: u32) -> Option<Box<dyn Tra
     let asset = slot.asset_path.as_deref().unwrap_or("builtin:studio_room");
     match IrConvolverFx::from_asset(asset, sample_rate, &slot.params) {
         Ok(fx) => Some(Box::new(fx)),
-        Err(_) => None,
+        Err(e) => {
+            eprintln!(
+                "[audio-synths] IrConvolverFx slot '{}' failed to load IR '{}': {e}",
+                slot.id, asset
+            );
+            None
+        }
     }
 }

@@ -58,7 +58,12 @@ impl ZdfLadder {
     /// Process a single oversampled tick (`f64`).
     #[inline(always)]
     pub fn tick(&mut self, input: f64) -> f64 {
-        let fc = self.cutoff_hz.clamp(16.0, self.fs_oversampled * 0.42);
+        let input = if input.is_finite() { input } else { 0.0 };
+        let fc = if self.cutoff_hz.is_finite() {
+            self.cutoff_hz.clamp(16.0, self.fs_oversampled * 0.42)
+        } else {
+            1_200.0
+        };
         let g = (std::f64::consts::PI * fc / self.fs_oversampled).tan();
         let big_g = g / (1.0 + g);
         let g2 = big_g * big_g;
@@ -68,7 +73,11 @@ impl ZdfLadder {
         // Self-oscillation threshold of a 4-pole TPT ladder is exact k = 4.0 at f = fc.
         // Map resonance 0.0..=1.05 -> k = 0.0..=4.16 (0.99 -> ~4.012 so steady-state limit cycle
         // tracks chromatically within ±1.0 cent across 4 octaves!).
-        let res = self.resonance.clamp(0.0, 1.08);
+        let res = if self.resonance.is_finite() {
+            self.resonance.clamp(0.0, 1.08)
+        } else {
+            0.2
+        };
         let k = if res <= 0.95 {
             res * (3.92 / 0.95)
         } else {
@@ -76,7 +85,12 @@ impl ZdfLadder {
         };
 
         // Soft-clip input drive with high-headroom transistor knee
-        let driven = input * self.drive.clamp(0.2, 8.0);
+        let drv = if self.drive.is_finite() {
+            self.drive.clamp(0.2, 8.0)
+        } else {
+            1.0
+        };
+        let driven = input * drv;
         let u_in = soft_sat(driven, 1.8);
         self.last_headroom = (driven.abs() / 1.8).min(1.0);
 
@@ -88,7 +102,12 @@ impl ZdfLadder {
         // via 3-iteration Newton-Raphson! Because the 4 linear poles provide exact -180° phase
         // shift at f = fc and `k * tanh(y4)` limits loop gain to exact 4.000 at steady state,
         // self-oscillation tracks chromatically within ±0.5 cents across 4+ octaves!
-        let u_comp = u_in * (1.0 + self.bass_comp.clamp(0.0, 0.5) * (k * 0.25));
+        let bc = if self.bass_comp.is_finite() {
+            self.bass_comp.clamp(0.0, 0.5)
+        } else {
+            0.25
+        };
+        let u_comp = u_in * (1.0 + bc * (k * 0.25));
         let mut y4 = (s_sum + g4 * u_comp) / (1.0 + k * g4);
         for _ in 0..3 {
             let th = y4.tanh();
@@ -97,7 +116,12 @@ impl ZdfLadder {
             let df_val = 1.0 + g4 * k * sech2;
             y4 -= f_val / df_val;
         }
-        let u = u_comp - k * y4.tanh();
+        let u = if y4.is_finite() {
+            u_comp - k * y4.tanh()
+        } else {
+            self.s = [0.0; 4];
+            0.0
+        };
 
         // Advance 4 trapezoidal TPT 1-pole stages with high-headroom safety saturation
         let mut x = u;
@@ -105,9 +129,15 @@ impl ZdfLadder {
         for (i, pole) in poles.iter_mut().enumerate() {
             let v = (x - self.s[i]) * big_g;
             let y = soft_sat(v + self.s[i], 6.0);
-            self.s[i] = y + v;
-            *pole = y;
-            x = y;
+            let next_s = y + v;
+            self.s[i] = if next_s.is_finite() && next_s.abs() >= 1e-24 {
+                next_s
+            } else {
+                0.0
+            };
+            let py = if y.is_finite() { y } else { 0.0 };
+            *pole = py;
+            x = py;
         }
 
         poles[(self.slope_poles.clamp(1, 4) - 1) as usize]

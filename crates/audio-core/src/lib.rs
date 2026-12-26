@@ -372,4 +372,174 @@ mod tests {
         assert_eq!(re.events[2].note, 61);
         assert!((re.events[2].duration_beats - 2.0).abs() < 0.02);
     }
+
+    #[test]
+    fn descendant_hard_lock_blocks_container_replace_and_preserves_fx_on_remount() {
+        let mut proj = AudioProject::new("p1", "Lock & Remount", 120.0, 42);
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::CreateTrack {
+                track_id: "lead".into(),
+                name: "Lead".into(),
+                source: SoundSource::BasicSynth {
+                    waveform: BasicSynthWaveform::WarmSaw,
+                    adsr: Adsr::default(),
+                    cutoff: 0.5,
+                    params: Default::default(),
+                },
+                bus_id: None,
+            },
+        )
+        .unwrap();
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::SetMixer {
+                track_id: "lead".into(),
+                gain_db: Some(-3.5),
+                pan: Some(0.25),
+                mute: None,
+                solo: Some(true),
+                bus_id: None,
+            },
+        )
+        .unwrap();
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::UpsertTrackFx {
+                track_id: "lead".into(),
+                slot: FxSlot {
+                    id: "eq1".into(),
+                    kind: "eq3".into(),
+                    bypassed: false,
+                    sidechain_source: None,
+                    asset_path: None,
+                    params: Default::default(),
+                },
+            },
+        )
+        .unwrap();
+
+        // Human re-mounting source preserves gain_db, pan, solo, and FX chain.
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::CreateTrack {
+                track_id: "lead".into(),
+                name: "Lead Updated".into(),
+                source: SoundSource::BasicSynth {
+                    waveform: BasicSynthWaveform::PulseSquare,
+                    adsr: Adsr::default(),
+                    cutoff: 0.7,
+                    params: Default::default(),
+                },
+                bus_id: None,
+            },
+        )
+        .unwrap();
+        let tr = &proj.tracks["lead"];
+        assert!((tr.gain_db - (-3.5)).abs() < 1e-4);
+        assert!((tr.pan - 0.25).abs() < 1e-4);
+        assert!(tr.solo);
+        assert_eq!(tr.fx.len(), 1);
+
+        // HardLock on a descendant parameter blocks Agent DeleteTrack, CreateTrack, AND AutomationLane bypass.
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::SetLock {
+                path: "track.lead.inst.cutoff".into(),
+                mode: LockMode::HardLock,
+            },
+        )
+        .unwrap();
+        let del_out = apply_command(
+            &mut proj,
+            Actor::Agent,
+            AudioCommand::DeleteTrack {
+                track_id: "lead".into(),
+            },
+        )
+        .unwrap();
+        assert!(
+            !del_out.applied,
+            "descendant HardLock must block DeleteTrack"
+        );
+        assert!(proj.tracks.contains_key("lead"));
+
+        let auto_out = apply_command(
+            &mut proj,
+            Actor::Agent,
+            AudioCommand::UpsertAutomationLane {
+                lane: AutomationLane {
+                    id: "l1".into(),
+                    target: "track.lead.inst.cutoff".into(),
+                    bypassed: false,
+                    points: vec![AutomationPoint {
+                        beat: 0.0,
+                        value: 0.1,
+                        curve: AutomationCurve::Linear,
+                    }],
+                },
+            },
+        )
+        .unwrap();
+        assert!(
+            !auto_out.applied,
+            "HardLock on target param must block UpsertAutomationLane bypass"
+        );
+
+        // u32::MAX clip repeats terminates immediately past end_beat, and >900s render cap bails cleanly.
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::UpsertPattern {
+                pattern: Pattern {
+                    id: "p".into(),
+                    length_beats: 4.0,
+                    steps_per_beat: 4,
+                    events: vec![],
+                    automation: Default::default(),
+                },
+            },
+        )
+        .unwrap();
+        apply_command(
+            &mut proj,
+            Actor::Human,
+            AudioCommand::PlaceClip {
+                track_id: "lead".into(),
+                pattern_id: "p".into(),
+                start_beat: 0.0,
+                repeats: u32::MAX,
+            },
+        )
+        .unwrap();
+        let tmp = std::env::temp_dir().join("s3_lock_test");
+        let _ = std::fs::create_dir_all(&tmp);
+        let ok_render = render_project(
+            &proj,
+            &RenderOptions {
+                start_beat: 0.0,
+                end_beat: 2.0,
+                render_stems: false,
+            },
+            &tmp,
+        )
+        .unwrap();
+        assert_eq!(ok_render.total_frames, 48_000);
+        let too_long = render_project(
+            &proj,
+            &RenderOptions {
+                start_beat: 0.0,
+                end_beat: 5_000.0,
+                render_stems: false,
+            },
+            &tmp,
+        );
+        assert!(too_long.is_err(), ">900s render must be rejected");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

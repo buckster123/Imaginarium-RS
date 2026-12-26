@@ -524,6 +524,9 @@ impl UniversalSynth for ClapSynthHost {
                 data.first().copied().map(f64::from).unwrap_or(0.0)
             }
         };
+        if !v.is_finite() {
+            return false;
+        }
         self.tx
             .send(ClapWorkerCmd::SetParam { id: cid, value: v })
             .is_ok()
@@ -544,28 +547,42 @@ impl UniversalSynth for ClapSynthHost {
     }
 
     fn process_block(&mut self, _sample_rate: u32, out_l: &mut [f32], out_r: &mut [f32]) {
-        let frames = out_l.len().min(out_r.len());
-        if frames == 0 {
+        let total = out_l.len().min(out_r.len());
+        if total == 0 {
             return;
         }
-        let (tx, rx) = mpsc::sync_channel(1);
-        if self
-            .tx
-            .send(ClapWorkerCmd::ProcessBlock { frames, reply: tx })
-            .is_err()
-        {
-            out_l[..frames].fill(0.0);
-            out_r[..frames].fill(0.0);
-            return;
-        }
-        if let Ok((l, r, rms)) = rx.recv() {
-            let n = frames.min(l.len()).min(r.len());
-            out_l[..n].copy_from_slice(&l[..n]);
-            out_r[..n].copy_from_slice(&r[..n]);
-            self.last_rms = rms;
-        } else {
-            out_l[..frames].fill(0.0);
-            out_r[..frames].fill(0.0);
+        let max_chunk = MAX_CLAP_FRAMES as usize;
+        let mut pos = 0usize;
+        while pos < total {
+            let chunk = max_chunk.min(total - pos);
+            let (tx, rx) = mpsc::sync_channel(1);
+            if self
+                .tx
+                .send(ClapWorkerCmd::ProcessBlock {
+                    frames: chunk,
+                    reply: tx,
+                })
+                .is_err()
+            {
+                out_l[pos..total].fill(0.0);
+                out_r[pos..total].fill(0.0);
+                return;
+            }
+            if let Ok((l, r, rms)) = rx.recv() {
+                let n = chunk.min(l.len()).min(r.len());
+                out_l[pos..pos + n].copy_from_slice(&l[..n]);
+                out_r[pos..pos + n].copy_from_slice(&r[..n]);
+                if n < chunk {
+                    out_l[pos + n..pos + chunk].fill(0.0);
+                    out_r[pos + n..pos + chunk].fill(0.0);
+                }
+                self.last_rms = rms;
+            } else {
+                out_l[pos..total].fill(0.0);
+                out_r[pos..total].fill(0.0);
+                return;
+            }
+            pos += chunk;
         }
     }
 
@@ -772,7 +789,41 @@ fn run_clap_worker(
                 let _ = reply.send((out_l[..n].to_vec(), out_r[..n].to_vec(), rms));
             }
             ClapWorkerCmd::SaveState { reply } => {
-                // Flush any queued param changes through a tiny silent tick or direct handle
+                if !pending_events.is_empty() {
+                    if let Some(started) = started_opt.as_mut() {
+                        output_events_buf.clear();
+                        in_l[..1].fill(0.0);
+                        in_r[..1].fill(0.0);
+                        out_l[..1].fill(0.0);
+                        out_r[..1].fill(0.0);
+                        let input_events = InputEvents::from_buffer(&pending_events);
+                        let mut output_events = OutputEvents::from_buffer(&mut output_events_buf);
+                        let in_audio = in_ports.with_input_buffers([AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_input_only([
+                                InputChannel::constant(&mut in_l[..1]),
+                                InputChannel::constant(&mut in_r[..1]),
+                            ]),
+                        }]);
+                        let mut out_audio = out_ports.with_output_buffers([AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_output_only([
+                                &mut out_l[..1],
+                                &mut out_r[..1],
+                            ]),
+                        }]);
+                        let _ = started.process(
+                            &in_audio,
+                            &mut out_audio,
+                            &input_events,
+                            &mut output_events,
+                            Some(steady_time),
+                            None,
+                        );
+                        pending_events.clear();
+                        steady_time = steady_time.saturating_add(1);
+                    }
+                }
                 let res = (|| -> Result<String> {
                     let handle = instance.plugin_handle();
                     let state_ext = handle
@@ -804,6 +855,41 @@ fn run_clap_worker(
                 let _ = reply.send(res);
             }
             ClapWorkerCmd::GetParamValue { id, reply } => {
+                if !pending_events.is_empty() {
+                    if let Some(started) = started_opt.as_mut() {
+                        output_events_buf.clear();
+                        in_l[..1].fill(0.0);
+                        in_r[..1].fill(0.0);
+                        out_l[..1].fill(0.0);
+                        out_r[..1].fill(0.0);
+                        let input_events = InputEvents::from_buffer(&pending_events);
+                        let mut output_events = OutputEvents::from_buffer(&mut output_events_buf);
+                        let in_audio = in_ports.with_input_buffers([AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_input_only([
+                                InputChannel::constant(&mut in_l[..1]),
+                                InputChannel::constant(&mut in_r[..1]),
+                            ]),
+                        }]);
+                        let mut out_audio = out_ports.with_output_buffers([AudioPortBuffer {
+                            latency: 0,
+                            channels: AudioPortBufferType::f32_output_only([
+                                &mut out_l[..1],
+                                &mut out_r[..1],
+                            ]),
+                        }]);
+                        let _ = started.process(
+                            &in_audio,
+                            &mut out_audio,
+                            &input_events,
+                            &mut output_events,
+                            Some(steady_time),
+                            None,
+                        );
+                        pending_events.clear();
+                        steady_time = steady_time.saturating_add(1);
+                    }
+                }
                 let handle = instance.plugin_handle();
                 let val = handle
                     .get_extension::<PluginParams>()

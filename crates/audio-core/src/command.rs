@@ -130,16 +130,38 @@ pub struct CommandOutcome {
     pub events: Vec<DuplexEvent>,
 }
 
-/// Check `LockMode` for an actor targeting `path`.
+/// Check `LockMode` for an actor targeting `path`, including any `HardLock` placed on a
+/// descendant path beneath a container (`track.<id>.*`, `pattern.<id>.*`, `bus.<id>.*`).
 fn check_lock(
     project: &AudioProject,
     actor: Actor,
     path: &str,
+    check_descendants: bool,
     warnings: &mut Vec<String>,
     events: &mut Vec<DuplexEvent>,
 ) -> bool {
     if actor == Actor::Human {
         return true;
+    }
+    if check_descendants {
+        let prefix = format!("{path}.");
+        if let Some((locked_subpath, _)) = project
+            .locks
+            .iter()
+            .find(|(k, &m)| m == LockMode::HardLock && k.starts_with(&prefix))
+        {
+            let msg = format!(
+                "path '{path}' has HardLock descendant '{locked_subpath}'; agent container mutation rejected"
+            );
+            warnings.push(msg.clone());
+            events.push(DuplexEvent::LockRejected {
+                at: Utc::now(),
+                actor,
+                path: locked_subpath.clone(),
+                detail: msg,
+            });
+            return false;
+        }
     }
     match project.effective_lock(path) {
         LockMode::Unlocked => true,
@@ -168,6 +190,18 @@ fn check_lock(
             false
         }
     }
+}
+
+fn sanitize_automation_points(points: &mut [AutomationPoint]) -> anyhow::Result<()> {
+    for pt in points.iter_mut() {
+        if !pt.beat.is_finite() || !pt.value.is_finite() {
+            anyhow::bail!("automation point beat and value must be finite");
+        }
+        pt.beat = pt.beat.max(0.0);
+        pt.value = pt.value.clamp(-1_000_000.0, 1_000_000.0);
+    }
+    points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+    Ok(())
 }
 
 /// Apply a single `AudioCommand` to `project`, enforcing `LockMode` and collecting
@@ -251,7 +285,22 @@ pub fn apply_command(
         });
     }
 
-    if !check_lock(project, actor, &target_path, &mut warnings, &mut events) {
+    let is_container_replace = matches!(
+        &cmd,
+        AudioCommand::CreateTrack { .. }
+            | AudioCommand::DeleteTrack { .. }
+            | AudioCommand::UpsertPattern { .. }
+            | AudioCommand::UpsertBus { .. }
+            | AudioCommand::ClearClips { .. }
+    );
+    if !check_lock(
+        project,
+        actor,
+        &target_path,
+        is_container_replace,
+        &mut warnings,
+        &mut events,
+    ) {
         return Ok(CommandOutcome {
             applied: false,
             path: target_path,
@@ -259,12 +308,36 @@ pub fn apply_command(
             events,
         });
     }
+    // Also enforce lock on the controlled parameter path for automation commands.
+    let extra_auto_target: Option<String> = match &cmd {
+        AudioCommand::SetAutomation { target, .. } => Some(target.clone()),
+        AudioCommand::UpsertAutomationLane { lane } => Some(lane.target.clone()),
+        AudioCommand::RemoveAutomationLane { lane_id } => project
+            .automation_lanes
+            .iter()
+            .find(|l| l.id == *lane_id)
+            .map(|l| l.target.clone()),
+        _ => None,
+    };
+    if let Some(ref auto_tgt) = extra_auto_target {
+        if !check_lock(project, actor, auto_tgt, false, &mut warnings, &mut events) {
+            return Ok(CommandOutcome {
+                applied: false,
+                path: target_path,
+                warnings,
+                events,
+            });
+        }
+    }
 
     let mut gesture_value: Option<f64> = None;
     let gesture_detail: String;
 
     match cmd {
         AudioCommand::SetTempo { bpm, at_beat } => {
+            if !bpm.is_finite() || !at_beat.is_finite() {
+                anyhow::bail!("tempo bpm and at_beat must be finite");
+            }
             let clamped = bpm.clamp(30.0, 300.0);
             let beat = at_beat.max(0.0);
             project.bpm_map.retain(|p| (p.beat - beat).abs() > 1e-6);
@@ -274,8 +347,11 @@ pub fn apply_command(
             gesture_detail = format!("set tempo {clamped:.2} BPM at beat {beat:.2}");
         }
         AudioCommand::UpsertPattern { mut pattern } => {
-            if pattern.length_beats <= 0.0 {
-                anyhow::bail!("pattern length_beats must be > 0");
+            if !pattern.length_beats.is_finite() || pattern.length_beats <= 0.0 {
+                anyhow::bail!("pattern length_beats must be finite and > 0");
+            }
+            for points in pattern.automation.values_mut() {
+                sanitize_automation_points(points)?;
             }
             pattern.events.sort_by(|a, b| a.beat.total_cmp(&b.beat));
             let pid = pattern.id.clone();
@@ -306,6 +382,9 @@ pub fn apply_command(
             start_beat,
             repeats,
         } => {
+            if !start_beat.is_finite() {
+                anyhow::bail!("clip start_beat must be finite");
+            }
             if !project.patterns.contains_key(&pattern_id) {
                 anyhow::bail!("pattern not found: {pattern_id}");
             }
@@ -342,11 +421,11 @@ pub fn apply_command(
             target,
             mut points,
         } => {
+            sanitize_automation_points(&mut points)?;
             let pat = project
                 .patterns
                 .get_mut(&pattern_id)
                 .ok_or_else(|| anyhow::anyhow!("pattern not found: {pattern_id}"))?;
-            points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
             pat.automation.insert(target.clone(), points);
             gesture_detail = format!("updated automation '{target}' on pattern '{pattern_id}'");
         }
@@ -356,11 +435,45 @@ pub fn apply_command(
             source,
             bus_id,
         } => {
-            let (existing_clips, existing_sends, existing_groove) = project
+            // Preserve existing arrangement clips, FX rack, sends, groove, and mixer settings
+            // when re-mounting a synth/plugin on an existing track.
+            let (
+                existing_clips,
+                existing_sends,
+                existing_groove,
+                existing_fx,
+                gain_db,
+                pan,
+                mute,
+                solo,
+                prev_bus,
+            ) = project
                 .tracks
                 .get(&track_id)
-                .map(|t| (t.clips.clone(), t.sends.clone(), t.groove.clone()))
-                .unwrap_or_default();
+                .map(|t| {
+                    (
+                        t.clips.clone(),
+                        t.sends.clone(),
+                        t.groove.clone(),
+                        t.fx.clone(),
+                        t.gain_db,
+                        t.pan,
+                        t.mute,
+                        t.solo,
+                        t.bus_id.clone(),
+                    )
+                })
+                .unwrap_or((
+                    Vec::new(),
+                    Vec::new(),
+                    None,
+                    Vec::new(),
+                    0.0,
+                    0.0,
+                    false,
+                    false,
+                    None,
+                ));
             project.tracks.insert(
                 track_id.clone(),
                 Track {
@@ -368,14 +481,14 @@ pub fn apply_command(
                     name: name.clone(),
                     source,
                     clips: existing_clips,
-                    gain_db: 0.0,
-                    pan: 0.0,
-                    mute: false,
-                    solo: false,
-                    bus_id,
+                    gain_db,
+                    pan,
+                    mute,
+                    solo,
+                    bus_id: bus_id.or(prev_bus),
                     sends: existing_sends,
                     groove: existing_groove,
-                    fx: Vec::new(),
+                    fx: existing_fx,
                 },
             );
             gesture_detail = format!("created/updated track '{track_id}' ({name})");
@@ -412,10 +525,16 @@ pub fn apply_command(
                 .get_mut(&track_id)
                 .ok_or_else(|| anyhow::anyhow!("track not found: {track_id}"))?;
             if let Some(g) = gain_db {
+                if !g.is_finite() {
+                    anyhow::bail!("mixer gain_db must be finite");
+                }
                 tr.gain_db = g.clamp(-96.0, 18.0);
                 gesture_value = Some(f64::from(tr.gain_db));
             }
             if let Some(p) = pan {
+                if !p.is_finite() {
+                    anyhow::bail!("mixer pan must be finite");
+                }
                 tr.pan = p.clamp(-1.0, 1.0);
             }
             if let Some(m) = mute {
@@ -472,7 +591,7 @@ pub fn apply_command(
             gesture_detail = format!("updated {count} aux sends on track '{track_id}'");
         }
         AudioCommand::UpsertAutomationLane { mut lane } => {
-            lane.points.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+            sanitize_automation_points(&mut lane.points)?;
             let lid = lane.id.clone();
             let tgt = lane.target.clone();
             if let Some(existing) = project.automation_lanes.iter_mut().find(|l| l.id == lid) {

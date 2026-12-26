@@ -120,6 +120,9 @@ impl UniversalSynth for SoundFontSynth {
         let Some(v) = value.as_f64() else {
             return false;
         };
+        if !v.is_finite() {
+            return false;
+        }
         match param_id {
             "bank" => {
                 self.bank = (v.round() as i32).clamp(0, 127);
@@ -137,23 +140,28 @@ impl UniversalSynth for SoundFontSynth {
     }
 
     fn process_block(&mut self, _sample_rate: u32, out_l: &mut [f32], out_r: &mut [f32]) {
-        let n = out_l.len().min(out_r.len()).min(BLOCK_SIZE);
-        self.scratch_l[..n].fill(0.0);
-        self.scratch_r[..n].fill(0.0);
-        self.synth
-            .render(&mut self.scratch_l[..n], &mut self.scratch_r[..n]);
+        let total = out_l.len().min(out_r.len());
         let mut pk = 0.0f32;
-        for i in 0..n {
-            let l = self.scratch_l[i] * self.output_gain;
-            let r = self.scratch_r[i] * self.output_gain;
-            if l.is_finite() {
-                out_l[i] += l;
-                pk = pk.max(l.abs());
+        let mut pos = 0usize;
+        while pos < total {
+            let n = BLOCK_SIZE.min(total - pos);
+            self.scratch_l[..n].fill(0.0);
+            self.scratch_r[..n].fill(0.0);
+            self.synth
+                .render(&mut self.scratch_l[..n], &mut self.scratch_r[..n]);
+            for i in 0..n {
+                let l = self.scratch_l[i] * self.output_gain;
+                let r = self.scratch_r[i] * self.output_gain;
+                if l.is_finite() {
+                    out_l[pos + i] += l;
+                    pk = pk.max(l.abs());
+                }
+                if r.is_finite() {
+                    out_r[pos + i] += r;
+                    pk = pk.max(r.abs());
+                }
             }
-            if r.is_finite() {
-                out_r[i] += r;
-                pk = pk.max(r.abs());
-            }
+            pos += n;
         }
         self.last_peak = pk.min(1.0);
     }

@@ -1,9 +1,11 @@
 //! Durable filesystem project store under `{data_home}/audio-forge/projects/{id}/`
 //! with atomic checkpoints, rollback, and append-only `DuplexEvent` inbox draining.
 
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::Context;
 use chrono::Utc;
@@ -12,6 +14,17 @@ use ulid::Ulid;
 
 use crate::command::{apply_command, AudioCommand, CommandOutcome};
 use crate::types::{Actor, AudioProject, CheckpointMeta, DuplexEvent};
+
+const MAX_CHECKPOINTS_PER_PROJECT: usize = 64;
+
+fn project_mutex(project_key: &str) -> Arc<Mutex<()>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map_mtx = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map_mtx.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(project_key.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectSummary {
@@ -72,10 +85,15 @@ impl AudioForgeStore {
         serde_json::from_str(&raw).context("deserialize audio-forge project.json")
     }
 
+    fn lock_project(&self, project_id: &str) -> anyhow::Result<Arc<Mutex<()>>> {
+        let dir = self.project_dir(project_id)?;
+        Ok(project_mutex(&dir.to_string_lossy()))
+    }
+
     pub fn save_project(&self, project: &AudioProject) -> anyhow::Result<()> {
         let dir = self.project_dir(&project.id)?;
         fs::create_dir_all(&dir)?;
-        let tmp = dir.join("project.json.tmp");
+        let tmp = dir.join(format!("project.json.{}.tmp", Ulid::new()));
         let dst = dir.join("project.json");
         let bytes = serde_json::to_vec_pretty(project)?;
         fs::write(&tmp, bytes)?;
@@ -118,6 +136,8 @@ impl AudioForgeStore {
         actor: Actor,
         commands: Vec<AudioCommand>,
     ) -> anyhow::Result<(AudioProject, Vec<CommandOutcome>)> {
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
         let mut project = self.load_project(project_id)?;
         let mut outcomes = Vec::with_capacity(commands.len());
         let mut all_events = Vec::new();
@@ -136,6 +156,8 @@ impl AudioForgeStore {
         project_id: &str,
         label: &str,
     ) -> anyhow::Result<CheckpointMeta> {
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
         let proj = self.load_project(project_id)?;
         let dir = self.project_dir(project_id)?.join("checkpoints");
         fs::create_dir_all(&dir)?;
@@ -151,10 +173,16 @@ impl AudioForgeStore {
             "meta": meta,
             "project": proj,
         });
-        fs::write(
-            dir.join(format!("{chk_id}.json")),
-            serde_json::to_vec_pretty(&payload)?,
-        )?;
+        let tmp = dir.join(format!("{chk_id}.json.tmp"));
+        let dst = dir.join(format!("{chk_id}.json"));
+        fs::write(&tmp, serde_json::to_vec_pretty(&payload)?)?;
+        fs::rename(&tmp, &dst)?;
+        // Prune oldest checkpoints beyond MAX_CHECKPOINTS_PER_PROJECT.
+        if let Ok(all) = self.list_checkpoints(project_id) {
+            for stale in all.into_iter().skip(MAX_CHECKPOINTS_PER_PROJECT) {
+                let _ = fs::remove_file(dir.join(format!("{}.json", stale.checkpoint_id)));
+            }
+        }
         self.append_events(
             project_id,
             &[DuplexEvent::CheckpointCreated {
@@ -192,6 +220,8 @@ impl AudioForgeStore {
         project_id: &str,
         checkpoint_id: &str,
     ) -> anyhow::Result<AudioProject> {
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
         validate_safe_id(checkpoint_id)?;
         let path = self
             .project_dir(project_id)?
@@ -238,6 +268,8 @@ impl AudioForgeStore {
         unread_only: bool,
         mark_read: bool,
     ) -> anyhow::Result<Vec<DuplexEvent>> {
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self.project_dir(project_id)?;
         let ev_path = dir.join("events.jsonl");
         let cursor_path = dir.join("events_cursor.txt");

@@ -384,15 +384,38 @@ pub fn parse_sfz(src: &str) -> SfzDocument {
         if let Some(rest) = line.strip_prefix("#define") {
             let mut parts = rest.trim().splitn(2, char::is_whitespace);
             if let (Some(k), Some(v)) = (parts.next(), parts.next()) {
-                defines.push((k.trim().to_string(), v.trim().to_string()));
+                let key = k.trim();
+                if !key.is_empty() && defines.len() < 256 {
+                    defines.push((key.to_string(), v.trim().to_string()));
+                }
             }
             continue;
         }
         cleaned.push_str(line);
         cleaned.push('\n');
     }
+    const MAX_SFZ_EXPANDED_BYTES: usize = 1024 * 1024;
+    if cleaned.len() > MAX_SFZ_EXPANDED_BYTES {
+        return SfzDocument {
+            default_path: String::new(),
+            regions: Vec::new(),
+        };
+    }
     for (k, v) in &defines {
-        cleaned = cleaned.replace(k, v);
+        let count = cleaned.matches(k.as_str()).count();
+        if count > 0 {
+            let projected = cleaned
+                .len()
+                .saturating_sub(count.saturating_mul(k.len()))
+                .saturating_add(count.saturating_mul(v.len()));
+            if projected > MAX_SFZ_EXPANDED_BYTES {
+                return SfzDocument {
+                    default_path: String::new(),
+                    regions: Vec::new(),
+                };
+            }
+            cleaned = cleaned.replace(k, v);
+        }
     }
 
     // 2. Walk `<header>` sections cleanly
@@ -1175,5 +1198,26 @@ mod sfz_security_tests {
         assert!(err_abs.to_string().contains("escapes instrument directory"));
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sfz_define_billion_laughs_expansion_is_capped() {
+        let mut bomb = String::new();
+        for i in 0..24 {
+            bomb.push_str(&format!(
+                "#define $B{} $B{}$B{}$B{}$B{}\n",
+                i,
+                i + 1,
+                i + 1,
+                i + 1,
+                i + 1
+            ));
+        }
+        bomb.push_str("#define $B24 xxxxxxxxxxxxxxxx\n<region> sample=$B0.wav\n");
+        let doc = parse_sfz(&bomb);
+        assert!(
+            doc.regions.is_empty(),
+            "exponential #define bomb must abort under 1 MiB cap"
+        );
     }
 }

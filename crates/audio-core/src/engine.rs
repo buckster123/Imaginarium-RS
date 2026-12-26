@@ -239,6 +239,9 @@ pub fn render_project(
     Ok(out)
 }
 
+/// Maximum offline render duration per invocation (15 minutes @ 48 kHz) to prevent OOM DoS.
+pub const MAX_RENDER_DURATION_S: f64 = 900.0;
+
 /// Render an `AudioProject` offline and also return the exact stereo `f32` PCM buffers
 /// for master (and optionally every active track stem) so `audio-analyze` can run MIR
 /// directly with zero encode/decode overhead.
@@ -263,6 +266,12 @@ pub fn render_project_with_buffers(
     let t_start = beat_to_seconds(project, opts.start_beat);
     let t_end = beat_to_seconds(project, opts.end_beat);
     let duration_s = (t_end - t_start).max(0.05);
+    if !duration_s.is_finite() || duration_s > MAX_RENDER_DURATION_S {
+        anyhow::bail!(
+            "requested render duration {:.1}s exceeds safety ceiling ({MAX_RENDER_DURATION_S:.0}s)",
+            duration_s
+        );
+    }
     let total_frames = (duration_s * f64::from(sr)).round() as usize;
 
     let any_solo = project.tracks.values().any(|t| t.solo);
@@ -838,7 +847,10 @@ fn schedule_track_events(
         let pat_len = pat.length_beats.max(0.25);
         for rep in 0..clip.repeats.max(1) {
             let clip_offset = clip.start_beat + f64::from(rep) * pat_len;
-            if clip_offset >= end_beat || clip_offset + pat_len <= start_beat {
+            if clip_offset >= end_beat {
+                break;
+            }
+            if clip_offset + pat_len <= start_beat {
                 continue;
             }
 
