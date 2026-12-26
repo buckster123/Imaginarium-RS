@@ -298,6 +298,43 @@ pub fn prepare_mask_reference(
     })
 }
 
+/// Apply pure-Rust Euclidean-distance / Gaussian spatial feathering ([`crate::video_forge::H3MaskProfileSpec`])
+/// to a static PNG mask before sending to `vLLM-Omni` ControlNet Inpaint or `ImageCraft`.
+pub fn prepare_profiled_png_mask(
+    src_png: &Path,
+    spec: &crate::video_forge::H3MaskProfileSpec,
+) -> Result<PreparedPass> {
+    if !src_png.is_file() {
+        return Err(Error::other(format!(
+            "PNG mask file does not exist: {}",
+            src_png.display()
+        )));
+    }
+    if spec.mode == crate::video_forge::H3MaskProfileMode::Original {
+        return Ok(PreparedPass {
+            path: src_png.to_path_buf(),
+            mime_type: "image/png".into(),
+            filename: src_png
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("mask.png")
+                .to_string(),
+            is_temp: false,
+        });
+    }
+    let out_path = std::env::temp_dir().join(format!(
+        "imaginarium_mask_profiled_{}.png",
+        ulid::Ulid::new()
+    ));
+    crate::video_forge::profile_png_mask_file(src_png, spec, &out_path, None)?;
+    Ok(PreparedPass {
+        path: out_path,
+        mime_type: "image/png".into(),
+        filename: "mask_profiled.png".into(),
+        is_temp: true,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

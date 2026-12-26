@@ -39,6 +39,9 @@ async-trait.workspace = true
 sha2.workspace = true
 hex.workspace = true
 rusqlite.workspace = true
+hound.workspace = true
+png.workspace = true
+realfft.workspace = true
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "macros", "rt-multi-thread"] }
