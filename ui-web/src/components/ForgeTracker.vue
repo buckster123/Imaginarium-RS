@@ -274,7 +274,7 @@
           </div>
           <div class="ev-body">
             <template v-if="ev.event === 'human_gesture'">
-              <span class="mono">{{ ev.path }}</span> — {{ ev.detail }}
+              <span class="mono">{{ ev.path }}</span> — {{ ev.detail || ev.summary || 'adjusted' }}
             </template>
             <template v-else-if="ev.event === 'lock_changed'">
               <span class="mono">{{ ev.path }}</span> → <strong>{{ ev.mode }}</strong>
@@ -292,7 +292,7 @@
               Mic/Sample <span class="mono">{{ ev.sample_id }}</span> ({{ ev.duration_s?.toFixed(2) }}s, MIDI {{ ev.root_note }})
             </template>
             <template v-else>
-              {{ JSON.stringify(ev) }}
+              {{ ev.detail || ev.message || ev.summary || JSON.stringify(ev) }}
             </template>
           </div>
         </div>

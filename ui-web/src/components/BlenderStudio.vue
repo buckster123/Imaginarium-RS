@@ -45,7 +45,7 @@
           <select v-model="sourceJobId" class="grow">
             <option value="">— pick a recent image job —</option>
             <option v-for="j in imageJobs" :key="j.job_id" :value="`library:${j.job_id}`">
-              {{ j.job_id.slice(0, 12) }} · {{ (j.assets || []).length }} asset(s) · {{ (j.prompt || j.mode).slice(0, 44) }}
+              {{ j.job_id.slice(0, 12) }} · {{ assetCount(j) }} asset(s) · {{ (j.prompt || j.mode || '').slice(0, 44) }}
             </option>
           </select>
           <button class="btn btn-sm" @click="loadLibraryJobs">↻</button>
@@ -263,7 +263,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { api, authedContentUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
 
@@ -298,14 +298,36 @@ const activeAssetIdx = ref(0)
 const presets = computed(() => status.value?.presets || [])
 const activePresetInfo = computed(() => presets.value.find((p) => p.id === preset.value) || null)
 
+let unmounted = false
+
+function assetCount(j) {
+  if (Array.isArray(j?.assets)) return j.assets.length
+  const n = Number(j?.assets)
+  return Number.isFinite(n) && n >= 0 ? n : 1
+}
+
+function jobHasKind(j, kind) {
+  if (Array.isArray(j?.assets)) {
+    return j.assets.some((a) => a.kind === kind)
+  }
+  const m = String(j?.mode || '').toLowerCase()
+  if (kind === 'image') {
+    return m.includes('image') || m.includes('svg') || m === 'import'
+  }
+  if (kind === 'audio') {
+    return m.includes('music') || m.includes('sfx') || m.includes('speech') || m.includes('audio')
+  }
+  return false
+}
+
 const imageJobs = computed(() =>
   recentJobs.value.filter(
-    (j) => j.status === 'done' && (j.assets || []).some((a) => a.kind === 'image')
+    (j) => (j.status === 'done' || j.status === 'completed') && j.ok !== false && jobHasKind(j, 'image')
   )
 )
 const audioJobs = computed(() =>
   recentJobs.value.filter(
-    (j) => j.status === 'done' && (j.assets || []).some((a) => a.kind === 'audio')
+    (j) => (j.status === 'done' || j.status === 'completed') && j.ok !== false && jobHasKind(j, 'audio')
   )
 )
 
@@ -395,10 +417,12 @@ async function render() {
 
     const pending = await api.craftBlenderRender(body, true)
     let current = pending
-    while (current.status === 'pending' || current.status === 'running') {
+    while (!unmounted && (current.status === 'pending' || current.status === 'running')) {
       await new Promise((r) => setTimeout(r, 1500))
+      if (unmounted) return
       current = await api.job(pending.job_id)
     }
+    if (unmounted) return
     if (current.status !== 'done' || current.ok === false) {
       throw new Error(current.error || `Blender render ended with status ${current.status}`)
     }
@@ -415,15 +439,35 @@ async function render() {
   }
 }
 
-function copyRef() {
+async function copyRef() {
   if (!result.value?.job_id) return
-  navigator.clipboard?.writeText(`library:${result.value.job_id}`)
-  toastOk(`Copied library:${result.value.job_id}`)
+  const text = `library:${result.value.job_id}`
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    toastOk(`Copied ${text}`)
+  } catch {
+    toastErr('Clipboard copy failed')
+  }
 }
 
 onMounted(() => {
   loadStatus()
   loadLibraryJobs()
+})
+
+onBeforeUnmount(() => {
+  unmounted = true
 })
 </script>
 

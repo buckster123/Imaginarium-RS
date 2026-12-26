@@ -294,7 +294,7 @@
         <p v-if="error" class="err" style="margin: 0">{{ error }}</p>
         <div class="est-row">
           <span class="muted mono est-text">
-            $0.00 API · {{ takes }} take{{ takes > 1 ? 's' : '' }} · {{ activeModel }}
+            {{ estLabel }} · {{ takes }} take{{ takes > 1 ? 's' : '' }} · {{ activeModel }}
           </span>
           <span v-if="busy" class="badge run">Generating…</span>
         </div>
@@ -411,7 +411,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
 import { api, authedContentUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
 
@@ -447,6 +447,11 @@ const busy = ref(false)
 const error = ref('')
 const result = ref(null)
 const recentJobs = ref([])
+const estimatedUsd = ref(0)
+
+const estLabel = computed(() =>
+  estimatedUsd.value > 0 ? `~$${estimatedUsd.value.toFixed(2)} API` : '$0.00 Local/Self-Hosted'
+)
 
 const musicPresets = [
   {
@@ -623,12 +628,49 @@ function shortModel(m) {
 
 async function copyRef(text) {
   try {
-    await navigator.clipboard.writeText(text)
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
     toastOk(`Copied ${text}`)
   } catch {
     toastErr('Clipboard failed')
   }
 }
+
+let estSeq = 0
+async function refreshEstimate() {
+  const seq = ++estSeq
+  const n = Math.min(8, Math.max(1, Number(takes.value) || 1))
+  const dur = mode.value === 'music' ? Number(musicDuration.value) || 180 : Number(sfxDuration.value) || 5
+  try {
+    const est = await api.estimate({
+      kind: mode.value === 'music' ? 'music' : 'sfx',
+      model: activeModel.value,
+      n,
+      duration: Math.max(1, Math.round(dur)),
+    })
+    if (seq === estSeq && typeof est?.estimated_usd === 'number') {
+      estimatedUsd.value = est.estimated_usd
+    }
+  } catch {
+    if (seq === estSeq) {
+      estimatedUsd.value = activeModel.value === 'lyria-4' ? 0.1 * n : 0
+    }
+  }
+}
+
+watch([mode, musicModel, sfxModel, musicDuration, sfxDuration, takes], refreshEstimate, {
+  immediate: true,
+})
 
 async function loadRecent() {
   try {

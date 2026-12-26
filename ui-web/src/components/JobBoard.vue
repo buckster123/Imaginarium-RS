@@ -46,7 +46,7 @@
               </td>
               <td class="mono">{{ short(j.job_id) }}</td>
               <td>
-                <span class="badge" :class="badgeClass(j.status)">{{ j.status }}</span>
+                <span class="badge" :class="badgeClass(j.status, j.ok)">{{ j.ok === false && j.status === 'done' ? 'failed' : j.status }}</span>
               </td>
               <td>{{ j.mode }}</td>
               <td class="mono">{{ j.model }}</td>
@@ -75,16 +75,27 @@
     <aside class="inspector" v-if="detail">
       <div class="stage-bar">
         <div class="row" style="align-items: center; gap: 0.45rem">
-          <span class="badge" :class="badgeClass(detail.status)">{{ detail.status }}</span>
+          <span class="badge" :class="badgeClass(detail.status, detail.ok)">{{ detail.ok === false && detail.status === 'done' ? 'failed' : detail.status }}</span>
           <span class="mono muted">{{ short(detail.job_id) }}</span>
         </div>
-        <button class="btn btn-sm btn-ghost" @click="detail = null">×</button>
+        <button class="btn btn-sm btn-ghost" @click="detail = null" title="Close inspector (Esc)">×</button>
       </div>
 
       <div class="insp-body">
+        <div v-if="Array.isArray(detail.assets) && detail.assets.length > 1" class="seg" style="margin-bottom: 0.6rem">
+          <button
+            v-for="(a, idx) in detail.assets"
+            :key="a.id || idx"
+            class="seg-btn"
+            :class="{ active: selectedAssetIdx === idx }"
+            @click="selectedAssetIdx = idx"
+          >
+            #{{ idx }}
+          </button>
+        </div>
         <div v-if="mediaUrl" class="media">
-          <audio v-if="isAudio" style="width: 100%; margin-bottom: 0.75rem" controls :src="mediaUrl" />
-          <video v-else-if="isVideo" class="insp-media" controls :src="mediaUrl" />
+          <audio v-if="isAudio" :key="mediaUrl" style="width: 100%; margin-bottom: 0.75rem" controls :src="mediaUrl" />
+          <video v-else-if="isVideo" :key="mediaUrl" class="insp-media" controls :src="mediaUrl" />
           <img v-else class="insp-media alpha-bg" :src="mediaUrl" alt="asset" />
         </div>
 
@@ -120,16 +131,22 @@ const items = ref([])
 const loading = ref(false)
 const error = ref('')
 const detail = ref(null)
+const selectedAssetIdx = ref(0)
 const waiting = ref('')
 const autoRefresh = ref(true)
 let timer = null
 
+const activeAsset = computed(() => {
+  const list = Array.isArray(detail.value?.assets) ? detail.value.assets : []
+  return list[selectedAssetIdx.value] || list[0] || null
+})
+
 const mediaUrl = computed(() => {
   if (!detail.value?.job_id) return ''
-  return authedContentUrl(detail.value.job_id)
+  return authedContentUrl(detail.value.job_id, selectedAssetIdx.value)
 })
 const isAudio = computed(() => {
-  const a = detail.value?.assets?.[0]
+  const a = activeAsset.value
   const p = a?.local_path || a?.url || ''
   return (
     /\.(wav|mp3|ogg|flac)$/i.test(p) ||
@@ -138,7 +155,7 @@ const isAudio = computed(() => {
   )
 })
 const isVideo = computed(() => {
-  const a = detail.value?.assets?.[0]
+  const a = activeAsset.value
   const p = a?.local_path || a?.url || ''
   return (
     /\.mp4|\.webm/i.test(p) ||
@@ -152,6 +169,7 @@ watch(
   (j) => {
     if (j) {
       load()
+      selectedAssetIdx.value = 0
       detail.value = j
     }
   }
@@ -178,9 +196,9 @@ function shortTime(ts) {
 function pretty(o) {
   return JSON.stringify(o, null, 2)
 }
-function badgeClass(s) {
+function badgeClass(s, ok = true) {
+  if (ok === false || s === 'failed' || s === 'error' || s === 'cancelled' || s === 'expired') return 'fail'
   if (s === 'completed' || s === 'done') return 'done'
-  if (s === 'failed' || s === 'error') return 'fail'
   return 'run'
 }
 function isPending(s) {
@@ -211,6 +229,7 @@ async function load(opts = {}) {
 
 async function open(j) {
   try {
+    selectedAssetIdx.value = 0
     detail.value = await api.job(j.job_id)
     emit('select', detail.value)
   } catch (e) {
@@ -234,13 +253,23 @@ async function wait(j) {
   }
 }
 
+function onKeydown(ev) {
+  if (ev.key === 'Escape' && detail.value) {
+    detail.value = null
+  }
+}
+
 onMounted(() => {
   load()
+  window.addEventListener('keydown', onKeydown)
   timer = setInterval(() => {
     if (autoRefresh.value && items.value.some((j) => isPending(j.status))) load({ quiet: true })
   }, 4000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => {
+  clearInterval(timer)
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <style scoped>

@@ -553,6 +553,19 @@ export function createForgeState() {
   function destroy() {
     disconnectWs()
     stopPlayback()
+    for (const entry of pendingReqs.values()) {
+      try {
+        entry.reject(new Error('Audio Forge closed'))
+      } catch {}
+    }
+    pendingReqs.clear()
+    if (audioCtx) {
+      try {
+        audioCtx.close()
+      } catch {}
+      audioCtx = null
+      analyser = null
+    }
   }
 
   return {

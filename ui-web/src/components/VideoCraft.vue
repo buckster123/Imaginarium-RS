@@ -237,8 +237,15 @@ const previewUrl = computed(() => {
   return ''
 })
 
+function normalizeJobId(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  const stripped = s.startsWith('library:') ? s.slice('library:'.length) : s
+  return stripped.split('#')[0].trim()
+}
+
 function addClip(jobId) {
-  const id = (jobId || '').trim()
+  const id = normalizeJobId(jobId)
   if (!id) return
   clips.value.push({
     uid: uidSeq++,

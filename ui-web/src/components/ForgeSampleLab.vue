@@ -64,7 +64,7 @@
           <span class="muted mono sub-meta">
             {{ activeSample.duration_s.toFixed(2) }}s · {{ activeSample.sample_rate }} Hz ·
             root MIDI {{ activeSample.root_note }} ·
-            {{ inspection?.transients_sec?.length || 0 }} transients
+            {{ inspection?.transient_count ?? inspection?.suggested_slices?.length ?? 0 }} transients
           </span>
         </div>
         <div class="row-gap">
@@ -79,19 +79,19 @@
         </div>
 
         <div class="ops-bar">
-          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'trim_silence', threshold_db: -42, pad_ms: 15 })">
+          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'strip_silence', threshold_db: -42, pad_ms: 12 })">
             ✂ Trim Silence
           </button>
-          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'normalize', target_db: -1.0 })">
+          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'normalize', target_peak_db: -1.0 })">
             📈 Normalize -1 dBFS
           </button>
           <button class="btn btn-sm" @click="applyRecipeOp({ op: 'reverse' })">
             ⇄ Reverse
           </button>
-          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'pitch_shift', semitones: 12 })">
+          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'stretch_and_pitch', time_ratio: 1.0, semitones: 12 })">
             +12 st
           </button>
-          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'time_stretch', ratio: 0.5 })">
+          <button class="btn btn-sm" @click="applyRecipeOp({ op: 'stretch_and_pitch', time_ratio: 0.5, semitones: 0 })">
             2× Speed
           </button>
           <button class="btn btn-sm btn-primary" @click="autoSlice">
@@ -112,8 +112,8 @@
         <div v-if="inspection" class="inspect-grid mono">
           <div class="stat-pill">Peak: {{ inspection.peak_dbfs?.toFixed(1) }} dBFS</div>
           <div class="stat-pill">RMS: {{ inspection.rms_dbfs?.toFixed(1) }} dBFS</div>
-          <div class="stat-pill">Est. F0: {{ inspection.detected_f0_hz ? inspection.detected_f0_hz.toFixed(1) + ' Hz' : '—' }}</div>
-          <div class="stat-pill">Transients: {{ inspection.transients_sec?.length || 0 }}</div>
+          <div class="stat-pill">Est. F0: {{ inspection.detected_pitch_hz ? inspection.detected_pitch_hz.toFixed(1) + ' Hz' : '—' }}</div>
+          <div class="stat-pill">Transients: {{ inspection.transient_count ?? inspection.suggested_slices?.length ?? 0 }}</div>
         </div>
       </div>
       <p v-else class="muted empty-msg">Select or record a sample to inspect its waveform &amp; slice markers.</p>
@@ -122,7 +122,7 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue'
+import { ref, computed, watch, nextTick, onBeforeUnmount } from 'vue'
 import { api } from '../api'
 import { toastOk, toastErr } from '../toast'
 
@@ -145,6 +145,7 @@ const waveCanvas = ref(null)
 let mediaStream = null
 let recAudioCtx = null
 let recProcessor = null
+let recMuteGain = null
 let recChunks = []
 let recTimer = null
 
@@ -199,9 +200,13 @@ async function drawWaveform() {
     if (!res.ok) return
     const arr = await res.arrayBuffer()
     const tmpCtx = new (window.AudioContext || window.webkitAudioContext)()
-    const audioBuf = await tmpCtx.decodeAudioData(arr)
+    let audioBuf
+    try {
+      audioBuf = await tmpCtx.decodeAudioData(arr)
+    } finally {
+      await tmpCtx.close().catch(() => {})
+    }
     const ch = audioBuf.getChannelData(0)
-    await tmpCtx.close()
 
     const step = Math.max(1, Math.floor(ch.length / W))
     ctx.strokeStyle = '#e0b251'
@@ -223,9 +228,11 @@ async function drawWaveform() {
 
     // Draw transient slice markers in cyan
     const dur = audioBuf.duration || activeSample.value?.duration_s || 1
+    const sr = inspection.value?.sample_rate || audioBuf.sampleRate || 48000
     ctx.strokeStyle = 'rgba(115, 183, 255, 0.7)'
     ctx.lineWidth = 1
-    for (const t of inspection.value?.transients_sec || []) {
+    for (const pad of inspection.value?.suggested_slices || []) {
+      const t = (pad.start_frame || 0) / sr
       const x = (t / dur) * W
       ctx.beginPath()
       ctx.moveTo(x, 0)
@@ -260,11 +267,12 @@ async function autoSlice() {
   if (!state.projectId || !state.selectedSampleId) return
   try {
     const res = await api.forgeSampleSlice(state.projectId, state.selectedSampleId, {
-      max_slices: 16,
-      create_track_id: `kit_${state.selectedSampleId.slice(0, 10)}`,
+      sensitivity: 0.5,
+      min_slice_ms: 60.0,
+      create_kit_track_id: `kit_${state.selectedSampleId.slice(0, 10)}`,
     })
     await props.forge.selectProject(state.projectId)
-    toastOk(`Sliced into ${res.slice?.slices?.length || 0} pads!`)
+    toastOk(`Sliced into ${res.slice?.slice_count ?? res.slice?.slices?.length ?? 0} pads!`)
   } catch (e) {
     toastErr(e.message)
   }
@@ -274,13 +282,15 @@ async function pitchToMidi() {
   if (!state.projectId || !state.selectedSampleId) return
   try {
     const patId = `midi_${state.selectedSampleId.slice(0, 10)}`
+    const bpm = project.value?.bpm_map?.[0]?.bpm ?? 128
     const res = await api.forgeSamplePitchToMidi(state.projectId, state.selectedSampleId, {
       pattern_id: patId,
-      quantize_subdiv: 4,
+      bpm,
+      quantize_subdivision: 4,
     })
     await props.forge.selectProject(state.projectId)
     state.selectedPatternId = patId
-    toastOk(`Extracted ${res.pitch_to_midi?.notes?.length || 0} MIDI notes → '${patId}'`)
+    toastOk(`Extracted ${res.midi?.pattern?.events?.length ?? 0} MIDI notes → '${patId}'`)
   } catch (e) {
     toastErr(e.message)
   }
@@ -341,37 +351,55 @@ function bytesToBase64(bytes) {
   return btoa(bin)
 }
 
+async function cleanupMic() {
+  if (recTimer) {
+    clearInterval(recTimer)
+    recTimer = null
+  }
+  try {
+    recProcessor?.disconnect()
+    recMuteGain?.disconnect()
+    mediaStream?.getTracks().forEach((t) => t.stop())
+    await recAudioCtx?.close()
+  } catch {}
+  recProcessor = null
+  recMuteGain = null
+  mediaStream = null
+  recAudioCtx = null
+}
+
 async function startMicRecord() {
+  await cleanupMic()
   try {
     mediaStream = await navigator.mediaDevices.getUserMedia({ audio: true })
     recAudioCtx = new (window.AudioContext || window.webkitAudioContext)()
     const src = recAudioCtx.createMediaStreamSource(mediaStream)
     recProcessor = recAudioCtx.createScriptProcessor(4096, 1, 1)
+    // Route ScriptProcessor through a 0-gain node so live mic never feeds back into speakers!
+    recMuteGain = recAudioCtx.createGain()
+    recMuteGain.gain.value = 0
     recChunks = []
     recProcessor.onaudioprocess = (ev) => {
       recChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)))
     }
     src.connect(recProcessor)
-    recProcessor.connect(recAudioCtx.destination)
+    recProcessor.connect(recMuteGain)
+    recMuteGain.connect(recAudioCtx.destination)
     recording.value = true
     recSec.value = 0
     recTimer = setInterval(() => {
       recSec.value += 0.1
     }, 100)
   } catch (e) {
+    await cleanupMic()
     toastErr(`Mic access failed: ${e.message}`)
   }
 }
 
 async function stopMicRecord() {
   recording.value = false
-  clearInterval(recTimer)
   const sr = recAudioCtx?.sampleRate || 48000
-  try {
-    recProcessor?.disconnect()
-    mediaStream?.getTracks().forEach((t) => t.stop())
-    await recAudioCtx?.close()
-  } catch {}
+  await cleanupMic()
   const total = recChunks.reduce((a, b) => a + b.length, 0)
   if (!total) return
   const merged = new Float32Array(total)
@@ -380,13 +408,14 @@ async function stopMicRecord() {
     merged.set(c, offset)
     offset += c.length
   }
+  recChunks = []
   const wav = encodeMonoWav16(merged, sr)
   const b64 = bytesToBase64(wav)
   const sid = (micSampleId.value || `mic_${Date.now() % 10000}`).trim()
   try {
     await api.forgeSampleUploadMic(state.projectId, {
       sample_id: sid,
-      wav_base64: b64,
+      audio_b64: b64,
       auto_trim_mic: true,
     })
     await props.forge.selectProject(state.projectId)
@@ -396,6 +425,11 @@ async function stopMicRecord() {
     toastErr(`Mic upload failed: ${e.message}`)
   }
 }
+
+onBeforeUnmount(() => {
+  recording.value = false
+  cleanupMic()
+})
 </script>
 
 <style scoped>

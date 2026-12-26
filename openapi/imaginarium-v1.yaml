@@ -912,6 +912,7 @@ paths:
                 saved_shader_ids: { type: array, items: { type: string } }
                 timeline_notes: { type: array, items: { type: object } }
                 note: { type: string }
+                merge: { type: boolean, default: false, description: "Merge picks, shaders & timeline cues atomically with prior Co-Op reviewer decisions" }
       responses:
         "200": { description: "{ ok, review }" }
 

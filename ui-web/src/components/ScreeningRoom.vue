@@ -77,7 +77,7 @@
             {{ abMode ? '✕ Exit A/B' : '⇄ A/B Sync' }}
           </button>
           <button
-            v-if="playingItemId"
+            v-if="playingItemId || abPlaying"
             class="btn btn-sm btn-ghost"
             @click="stopAllMedia"
             title="Pause active playback"
@@ -91,129 +91,17 @@
       </header>
 
       <!-- Side-by-Side Synced A/B Video Compare Stage -->
-      <section v-if="abMode && videoItems.length >= 2" class="sr-ab-stage">
-        <div class="sr-ab-bar">
-          <div class="sr-ab-selectors">
-            <label class="sr-ab-sel">
-              <span class="sr-ab-tag a">A</span>
-              <select v-model="abIdA" @change="resetAbSync">
-                <option v-for="v in videoItems" :key="v.id" :value="v.id">{{ v.label }}</option>
-              </select>
-            </label>
-            <span class="sr-ab-vs">vs</span>
-            <label class="sr-ab-sel">
-              <span class="sr-ab-tag b">B</span>
-              <select v-model="abIdB" @change="resetAbSync">
-                <option v-for="v in videoItems" :key="v.id" :value="v.id">{{ v.label }}</option>
-              </select>
-            </label>
-          </div>
-          <div class="sr-ab-transport">
-            <button class="btn btn-sm sr-ab-play" @click="toggleAbPlay">
-              {{ abPlaying ? '⏸ Pause Both' : '▶ Play Both' }}
-            </button>
-            <button class="btn btn-sm btn-ghost" @click="seekAb(0)" title="Restart both at 0:00">⏮ 0:00</button>
-            <button
-              class="btn btn-sm btn-ghost"
-              :class="{ 'sr-ab-audio-on': abAudioSource === 'a' }"
-              @click="setAbAudio('a')"
-              title="Listen to A audio only (mutes B)"
-            >
-              🔊 Hear A
-            </button>
-            <button
-              class="btn btn-sm btn-ghost"
-              :class="{ 'sr-ab-audio-on': abAudioSource === 'b' }"
-              @click="setAbAudio('b')"
-              title="Listen to B audio only (mutes A)"
-            >
-              🔊 Hear B
-            </button>
-          </div>
-        </div>
-
-        <div class="sr-ab-scrub">
-          <span class="sr-ab-time">{{ formatMmss(abTime) }}</span>
-          <input
-            type="range"
-            min="0"
-            :max="abDuration || 1"
-            step="0.04"
-            :value="abTime"
-            @input="seekAb(Number($event.target.value))"
-          />
-          <span class="sr-ab-time">{{ formatMmss(abDuration) }}</span>
-        </div>
-
-        <div class="sr-ab-grid">
-          <div class="sr-ab-pane" v-if="abItemA">
-            <div class="sr-ab-pane-head">
-              <span><strong class="sr-ab-tag a">A</strong> {{ abItemA.label }}</span>
-              <div class="sr-card-actions">
-                <button
-                  class="sr-shader-btn"
-                  :class="{ saved: isShaderSaved(abItemA.id) }"
-                  @click="toggleShaderSave(abItemA.id)"
-                  title="Bookmark this shader / visual look to the Shader Rolodex"
-                >
-                  {{ isShaderSaved(abItemA.id) ? '🎨 Saved Shader' : '🎨 Save Shader' }}
-                </button>
-                <button
-                  class="sr-pick-btn"
-                  :class="{ picked: isPicked(abItemA.id) }"
-                  @click="togglePick(abItemA.id)"
-                >
-                  {{ isPicked(abItemA.id) ? '★ Picked A' : '☆ Pick A' }}
-                </button>
-              </div>
-            </div>
-            <video
-              ref="abVideoA"
-              preload="metadata"
-              :loop="loopVideo"
-              :muted="abAudioSource !== 'a'"
-              class="sr-video sr-ab-video"
-              :src="authedReviewUrl(abItemA.content_url)"
-              @loadedmetadata="onAbMeta"
-              @timeupdate="onAbTimeUpdate"
-              @ended="abPlaying = false"
-              @click="toggleAbPlay"
-            ></video>
-          </div>
-          <div class="sr-ab-pane" v-if="abItemB">
-            <div class="sr-ab-pane-head">
-              <span><strong class="sr-ab-tag b">B</strong> {{ abItemB.label }}</span>
-              <div class="sr-card-actions">
-                <button
-                  class="sr-shader-btn"
-                  :class="{ saved: isShaderSaved(abItemB.id) }"
-                  @click="toggleShaderSave(abItemB.id)"
-                  title="Bookmark this shader / visual look to the Shader Rolodex"
-                >
-                  {{ isShaderSaved(abItemB.id) ? '🎨 Saved Shader' : '🎨 Save Shader' }}
-                </button>
-                <button
-                  class="sr-pick-btn"
-                  :class="{ picked: isPicked(abItemB.id) }"
-                  @click="togglePick(abItemB.id)"
-                >
-                  {{ isPicked(abItemB.id) ? '★ Picked B' : '☆ Pick B' }}
-                </button>
-              </div>
-            </div>
-            <video
-              ref="abVideoB"
-              preload="metadata"
-              :loop="loopVideo"
-              :muted="abAudioSource !== 'b'"
-              class="sr-video sr-ab-video"
-              :src="authedReviewUrl(abItemB.content_url)"
-              @loadedmetadata="onAbMeta"
-              @click="toggleAbPlay"
-            ></video>
-          </div>
-        </div>
-      </section>
+      <ScreeningAbCompare
+        v-if="abMode && videoItems.length >= 2"
+        ref="abStageRef"
+        :video-items="videoItems"
+        :loop-video="loopVideo"
+        :selected-ids="selectedIds"
+        :saved-shader-ids="savedShaderIds"
+        @toggle-pick="togglePick"
+        @toggle-shader="toggleShaderSave"
+        @sync-focus="onAbSyncFocus"
+      />
 
       <!-- Group Filter Pills -->
       <div class="sr-groups" v-if="groups.length > 1">
@@ -359,159 +247,32 @@
       </div>
 
       <!-- Sticky Feedback / Timeline Cue & Verdict Bar -->
-      <footer class="sr-footer">
-        <!-- Live Timestamped Cue Timeline Dock (tracks playing or paused audio/video!) -->
-        <div v-if="hasMedia" class="sr-cue-dock">
-          <div class="sr-cue-top">
-            <div class="sr-cue-track-info">
-              <button
-                class="btn btn-sm sr-cue-play-btn"
-                @click="toggleFocusedPlayPause"
-                :disabled="!focusedMediaId"
-                title="Play / Pause active track (Space anywhere, or Ctrl+Space while typing)"
-              >
-                {{ isFocusedPlaying ? '⏸' : '▶' }}
-              </button>
-              <span class="sr-cue-target" v-if="focusedMediaId">
-                <strong>{{ itemLabel(focusedMediaId) }}</strong>
-              </span>
-              <span class="sr-cue-target sr-muted" v-else>
-                Hit Play on any video or track to lock timeline cues
-              </span>
-              <span class="sr-cue-clock" v-if="focusedMediaId">
-                {{ formatTimecode(focusedTime) }} / {{ formatMmss(focusedDuration) }}
-              </span>
-            </div>
-            <div class="sr-cue-opts">
-              <label class="sr-cue-opt" title="Automatically pause playback the instant you start typing a longer cue note">
-                <input type="checkbox" v-model="autoPauseOnType" /> Pause on type
-              </label>
-              <span class="sr-cue-kbd" title="Keyboard shortcuts">
-                <kbd>Space</kbd> / <kbd>Ctrl+Space</kbd> play·pause · <kbd>Enter</kbd> stamp cue
-              </span>
-            </div>
-          </div>
-
-          <!-- Visual Timeline Track with Clickable Cue Marker Dots -->
-          <div
-            v-if="focusedMediaId && focusedDuration > 0"
-            class="sr-cue-rail"
-            @click="onCueRailClick($event)"
-            title="Click anywhere on the timeline to jump"
-          >
-            <div
-              class="sr-cue-fill"
-              :style="{ width: `${Math.min(100, (focusedTime / focusedDuration) * 100)}%` }"
-            ></div>
-            <button
-              v-for="(cn, idx) in focusedItemNotes"
-              :key="`${cn.item_id}-${cn.time_s}-${idx}`"
-              class="sr-cue-dot"
-              :style="{ left: `${Math.min(100, (cn.time_s / focusedDuration) * 100)}%` }"
-              :title="`${formatTimecode(cn.time_s)} — ${cn.text}`"
-              @click.stop="jumpToCue(cn)"
-            ></button>
-          </div>
-
-          <!-- Live Cue Input Row -->
-          <div class="sr-cue-input-row">
-            <button
-              class="sr-cue-stamp-pill"
-              :class="{ locked: cueLockedTime !== null }"
-              @click="resetCueStamp"
-              :disabled="!focusedMediaId"
-              title="Timestamp that will be attached to this note (click to re-snap to live playhead)"
-            >
-              ⏱ {{ formatTimecode(effectiveCueTime) }}
-              <span v-if="cueLockedTime !== null" class="sr-cue-resnap">⟲</span>
-            </button>
-            <input
-              ref="cueInputEl"
-              v-model="cueDraftText"
-              type="text"
-              class="sr-cue-input"
-              :disabled="!focusedMediaId"
-              :placeholder="focusedMediaId
-                ? `Timestamped note at ${formatTimecode(effectiveCueTime)} — press Enter to drop marker (Ctrl+Space to pause/play)`
-                : 'Start playing a track or video to drop timestamped timeline notes…'"
-              @input="onCueDraftInput"
-              @keydown.enter.prevent="addTimelineCue"
-              @keydown.space="onCueInputSpace"
-            />
-            <button
-              class="btn btn-sm sr-cue-add-btn"
-              :disabled="!focusedMediaId || !cueDraftText.trim()"
-              @click="addTimelineCue"
-            >
-              + Cue
-            </button>
-          </div>
-
-          <!-- Recorded Timestamped Timeline Cues -->
-          <div v-if="timelineNotes.length" class="sr-cue-list">
-            <div
-              v-for="(cn, idx) in timelineNotes"
-              :key="`${cn.item_id}-${cn.time_s}-${idx}`"
-              class="sr-cue-item"
-              :class="{ current: cn.item_id === focusedMediaId && Math.abs(cn.time_s - focusedTime) < 1.5 }"
-            >
-              <button class="sr-cue-jump" @click="jumpToCue(cn)" title="Jump to this moment">
-                {{ formatTimecode(cn.time_s) }}
-              </button>
-              <span class="sr-cue-item-tag">{{ itemLabel(cn.item_id) }}</span>
-              <span class="sr-cue-item-text">{{ cn.text }}</span>
-              <button class="sr-chip-x" @click="removeTimelineCue(idx)" aria-label="Remove cue">×</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="sr-picks-summary">
-          <span class="sr-picks-label">
-            {{ selectedIds.length ? `Selected (${selectedIds.length}):` : 'No picks checked yet' }}
-          </span>
-          <span v-for="pid in selectedIds" :key="pid" class="sr-pick-chip">
-            ★ {{ itemLabel(pid) }}
-            <button class="sr-chip-x" @click="togglePick(pid)" aria-label="Remove pick">×</button>
-          </span>
-          <span v-for="sid in savedShaderIds" :key="`sh-${sid}`" class="sr-shader-chip">
-            🎨 Save Shader: {{ itemLabel(sid) }}
-            <button class="sr-chip-x" @click="toggleShaderSave(sid)" aria-label="Remove shader bookmark">×</button>
-          </span>
-        </div>
-
-        <div class="sr-controls">
-          <input
-            v-model="noteText"
-            type="text"
-            class="sr-note-input"
-            placeholder="Optional note for Castor (e.g. 'MiniMax Take 2 hits the chills — roll video!')"
-            @keydown.enter.prevent="submitVerdict('approved')"
-          />
-          <div class="sr-verdict-btns">
-            <button
-              class="btn sr-btn-approve"
-              :disabled="submitting"
-              @click="submitVerdict('approved')"
-            >
-              ✓ Approve (Go)
-            </button>
-            <button
-              class="btn sr-btn-revise"
-              :disabled="submitting"
-              @click="submitVerdict('revise')"
-            >
-              ↻ Revise
-            </button>
-            <button
-              class="btn sr-btn-reject"
-              :disabled="submitting"
-              @click="submitVerdict('rejected')"
-            >
-              ✕ No-Go
-            </button>
-          </div>
-        </div>
-      </footer>
+      <ScreeningCueDock
+        ref="cueDockRef"
+        :has-media="hasMedia"
+        :focused-media-id="focusedMediaId"
+        :focused-time="focusedTime"
+        :focused-duration="focusedDuration"
+        :is-focused-playing="isFocusedPlaying"
+        :timeline-notes="timelineNotes"
+        :selected-ids="selectedIds"
+        :saved-shader-ids="savedShaderIds"
+        :note-text="noteText"
+        :coop-merge="coopMerge"
+        :dirty-draft="dirtyDraft"
+        :submitting="submitting"
+        :items="active.items"
+        @toggle-play="toggleFocusedPlayPause"
+        @seek="seekFocusedTime"
+        @jump-cue="jumpToCue"
+        @add-cue="onAddCue"
+        @remove-cue="onRemoveCue"
+        @toggle-pick="togglePick"
+        @toggle-shader="toggleShaderSave"
+        @update:note-text="onNoteTextUpdate"
+        @update:coop-merge="coopMerge = $event"
+        @submit="submitVerdict"
+      />
     </section>
 
     <section class="sr-stage sr-stage-empty" v-else>
@@ -530,7 +291,7 @@
       <div class="sr-lightbox-inner" @click.stop>
         <div class="sr-lightbox-bar">
           <span>{{ lightboxItem.label }}</span>
-          <button class="btn btn-sm btn-ghost" @click="lightboxItem = null">✕ Close</button>
+          <button class="btn btn-sm btn-ghost" @click="lightboxItem = null">✕ Close (Esc)</button>
         </div>
         <img :src="authedReviewUrl(lightboxItem.content_url)" :alt="lightboxItem.label" />
       </div>
@@ -542,6 +303,8 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { api, authedReviewUrl } from '../api'
 import { toastOk, toastErr } from '../toast'
+import ScreeningAbCompare from './ScreeningAbCompare.vue'
+import ScreeningCueDock from './ScreeningCueDock.vue'
 
 const props = defineProps({
   initialReviewId: { type: String, default: '' },
@@ -555,33 +318,26 @@ const selectedIds = ref([])
 const savedShaderIds = ref([])
 const timelineNotes = ref([])
 const noteText = ref('')
+const dirtyDraft = ref(false)
+const coopMerge = ref(false)
 const submitting = ref(false)
 const sseConnected = ref(false)
 const playingItemId = ref('')
 const focusedMediaId = ref('')
 const focusedTime = ref(0)
 const focusedDuration = ref(0)
-const cueDraftText = ref('')
-const cueLockedTime = ref(null)
-const cueInputEl = ref(null)
-const autoPauseOnType = ref(localStorage.getItem('imaginarium_screening_autopause') === 'on')
 const loopVideo = ref(true)
 const lightboxItem = ref(null)
 const chimeEnabled = ref(localStorage.getItem('imaginarium_screening_chime') !== 'off')
 const abMode = ref(false)
-const abIdA = ref('')
-const abIdB = ref('')
 const abPlaying = ref(false)
-const abAudioSource = ref('a')
-const abTime = ref(0)
-const abDuration = ref(0)
-const abVideoA = ref(null)
-const abVideoB = ref(null)
+const abStageRef = ref(null)
+const cueDockRef = ref(null)
 
 let eventSource = null
 let activeMediaEl = null
+let chimeAudioCtx = null
 const mediaRefs = new Map()
-let pausedByTyping = false
 let knownIds = new Set()
 let pollFallbackTimer = null
 
@@ -589,13 +345,8 @@ const active = computed(() => reviews.value.find((r) => r.review_id === activeId
 const pendingCount = computed(() => reviews.value.filter((r) => r.status === 'pending').length)
 
 watch(pendingCount, (n) => emit('pending-count', n), { immediate: true })
-watch(autoPauseOnType, (v) => {
-  localStorage.setItem('imaginarium_screening_autopause', v ? 'on' : 'off')
-})
 
-const hasVideo = computed(() =>
-  Boolean(active.value?.items?.some((it) => it.kind === 'video'))
-)
+const hasVideo = computed(() => Boolean(active.value?.items?.some((it) => it.kind === 'video')))
 const hasMedia = computed(() =>
   Boolean(active.value?.items?.some((it) => (it.kind === 'video' || it.kind === 'audio') && it.content_url))
 )
@@ -605,143 +356,11 @@ const mediaItems = computed(() =>
 const videoItems = computed(() =>
   (active.value?.items || []).filter((it) => it.kind === 'video' && it.content_url)
 )
-const abItemA = computed(() => videoItems.value.find((it) => it.id === abIdA.value) || videoItems.value[0] || null)
-const abItemB = computed(() => videoItems.value.find((it) => it.id === abIdB.value) || videoItems.value[1] || videoItems.value[0] || null)
 
 const isFocusedPlaying = computed(() => {
   if (abMode.value) return abPlaying.value
   return Boolean(focusedMediaId.value && playingItemId.value === focusedMediaId.value)
 })
-const effectiveCueTime = computed(() =>
-  cueLockedTime.value !== null ? cueLockedTime.value : focusedTime.value
-)
-const focusedItemNotes = computed(() =>
-  timelineNotes.value.filter((n) => n.item_id === focusedMediaId.value)
-)
-
-function formatMmss(sec) {
-  const s = Math.max(0, Math.floor(sec || 0))
-  const m = Math.floor(s / 60)
-  const r = s % 60
-  return `${m}:${String(r).padStart(2, '0')}`
-}
-
-function formatTimecode(sec) {
-  const v = Math.max(0, Number(sec) || 0)
-  const m = Math.floor(v / 60)
-  const s = Math.floor(v % 60)
-  const tenths = Math.floor((v - Math.floor(v)) * 10)
-  return `${m}:${String(s).padStart(2, '0')}.${tenths}`
-}
-
-function setMediaRef(itemId, el) {
-  if (el) {
-    mediaRefs.set(itemId, el)
-  } else {
-    mediaRefs.delete(itemId)
-  }
-}
-
-function toggleAbMode() {
-  stopAllMedia()
-  abMode.value = !abMode.value
-  abPlaying.value = false
-  if (abMode.value && videoItems.value.length >= 2) {
-    abIdA.value = videoItems.value[0].id
-    abIdB.value = videoItems.value[1].id
-    abTime.value = 0
-    abDuration.value = 0
-  }
-}
-
-function resetAbSync() {
-  abPlaying.value = false
-  abTime.value = 0
-  for (const el of [abVideoA.value, abVideoB.value]) {
-    if (el) {
-      try {
-        el.pause()
-        el.currentTime = 0
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-}
-
-function onAbMeta() {
-  const dA = abVideoA.value?.duration || 0
-  const dB = abVideoB.value?.duration || 0
-  abDuration.value = Math.max(Number.isFinite(dA) ? dA : 0, Number.isFinite(dB) ? dB : 0)
-  if (abMode.value) {
-    focusedDuration.value = abDuration.value
-    const curItem = abAudioSource.value === 'b' ? abItemB.value : abItemA.value
-    if (curItem) focusedMediaId.value = curItem.id
-  }
-}
-
-function onAbTimeUpdate() {
-  const a = abVideoA.value
-  const b = abVideoB.value
-  if (!a) return
-  abTime.value = a.currentTime || 0
-  if (abMode.value) {
-    focusedTime.value = abTime.value
-    if (abDuration.value > 0) focusedDuration.value = abDuration.value
-    const curItem = abAudioSource.value === 'b' ? abItemB.value : abItemA.value
-    if (curItem) focusedMediaId.value = curItem.id
-  }
-  if (b && abPlaying.value && Math.abs((b.currentTime || 0) - a.currentTime) > 0.14) {
-    try {
-      b.currentTime = a.currentTime
-    } catch {
-      /* ignore */
-    }
-  }
-}
-
-function toggleAbPlay() {
-  const a = abVideoA.value
-  const b = abVideoB.value
-  if (!a || !b) return
-  if (abPlaying.value) {
-    a.pause()
-    b.pause()
-    abPlaying.value = false
-  } else {
-    try {
-      b.currentTime = a.currentTime
-    } catch {
-      /* ignore */
-    }
-    a.muted = abAudioSource.value !== 'a'
-    b.muted = abAudioSource.value !== 'b'
-    Promise.all([a.play().catch(() => {}), b.play().catch(() => {})]).then(() => {
-      abPlaying.value = !a.paused
-    })
-  }
-}
-
-function seekAb(sec) {
-  abTime.value = sec
-  for (const el of [abVideoA.value, abVideoB.value]) {
-    if (el) {
-      try {
-        el.currentTime = sec
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-}
-
-function setAbAudio(which) {
-  abAudioSource.value = which
-  if (abVideoA.value) abVideoA.value.muted = which !== 'a'
-  if (abVideoB.value) abVideoB.value.muted = which !== 'b'
-  const curItem = which === 'b' ? abItemB.value : abItemA.value
-  if (abMode.value && curItem) focusedMediaId.value = curItem.id
-}
 
 const groups = computed(() => {
   if (!active.value) return []
@@ -773,14 +392,27 @@ const groupedSections = computed(() => {
   }))
 })
 
+function setMediaRef(itemId, el) {
+  if (el) mediaRefs.set(itemId, el)
+  else mediaRefs.delete(itemId)
+}
+
+function toggleAbMode() {
+  stopAllMedia()
+  abMode.value = !abMode.value
+  abPlaying.value = false
+}
+
+function onAbSyncFocus({ itemId, time, duration, playing }) {
+  if (!abMode.value) return
+  if (itemId) focusedMediaId.value = itemId
+  focusedTime.value = time
+  if (duration > 0) focusedDuration.value = duration
+  abPlaying.value = playing
+}
+
 function statusLabel(s) {
-  const m = {
-    pending: 'Pending',
-    approved: 'Approved',
-    revise: 'Revise',
-    rejected: 'No-Go',
-  }
-  return m[s] || s
+  return { pending: 'Pending', approved: 'Approved', revise: 'Revise', rejected: 'No-Go' }[s] || s
 }
 
 function kindIcon(k) {
@@ -807,6 +439,7 @@ function isPicked(id) {
 
 function togglePick(id) {
   if (!active.value) return
+  dirtyDraft.value = true
   if (selectedIds.value.includes(id)) {
     selectedIds.value = selectedIds.value.filter((x) => x !== id)
   } else if (active.value.allow_multi_select) {
@@ -821,12 +454,40 @@ function isShaderSaved(id) {
 }
 
 function toggleShaderSave(id) {
+  dirtyDraft.value = true
   if (savedShaderIds.value.includes(id)) {
     savedShaderIds.value = savedShaderIds.value.filter((x) => x !== id)
   } else {
     savedShaderIds.value = [...savedShaderIds.value, id]
     toastOk(`Flagged shader for Rolodex: ${itemLabel(id)}`)
   }
+}
+
+function onNoteTextUpdate(val) {
+  dirtyDraft.value = true
+  noteText.value = val
+}
+
+function onAddCue(cue) {
+  dirtyDraft.value = true
+  const next = [...timelineNotes.value, cue]
+  next.sort((a, b) => a.item_id.localeCompare(b.item_id) || a.time_s - b.time_s)
+  timelineNotes.value = next
+}
+
+function onRemoveCue(idx) {
+  dirtyDraft.value = true
+  timelineNotes.value = timelineNotes.value.filter((_, i) => i !== idx)
+}
+
+function hydrateDecisionDraft(rec) {
+  selectedIds.value = rec?.decision?.selected_ids ? [...rec.decision.selected_ids] : []
+  savedShaderIds.value = rec?.decision?.saved_shader_ids ? [...rec.decision.saved_shader_ids] : []
+  timelineNotes.value = Array.isArray(rec?.decision?.timeline_notes)
+    ? rec.decision.timeline_notes.map((n) => ({ ...n }))
+    : []
+  noteText.value = rec?.decision?.note || ''
+  dirtyDraft.value = false
 }
 
 function selectReview(id) {
@@ -838,22 +499,13 @@ function selectReview(id) {
   focusedMediaId.value = ''
   focusedTime.value = 0
   focusedDuration.value = 0
-  cueDraftText.value = ''
-  cueLockedTime.value = null
-  pausedByTyping = false
+  cueDockRef.value?.resetDraftInput()
   const rec = reviews.value.find((r) => r.review_id === id)
-  selectedIds.value = rec?.decision?.selected_ids ? [...rec.decision.selected_ids] : []
-  savedShaderIds.value = rec?.decision?.saved_shader_ids ? [...rec.decision.saved_shader_ids] : []
-  timelineNotes.value = Array.isArray(rec?.decision?.timeline_notes)
-    ? rec.decision.timeline_notes.map((n) => ({ ...n }))
-    : []
-  noteText.value = rec?.decision?.note || ''
+  hydrateDecisionDraft(rec)
   if (id) {
     try {
       window.history.replaceState(null, '', `#/screening/${id}`)
-    } catch {
-      /* ignore */
-    }
+    } catch {}
   }
 }
 
@@ -884,9 +536,7 @@ function onMediaPlay(ev, itemId) {
   if (activeMediaEl && activeMediaEl !== el) {
     try {
       activeMediaEl.pause()
-    } catch {
-      /* ignore */
-    }
+    } catch {}
   }
   activeMediaEl = el
   playingItemId.value = itemId
@@ -905,7 +555,7 @@ function onMediaPause(itemId) {
 
 function toggleFocusedPlayPause() {
   if (abMode.value) {
-    toggleAbPlay()
+    abStageRef.value?.togglePlay()
     return
   }
   let targetId = focusedMediaId.value
@@ -916,96 +566,29 @@ function toggleFocusedPlayPause() {
   if (!targetId) return
   const el = mediaRefs.get(targetId) || activeMediaEl
   if (!el) return
-  if (el.paused) {
-    el.play().catch(() => {})
-  } else {
-    el.pause()
-  }
+  if (el.paused) el.play().catch(() => {})
+  else el.pause()
 }
 
-function nudgeFocusedTime(deltaSec) {
+function seekFocusedTime(targetSec) {
   if (abMode.value) {
-    seekAb(Math.max(0, Math.min(abDuration.value || 9999, abTime.value + deltaSec)))
+    abStageRef.value?.seek(targetSec)
     return
   }
   const el = (focusedMediaId.value && mediaRefs.get(focusedMediaId.value)) || activeMediaEl
   if (!el) return
   const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 9999
-  el.currentTime = Math.max(0, Math.min(dur, (el.currentTime || 0) + deltaSec))
+  el.currentTime = Math.max(0, Math.min(dur, targetSec))
   focusedTime.value = el.currentTime
 }
 
-function onCueRailClick(ev) {
-  if (!focusedMediaId.value || focusedDuration.value <= 0) return
-  const rect = ev.currentTarget.getBoundingClientRect()
-  const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)))
-  const targetSec = frac * focusedDuration.value
-  if (abMode.value) {
-    seekAb(targetSec)
-  } else {
-    const el = mediaRefs.get(focusedMediaId.value) || activeMediaEl
-    if (el) {
-      el.currentTime = targetSec
-      focusedTime.value = targetSec
-    }
-  }
-  if (cueLockedTime.value !== null) cueLockedTime.value = targetSec
-}
-
-function onCueDraftInput() {
-  if (!cueDraftText.value.trim()) {
-    cueLockedTime.value = null
-    return
-  }
-  if (cueLockedTime.value === null) {
-    cueLockedTime.value = focusedTime.value
-    if (autoPauseOnType.value && isFocusedPlaying.value) {
-      toggleFocusedPlayPause()
-      pausedByTyping = true
-    }
-  }
-}
-
-function resetCueStamp() {
-  cueLockedTime.value = null
-}
-
-function onCueInputSpace(ev) {
-  if (ev.ctrlKey || ev.metaKey || ev.altKey) {
-    ev.preventDefault()
-    toggleFocusedPlayPause()
-  }
-}
-
-function addTimelineCue() {
-  const txt = cueDraftText.value.trim()
-  if (!txt || !focusedMediaId.value) return
-  const t = Math.round(Math.max(0, effectiveCueTime.value) * 100) / 100
-  const next = [
-    ...timelineNotes.value,
-    {
-      item_id: focusedMediaId.value,
-      time_s: t,
-      text: txt,
-    },
-  ]
-  next.sort((a, b) => a.item_id.localeCompare(b.item_id) || a.time_s - b.time_s)
-  timelineNotes.value = next
-  cueDraftText.value = ''
-  cueLockedTime.value = null
-  if (pausedByTyping && !isFocusedPlaying.value) {
-    pausedByTyping = false
-    toggleFocusedPlayPause()
-  }
-}
-
-function removeTimelineCue(idx) {
-  timelineNotes.value = timelineNotes.value.filter((_, i) => i !== idx)
+function nudgeFocusedTime(deltaSec) {
+  seekFocusedTime(focusedTime.value + deltaSec)
 }
 
 function jumpToCue(cn) {
-  if (abMode.value && (cn.item_id === abItemA.value?.id || cn.item_id === abItemB.value?.id)) {
-    seekAb(cn.time_s)
+  if (abMode.value && abStageRef.value?.includesItem(cn.item_id)) {
+    abStageRef.value.seek(cn.time_s)
     focusedMediaId.value = cn.item_id
     focusedTime.value = cn.time_s
     return
@@ -1018,14 +601,15 @@ function jumpToCue(cn) {
     focusedTime.value = cn.time_s
     el.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
     el.play().catch(() => {})
-  } catch {
-    /* ignore */
-  }
+  } catch {}
 }
 
 function onGlobalKeydown(ev) {
-  if (!active.value || !hasMedia.value) return
-  if (lightboxItem.value) return
+  if (ev.key === 'Escape' && lightboxItem.value) {
+    lightboxItem.value = null
+    return
+  }
+  if (!active.value || !hasMedia.value || lightboxItem.value) return
   const tag = (ev.target?.tagName || '').toLowerCase()
   const isTyping = tag === 'input' || tag === 'textarea' || tag === 'select' || ev.target?.isContentEditable
   if (ev.code === 'Space') {
@@ -1051,20 +635,10 @@ function stopAllMedia() {
   if (activeMediaEl) {
     try {
       activeMediaEl.pause()
-    } catch {
-      /* ignore */
-    }
+    } catch {}
     activeMediaEl = null
   }
-  for (const el of [abVideoA.value, abVideoB.value]) {
-    if (el) {
-      try {
-        el.pause()
-      } catch {
-        /* ignore */
-      }
-    }
-  }
+  abStageRef.value?.pause()
   abPlaying.value = false
   playingItemId.value = ''
 }
@@ -1080,18 +654,23 @@ function playChime() {
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext
     if (!AudioCtx) return
-    const ctx = new AudioCtx()
-    const now = ctx.currentTime
+    if (!chimeAudioCtx || chimeAudioCtx.state === 'closed') {
+      chimeAudioCtx = new AudioCtx()
+    }
+    if (chimeAudioCtx.state === 'suspended') {
+      chimeAudioCtx.resume().catch(() => {})
+    }
+    const now = chimeAudioCtx.currentTime
     ;[880, 1318.5].forEach((freq, i) => {
-      const osc = ctx.createOscillator()
-      const gain = ctx.createGain()
+      const osc = chimeAudioCtx.createOscillator()
+      const gain = chimeAudioCtx.createGain()
       osc.type = 'sine'
       osc.frequency.setValueAtTime(freq, now + i * 0.11)
       gain.gain.setValueAtTime(0.001, now + i * 0.11)
       gain.gain.exponentialRampToValueAtTime(0.11, now + i * 0.11 + 0.02)
       gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.11 + 0.48)
       osc.connect(gain)
-      gain.connect(ctx.destination)
+      gain.connect(chimeAudioCtx.destination)
       osc.start(now + i * 0.11)
       osc.stop(now + i * 0.11 + 0.52)
     })
@@ -1155,7 +734,7 @@ async function refresh(fromEvent = false) {
     if (hadKnown && newlyAdded.length > 0 && fromEvent) {
       playChime()
       toastOk(`Ding! New screening: ${newlyAdded[0].title}`)
-      if (!active.value || active.value.status !== 'pending') {
+      if (!dirtyDraft.value && (!active.value || active.value.status !== 'pending')) {
         selectReview(newlyAdded[0].review_id)
       }
       return
@@ -1169,13 +748,9 @@ async function refresh(fromEvent = false) {
       selectReview(target)
     } else if (activeId.value) {
       const cur = list.find((r) => r.review_id === activeId.value)
-      if (cur && cur.decision && !submitting.value) {
-        selectedIds.value = [...(cur.decision.selected_ids || [])]
-        savedShaderIds.value = [...(cur.decision.saved_shader_ids || [])]
-        timelineNotes.value = Array.isArray(cur.decision.timeline_notes)
-          ? cur.decision.timeline_notes.map((n) => ({ ...n }))
-          : []
-        noteText.value = cur.decision.note || ''
+      // Never overwrite an active reviewer's unsaved picks, shader bookmarks, cues, or note!
+      if (cur && cur.decision && !submitting.value && !dirtyDraft.value) {
+        hydrateDecisionDraft(cur)
       }
     }
   } catch (e) {
@@ -1185,9 +760,6 @@ async function refresh(fromEvent = false) {
 
 async function submitVerdict(verdict) {
   if (!active.value || submitting.value) return
-  if (cueDraftText.value.trim() && focusedMediaId.value) {
-    addTimelineCue()
-  }
   submitting.value = true
   try {
     const res = await api.reviewDecide(active.value.review_id, {
@@ -1196,12 +768,16 @@ async function submitVerdict(verdict) {
       saved_shader_ids: savedShaderIds.value,
       timeline_notes: timelineNotes.value,
       note: noteText.value.trim() || null,
+      merge: coopMerge.value,
     })
     const updated = res?.review
     if (updated) {
       reviews.value = reviews.value.map((r) =>
         r.review_id === updated.review_id ? updated : r
       )
+      hydrateDecisionDraft(updated)
+    } else {
+      dirtyDraft.value = false
     }
     toastOk(`Feedback sent: ${statusLabel(verdict)}`)
   } catch (e) {
@@ -1213,7 +789,7 @@ async function submitVerdict(verdict) {
 
 function connectSse() {
   if (eventSource) {
-    try { eventSource.close() } catch { /* ignore */ }
+    try { eventSource.close() } catch {}
   }
   try {
     eventSource = new EventSource(api.reviewEventsUrl())
@@ -1235,7 +811,6 @@ onMounted(async () => {
   await refresh(false)
   connectSse()
   window.addEventListener('keydown', onGlobalKeydown)
-  // Gentle fallback poll every 15s in case a proxy drops SSE
   pollFallbackTimer = setInterval(() => {
     if (!sseConnected.value) refresh(true)
   }, 15000)
@@ -1245,9 +820,13 @@ onUnmounted(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   stopAllMedia()
   if (eventSource) {
-    try { eventSource.close() } catch { /* ignore */ }
+    try { eventSource.close() } catch {}
   }
   if (pollFallbackTimer) clearInterval(pollFallbackTimer)
+  if (chimeAudioCtx) {
+    try { chimeAudioCtx.close() } catch {}
+    chimeAudioCtx = null
+  }
 })
 </script>
 
@@ -1258,7 +837,6 @@ onUnmounted(() => {
   min-height: calc(100vh - var(--topbar-h));
   width: 100%;
 }
-
 .sr-rail {
   border-right: 1px solid var(--border);
   background: rgba(13, 18, 28, 0.72);
@@ -1267,7 +845,6 @@ onUnmounted(() => {
   padding: 0.9rem;
   gap: 0.75rem;
 }
-
 .sr-rail-head {
   display: flex;
   align-items: flex-start;
@@ -1291,7 +868,6 @@ onUnmounted(() => {
 .chime-on {
   color: var(--gold);
 }
-
 .sr-live-bar {
   display: flex;
   align-items: center;
@@ -1321,7 +897,6 @@ onUnmounted(() => {
   padding: 0.06rem 0.48rem;
   font-weight: 600;
 }
-
 .sr-list {
   display: flex;
   flex-direction: column;
@@ -1377,12 +952,10 @@ onUnmounted(() => {
 .sr-status-dot.approved { background: var(--ok); }
 .sr-status-dot.revise { background: var(--warn); }
 .sr-status-dot.rejected { background: var(--err); }
-
 .sr-status-txt.pending { color: var(--gold); }
 .sr-status-txt.approved { color: var(--ok); }
 .sr-status-txt.revise { color: var(--warn); }
 .sr-status-txt.rejected { color: var(--err); }
-
 .sr-empty-rail {
   margin-top: 1.5rem;
   text-align: center;
@@ -1398,7 +971,6 @@ onUnmounted(() => {
   color: var(--muted);
   font-size: 0.78rem;
 }
-
 .sr-stage {
   display: flex;
   flex-direction: column;
@@ -1422,7 +994,6 @@ onUnmounted(() => {
   color: var(--text);
   margin: 0 0 0.4rem;
 }
-
 .sr-stage-head {
   display: flex;
   align-items: flex-start;
@@ -1459,7 +1030,6 @@ onUnmounted(() => {
 .sr-verdict-badge.approved { color: var(--ok); background: rgba(92, 212, 139, 0.12); border-color: rgba(92, 212, 139, 0.4); }
 .sr-verdict-badge.revise { color: var(--warn); background: rgba(235, 185, 104, 0.12); border-color: rgba(235, 185, 104, 0.4); }
 .sr-verdict-badge.rejected { color: var(--err); background: rgba(242, 116, 124, 0.12); border-color: rgba(242, 116, 124, 0.4); }
-
 .sr-stage-tools {
   display: flex;
   align-items: center;
@@ -1473,7 +1043,11 @@ onUnmounted(() => {
   color: var(--muted);
   cursor: pointer;
 }
-
+.sr-ab-btn.active {
+  background: var(--gold-soft);
+  color: var(--gold);
+  border: 1px solid var(--gold-dim);
+}
 .sr-groups {
   display: flex;
   gap: 0.45rem;
@@ -1494,7 +1068,6 @@ onUnmounted(() => {
   border-color: var(--gold);
   background: var(--gold-soft);
 }
-
 .sr-decided-banner {
   display: flex;
   align-items: center;
@@ -1511,7 +1084,6 @@ onUnmounted(() => {
 .sr-decided-banner.approved { border-color: rgba(92, 212, 139, 0.45); }
 .sr-decided-banner.revise { background: rgba(235, 185, 104, 0.09); border-color: rgba(235, 185, 104, 0.45); }
 .sr-decided-banner.rejected { background: rgba(242, 116, 124, 0.09); border-color: rgba(242, 116, 124, 0.45); }
-
 .sr-body {
   flex: 1;
   display: flex;
@@ -1534,7 +1106,6 @@ onUnmounted(() => {
 .sr-grid.single-col {
   grid-template-columns: 1fr;
 }
-
 .sr-card {
   background: var(--bg-panel);
   border: 1px solid var(--border);
@@ -1553,7 +1124,6 @@ onUnmounted(() => {
   border-color: var(--gold);
   box-shadow: 0 0 0 1px rgba(224, 178, 81, 0.45), 0 8px 24px rgba(0, 0, 0, 0.35);
 }
-
 .sr-card-head {
   display: flex;
   align-items: flex-start;
@@ -1583,7 +1153,13 @@ onUnmounted(() => {
   border-radius: 999px;
   padding: 0.06rem 0.45rem;
 }
-
+.sr-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
 .sr-pick-btn {
   flex-shrink: 0;
   border-radius: 999px;
@@ -1604,7 +1180,28 @@ onUnmounted(() => {
   color: #161005;
   border-color: #f0ca78;
 }
-
+.sr-shader-btn {
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(154, 123, 255, 0.35);
+  background: rgba(114, 78, 224, 0.12);
+  color: #cfc0ff;
+  padding: 0.3rem 0.68rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.sr-shader-btn:hover {
+  border-color: #a98bff;
+  background: rgba(134, 96, 245, 0.24);
+}
+.sr-shader-btn.saved {
+  background: linear-gradient(135deg, #8b63f7, #5632ba);
+  color: #fff;
+  border-color: #b79bff;
+  box-shadow: 0 0 12px rgba(139, 99, 247, 0.35);
+}
 .sr-audio {
   width: 100%;
   height: 44px;
@@ -1623,7 +1220,6 @@ onUnmounted(() => {
   background: #070a0f;
   cursor: zoom-in;
 }
-
 .sr-doc-body {
   background: var(--bg-input);
   border: 1px solid var(--border);
@@ -1652,7 +1248,6 @@ onUnmounted(() => {
   border-left: 2px solid var(--gold-dim);
   color: var(--muted);
 }
-
 .sr-notes {
   border-top: 1px solid var(--border);
   padding-top: 0.45rem;
@@ -1677,97 +1272,6 @@ onUnmounted(() => {
   max-height: 260px;
   overflow-y: auto;
 }
-
-.sr-footer {
-  position: sticky;
-  bottom: 0;
-  background: rgba(11, 15, 22, 0.94);
-  backdrop-filter: blur(14px);
-  border-top: 1px solid var(--border-strong);
-  margin: 0 -1.4rem;
-  padding: 0.85rem 1.4rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.55rem;
-}
-.sr-picks-summary {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex-wrap: wrap;
-  font-size: 0.82rem;
-}
-.sr-picks-label {
-  color: var(--muted);
-  font-weight: 600;
-}
-.sr-pick-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  background: var(--gold-soft);
-  color: var(--gold);
-  border: 1px solid var(--gold-dim);
-  border-radius: 999px;
-  padding: 0.12rem 0.55rem;
-  font-size: 0.8rem;
-}
-.sr-chip-x {
-  background: none;
-  border: none;
-  color: inherit;
-  cursor: pointer;
-  padding: 0;
-  font-weight: 700;
-}
-
-.sr-controls {
-  display: flex;
-  gap: 0.7rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.sr-note-input {
-  flex: 1;
-  min-width: 240px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 0.55rem 0.8rem;
-  font-size: 0.9rem;
-}
-.sr-note-input:focus {
-  outline: none;
-  border-color: var(--gold);
-}
-
-.sr-verdict-btns {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
-}
-.sr-btn-approve {
-  background: linear-gradient(135deg, #4ec67d, #2d8a53);
-  color: #06140c;
-  font-weight: 700;
-  border: none;
-  padding: 0.58rem 1.15rem;
-}
-.sr-btn-revise {
-  background: rgba(235, 185, 104, 0.18);
-  color: var(--warn);
-  border: 1px solid rgba(235, 185, 104, 0.45);
-  font-weight: 650;
-  padding: 0.58rem 0.95rem;
-}
-.sr-btn-reject {
-  background: rgba(242, 116, 124, 0.16);
-  color: var(--err);
-  border: 1px solid rgba(242, 116, 124, 0.45);
-  font-weight: 650;
-  padding: 0.58rem 0.95rem;
-}
-
 .sr-lightbox {
   position: fixed;
   inset: 0;
@@ -1797,371 +1301,7 @@ onUnmounted(() => {
   object-fit: contain;
   border-radius: var(--radius);
 }
-
-.sr-ab-btn.active {
-  background: var(--gold-soft);
-  color: var(--gold);
-  border: 1px solid var(--gold-dim);
-}
-.sr-ab-stage {
-  background: rgba(13, 18, 28, 0.88);
-  border: 1px solid var(--gold-dim);
-  border-radius: var(--radius);
-  padding: 0.85rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.7rem;
-}
-.sr-ab-bar {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-.sr-ab-selectors,
-.sr-ab-transport {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  flex-wrap: wrap;
-}
-.sr-ab-sel {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-}
-.sr-ab-sel select {
-  background: var(--bg-input);
-  color: var(--text);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 0.3rem 0.55rem;
-  font-size: 0.84rem;
-  max-width: 240px;
-}
-.sr-ab-tag {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 0.75rem;
-  font-weight: 800;
-}
-.sr-ab-tag.a {
-  background: rgba(231, 189, 98, 0.22);
-  color: var(--gold);
-  border: 1px solid var(--gold-dim);
-}
-.sr-ab-tag.b {
-  background: rgba(110, 211, 232, 0.2);
-  color: #6ed3e8;
-  border: 1px solid rgba(110, 211, 232, 0.45);
-}
-.sr-ab-vs {
-  color: var(--muted);
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-.sr-ab-play {
-  background: linear-gradient(135deg, #e7bd62, #b88425);
-  color: #161005;
-  font-weight: 700;
-  border: none;
-}
-.sr-ab-audio-on {
-  background: rgba(115, 183, 255, 0.16);
-  color: var(--accent);
-  border-color: rgba(115, 183, 255, 0.45);
-}
-.sr-ab-scrub {
-  display: flex;
-  align-items: center;
-  gap: 0.6rem;
-}
-.sr-ab-scrub input[type='range'] {
-  flex: 1;
-  accent-color: var(--gold);
-}
-.sr-ab-time {
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--muted);
-  min-width: 38px;
-}
-.sr-ab-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.85rem;
-}
-.sr-ab-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-.sr-ab-pane-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 0.5rem;
-  font-size: 0.86rem;
-}
-.sr-ab-video {
-  cursor: pointer;
-}
-
-.sr-card-actions {
-  display: flex;
-  align-items: center;
-  gap: 0.4rem;
-  flex-shrink: 0;
-  flex-wrap: wrap;
-}
-.sr-shader-btn {
-  flex-shrink: 0;
-  border-radius: 999px;
-  border: 1px solid rgba(154, 123, 255, 0.35);
-  background: rgba(114, 78, 224, 0.12);
-  color: #cfc0ff;
-  padding: 0.3rem 0.68rem;
-  font-size: 0.78rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: all 0.14s;
-}
-.sr-shader-btn:hover {
-  border-color: #a98bff;
-  background: rgba(134, 96, 245, 0.24);
-}
-.sr-shader-btn.saved {
-  background: linear-gradient(135deg, #8b63f7, #5632ba);
-  color: #fff;
-  border-color: #b79bff;
-  box-shadow: 0 0 12px rgba(139, 99, 247, 0.35);
-}
-.sr-shader-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  background: rgba(139, 99, 247, 0.18);
-  color: #d6c8ff;
-  border: 1px solid rgba(167, 139, 250, 0.45);
-  border-radius: 999px;
-  padding: 0.12rem 0.55rem;
-  font-size: 0.8rem;
-}
-
-.sr-cue-dock {
-  background: rgba(17, 23, 36, 0.9);
-  border: 1px solid rgba(115, 183, 255, 0.25);
-  border-radius: var(--radius-sm);
-  padding: 0.55rem 0.75rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.45rem;
-}
-.sr-cue-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  flex-wrap: wrap;
-  font-size: 0.8rem;
-}
-.sr-cue-track-info {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-width: 0;
-}
-.sr-cue-play-btn {
-  min-width: 32px;
-  padding: 0.2rem 0.5rem;
-  background: rgba(115, 183, 255, 0.16);
-  color: var(--accent);
-  border: 1px solid rgba(115, 183, 255, 0.35);
-  font-weight: 700;
-}
-.sr-cue-target {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 300px;
-}
-.sr-cue-clock {
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  color: var(--gold);
-  background: rgba(224, 178, 81, 0.1);
-  border: 1px solid rgba(224, 178, 81, 0.28);
-  border-radius: 6px;
-  padding: 0.08rem 0.42rem;
-}
-.sr-cue-opts {
-  display: flex;
-  align-items: center;
-  gap: 0.7rem;
-  flex-wrap: wrap;
-  font-size: 0.75rem;
-  color: var(--muted);
-}
-.sr-cue-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.3rem;
-  cursor: pointer;
-  color: var(--text);
-}
-.sr-cue-kbd kbd {
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  border-radius: 4px;
-  padding: 0.04rem 0.3rem;
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  color: var(--text);
-}
-
-.sr-cue-rail {
-  position: relative;
-  height: 10px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  cursor: pointer;
-  margin: 0.1rem 0;
-}
-.sr-cue-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #5698f5, #a98bff);
-  pointer-events: none;
-}
-.sr-cue-dot {
-  position: absolute;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-  border: 2px solid #0b0f16;
-  background: var(--gold);
-  box-shadow: 0 0 8px rgba(231, 189, 98, 0.85);
-  cursor: pointer;
-  padding: 0;
-}
-.sr-cue-dot:hover {
-  transform: translate(-50%, -50%) scale(1.28);
-}
-
-.sr-cue-input-row {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-}
-.sr-cue-stamp-pill {
-  flex-shrink: 0;
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  font-weight: 700;
-  color: var(--accent);
-  background: rgba(115, 183, 255, 0.14);
-  border: 1px solid rgba(115, 183, 255, 0.38);
-  border-radius: var(--radius-sm);
-  padding: 0.38rem 0.55rem;
-  cursor: pointer;
-}
-.sr-cue-stamp-pill.locked {
-  color: var(--gold);
-  background: rgba(224, 178, 81, 0.16);
-  border-color: rgba(224, 178, 81, 0.48);
-}
-.sr-cue-resnap {
-  margin-left: 0.25rem;
-  opacity: 0.85;
-}
-.sr-cue-input {
-  flex: 1;
-  min-width: 180px;
-  background: var(--bg-input);
-  border: 1px solid var(--border-strong);
-  border-radius: var(--radius-sm);
-  padding: 0.42rem 0.7rem;
-  font-size: 0.86rem;
-  color: var(--text);
-}
-.sr-cue-input:focus {
-  outline: none;
-  border-color: var(--accent);
-}
-.sr-cue-add-btn {
-  background: rgba(115, 183, 255, 0.18);
-  color: var(--accent);
-  border: 1px solid rgba(115, 183, 255, 0.42);
-  font-weight: 650;
-}
-
-.sr-cue-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.28rem;
-  max-height: 118px;
-  overflow-y: auto;
-  padding-top: 0.2rem;
-  border-top: 1px solid var(--border);
-}
-.sr-cue-item {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  font-size: 0.8rem;
-  padding: 0.2rem 0.4rem;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.03);
-}
-.sr-cue-item.current {
-  background: rgba(224, 178, 81, 0.12);
-  border: 1px solid rgba(224, 178, 81, 0.32);
-}
-.sr-cue-jump {
-  font-family: var(--mono);
-  font-size: 0.74rem;
-  font-weight: 700;
-  color: var(--gold);
-  background: rgba(224, 178, 81, 0.14);
-  border: 1px solid rgba(224, 178, 81, 0.35);
-  border-radius: 5px;
-  padding: 0.08rem 0.38rem;
-  cursor: pointer;
-  flex-shrink: 0;
-}
-.sr-cue-jump:hover {
-  background: rgba(224, 178, 81, 0.28);
-}
-.sr-cue-item-tag {
-  font-size: 0.72rem;
-  color: var(--muted);
-  background: var(--bg-input);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 0.04rem 0.42rem;
-  max-width: 150px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex-shrink: 0;
-}
-.sr-cue-item-text {
-  flex: 1;
-  min-width: 0;
-  color: var(--text);
-}
-
 @media (max-width: 860px) {
-  .sr-ab-grid {
-    grid-template-columns: 1fr;
-  }
   .sr-shell {
     grid-template-columns: 1fr;
   }

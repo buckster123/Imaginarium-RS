@@ -337,6 +337,8 @@ pub(super) struct ReviewDecideBody {
     timeline_notes: Vec<imaginarium_core::reviews::TimelineNote>,
     #[serde(default)]
     note: Option<String>,
+    #[serde(default)]
+    merge: bool,
 }
 
 pub(super) async fn reviews_decide(
@@ -352,13 +354,14 @@ pub(super) async fn reviews_decide(
         Ok(s) => s,
         Err(e) => return err_response(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match store.decide_with_details(
+    match store.decide_with_options(
         &id,
         verdict,
         body.selected_ids,
         body.saved_shader_ids,
         body.timeline_notes,
         body.note,
+        body.merge,
     ) {
         Ok(rec) => {
             let _ = state.review_tx.send(format!("decided:{id}"));
