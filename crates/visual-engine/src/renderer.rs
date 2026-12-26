@@ -136,7 +136,12 @@ fn blend_rgba_layer(dst_rgba: &mut [u8], src_rgba: &[u8], mode: BlendMode, opaci
     if op <= 0.001 {
         return;
     }
-    for (dst, src) in dst_rgba.chunks_exact_mut(4).zip(src_rgba.chunks_exact(4)) {
+    for (dst, src) in dst_rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(src_rgba.as_chunks::<4>().0)
+    {
         let sa = (f32::from(src[3]) / 255.0) * op;
         if sa <= 0.001 {
             continue;
@@ -175,7 +180,7 @@ fn scale_layer_opacity_in_place(rgba: &mut [u8], opacity: f32) {
         return;
     }
     let scale = (op * 256.0).round() as u32;
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px[0] = ((u32::from(px[0]) * scale) >> 8).min(255) as u8;
         px[1] = ((u32::from(px[1]) * scale) >> 8).min(255) as u8;
         px[2] = ((u32::from(px[2]) * scale) >> 8).min(255) as u8;

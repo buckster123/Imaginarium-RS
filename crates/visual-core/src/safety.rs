@@ -147,7 +147,7 @@ pub fn apply_post_compositor_gain_rgba(rgba: &mut [u8], exposure_gain: f32) {
         return;
     }
     let scale = (g * 256.0).round() as u32;
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px[0] = ((u32::from(px[0]) * scale) >> 8).min(255) as u8;
         px[1] = ((u32::from(px[1]) * scale) >> 8).min(255) as u8;
         px[2] = ((u32::from(px[2]) * scale) >> 8).min(255) as u8;
