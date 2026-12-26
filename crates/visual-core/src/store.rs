@@ -1,13 +1,26 @@
 //! Durable JSON persistence, atomic checkpoints, and full-duplex event inbox
 //! for Visual Forge projects (`{data_home}/visual-forge/projects/{id}/`).
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::model::{VisualDuplexEvent, VisualProject};
+
+const MAX_VISUAL_CHECKPOINTS: usize = 64;
+
+fn visual_project_mutex(project_key: &str) -> Arc<Mutex<()>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let map_mtx = REGISTRY.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = map_mtx.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(project_key.to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VisualCheckpointMeta {
@@ -51,10 +64,15 @@ impl VisualForgeStore {
         Ok(self.root.join("projects").join(id))
     }
 
+    fn lock_project(&self, id: &str) -> Result<Arc<Mutex<()>>> {
+        let dir = self.project_dir(id)?;
+        Ok(visual_project_mutex(&dir.to_string_lossy()))
+    }
+
     pub fn save_project(&self, project: &VisualProject) -> Result<()> {
         let dir = self.project_dir(&project.id)?;
         fs::create_dir_all(&dir)?;
-        let tmp = dir.join("project.json.tmp");
+        let tmp = dir.join(format!("project.json.{}.tmp", ulid::Ulid::new()));
         let dst = dir.join("project.json");
         fs::write(&tmp, serde_json::to_vec_pretty(project)?)?;
         fs::rename(&tmp, &dst)?;
@@ -92,6 +110,8 @@ impl VisualForgeStore {
         project: &VisualProject,
         label: impl Into<String>,
     ) -> Result<VisualCheckpointMeta> {
+        let mtx = self.lock_project(&project.id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
         let cdir = self.project_dir(&project.id)?.join("checkpoints");
         fs::create_dir_all(&cdir)?;
         let checkpoint_id = format!("vchk_{}", ulid::Ulid::new());
@@ -103,15 +123,21 @@ impl VisualForgeStore {
             layer_count: project.layers.len(),
             binding_count: project.bindings.len(),
         };
-        fs::write(
-            cdir.join(format!("{checkpoint_id}.json")),
-            serde_json::to_vec_pretty(project)?,
-        )?;
-        fs::write(
-            cdir.join(format!("{checkpoint_id}.meta.json")),
-            serde_json::to_vec_pretty(&meta)?,
-        )?;
-        self.append_events(
+        let p_tmp = cdir.join(format!("{checkpoint_id}.json.tmp"));
+        let p_dst = cdir.join(format!("{checkpoint_id}.json"));
+        fs::write(&p_tmp, serde_json::to_vec_pretty(project)?)?;
+        fs::rename(&p_tmp, &p_dst)?;
+        let m_tmp = cdir.join(format!("{checkpoint_id}.meta.json.tmp"));
+        let m_dst = cdir.join(format!("{checkpoint_id}.meta.json"));
+        fs::write(&m_tmp, serde_json::to_vec_pretty(&meta)?)?;
+        fs::rename(&m_tmp, &m_dst)?;
+        if let Ok(all) = self.list_checkpoints(&project.id) {
+            for stale in all.into_iter().skip(MAX_VISUAL_CHECKPOINTS) {
+                let _ = fs::remove_file(cdir.join(format!("{}.json", stale.checkpoint_id)));
+                let _ = fs::remove_file(cdir.join(format!("{}.meta.json", stale.checkpoint_id)));
+            }
+        }
+        self.append_events_unlocked(
             &project.id,
             &[VisualDuplexEvent::CheckpointCreated {
                 at: meta.created_at.clone(),
@@ -151,6 +177,8 @@ impl VisualForgeStore {
         project_id: &str,
         checkpoint_id: &str,
     ) -> Result<VisualProject> {
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
         if !checkpoint_id.starts_with("vchk_")
             || !checkpoint_id
                 .chars()
@@ -174,6 +202,19 @@ impl VisualForgeStore {
         if new_events.is_empty() {
             return Ok(());
         }
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+        self.append_events_unlocked(project_id, new_events)
+    }
+
+    fn append_events_unlocked(
+        &self,
+        project_id: &str,
+        new_events: &[VisualDuplexEvent],
+    ) -> Result<()> {
+        if new_events.is_empty() {
+            return Ok(());
+        }
         let dir = self.project_dir(project_id)?;
         fs::create_dir_all(&dir)?;
         let path = dir.join("events.json");
@@ -194,7 +235,9 @@ impl VisualForgeStore {
             inbox.events.drain(0..drop_n);
             inbox.read_cursor = inbox.read_cursor.saturating_sub(drop_n);
         }
-        fs::write(&path, serde_json::to_vec_pretty(&inbox)?)?;
+        let tmp = dir.join(format!("events.json.{}.tmp", ulid::Ulid::new()));
+        fs::write(&tmp, serde_json::to_vec_pretty(&inbox)?)?;
+        fs::rename(&tmp, &path)?;
         Ok(())
     }
 
@@ -204,7 +247,10 @@ impl VisualForgeStore {
         unread_only: bool,
         mark_read: bool,
     ) -> Result<Vec<VisualDuplexEvent>> {
-        let path = self.project_dir(project_id)?.join("events.json");
+        let mtx = self.lock_project(project_id)?;
+        let _guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = self.project_dir(project_id)?;
+        let path = dir.join("events.json");
         if !path.is_file() {
             return Ok(Vec::new());
         }
@@ -220,7 +266,9 @@ impl VisualForgeStore {
         };
         if mark_read {
             inbox.read_cursor = inbox.events.len();
-            fs::write(&path, serde_json::to_vec_pretty(&inbox)?)?;
+            let tmp = dir.join(format!("events.json.{}.tmp", ulid::Ulid::new()));
+            fs::write(&tmp, serde_json::to_vec_pretty(&inbox)?)?;
+            fs::rename(&tmp, &path)?;
         }
         Ok(out)
     }

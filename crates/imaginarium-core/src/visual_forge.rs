@@ -794,6 +794,70 @@ fn decode_audio_to_temp_wav(src: &Path, start_s: f64, dur_s: Option<f64>) -> Res
     Ok(tmp_path)
 }
 
+/// Maximum duration (seconds) rendered per Visual Forge clip export to bound disk/CPU/RAM.
+const MAX_VISUAL_CLIP_DURATION_S: f64 = 180.0;
+
+/// RAII cleanup guard ensuring temporary WAV/MP4/WebM render artifacts in `/tmp`
+/// are unlinked on both normal completion and early `?` error returns.
+struct TempFileCleanupGuard(Vec<PathBuf>);
+
+impl TempFileCleanupGuard {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+
+    fn track(&mut self, path: PathBuf) {
+        self.0.push(path);
+    }
+}
+
+impl Drop for TempFileCleanupGuard {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn synthetic_telemetry_frame_at(project_id: &str, t: f64, bpm: f64) -> LiveTelemetryFrame {
+    let bpm = if bpm.is_finite() && bpm >= 40.0 {
+        bpm
+    } else {
+        128.0
+    };
+    let t = if t.is_finite() { t.max(0.0) } else { 0.0 };
+    let beat = t * (bpm / 60.0);
+    let beat_frac = beat.fract() as f32;
+    let kick = (-beat_frac * 5.0).exp();
+    let bass = (0.35 + 0.55 * kick + 0.1 * ((t * 2.0).sin() as f32 * 0.5 + 0.5)).clamp(0.0, 1.0);
+    let mid = (0.30 + 0.35 * ((t * 3.1).sin() as f32 * 0.5 + 0.5)).clamp(0.0, 1.0);
+    let hi = (0.25 + 0.55 * (-((beat * 2.0).fract() as f32) * 6.0).exp()).clamp(0.0, 1.0);
+    let bar_rem = 16.0 - (beat % 16.0);
+    let peak_db = -18.0 + 14.0 * kick;
+    LiveTelemetryFrame {
+        project_id: project_id.to_string(),
+        beat_pos: beat,
+        bpm,
+        master_peak_db: [peak_db, peak_db - 0.3],
+        master_bands_7: [
+            (0.2 + 0.78 * kick).clamp(0.0, 1.0),
+            bass,
+            (bass * 0.65 + mid * 0.35).clamp(0.0, 1.0),
+            mid,
+            (mid * 0.6 + hi * 0.4).clamp(0.0, 1.0),
+            hi,
+            (hi * 0.85).clamp(0.0, 1.0),
+        ],
+        track_envelopes: BTreeMap::new(),
+        synth_probes: BTreeMap::new(),
+        lookahead: Some(LookaheadCue {
+            beats_to_next_section: bar_rem,
+            next_section_energy_delta: if bar_rem < 4.0 { 0.45 } else { 0.0 },
+            upcoming_onsets_ms: vec![((1.0 - beat_frac) * (60_000.0 / bpm as f32)).min(250.0)],
+        }),
+    }
+}
+
 /// Generate lively synthetic rhythmic telemetry when no audio track is linked yet.
 fn build_synthetic_telemetry(
     project_id: &str,
@@ -801,46 +865,16 @@ fn build_synthetic_telemetry(
     duration_s: f64,
     bpm: f64,
 ) -> Vec<LiveTelemetryFrame> {
-    let bpm = if bpm.is_finite() && bpm >= 40.0 {
-        bpm
+    let dur = if duration_s.is_finite() {
+        duration_s.clamp(0.25, MAX_VISUAL_CLIP_DURATION_S)
     } else {
-        128.0
+        8.0
     };
-    let n_frames = ((duration_s.clamp(0.25, 120.0) * fps as f64).round() as usize).max(1);
+    let n_frames = ((dur * fps as f64).round() as usize).max(1);
     let mut out = Vec::with_capacity(n_frames);
     for i in 0..n_frames {
         let t = i as f64 / fps as f64;
-        let beat = t * (bpm / 60.0);
-        let beat_frac = beat.fract() as f32;
-        let kick = (-beat_frac * 5.0).exp();
-        let bass =
-            (0.35 + 0.55 * kick + 0.1 * ((t * 2.0).sin() as f32 * 0.5 + 0.5)).clamp(0.0, 1.0);
-        let mid = (0.30 + 0.35 * ((t * 3.1).sin() as f32 * 0.5 + 0.5)).clamp(0.0, 1.0);
-        let hi = (0.25 + 0.55 * (-((beat * 2.0).fract() as f32) * 6.0).exp()).clamp(0.0, 1.0);
-        let bar_rem = 16.0 - (beat % 16.0);
-        let peak_db = -18.0 + 14.0 * kick;
-        out.push(LiveTelemetryFrame {
-            project_id: project_id.to_string(),
-            beat_pos: beat,
-            bpm,
-            master_peak_db: [peak_db, peak_db - 0.3],
-            master_bands_7: [
-                (0.2 + 0.78 * kick).clamp(0.0, 1.0),
-                bass,
-                (bass * 0.65 + mid * 0.35).clamp(0.0, 1.0),
-                mid,
-                (mid * 0.6 + hi * 0.4).clamp(0.0, 1.0),
-                hi,
-                (hi * 0.85).clamp(0.0, 1.0),
-            ],
-            track_envelopes: BTreeMap::new(),
-            synth_probes: BTreeMap::new(),
-            lookahead: Some(LookaheadCue {
-                beats_to_next_section: bar_rem,
-                next_section_energy_delta: if bar_rem < 4.0 { 0.45 } else { 0.0 },
-                upcoming_onsets_ms: vec![((1.0 - beat_frac) * (60_000.0 / bpm as f32)).min(250.0)],
-            }),
-        });
+        out.push(synthetic_telemetry_frame_at(project_id, t, bpm));
     }
     out
 }
@@ -923,13 +957,12 @@ pub fn visual_capture_frame_to_library(
             .cloned()
             .unwrap_or_else(|| build_synthetic_telemetry(project_id, 24, 1.0, bpm_hint)[0].clone())
     } else {
-        let syn = build_synthetic_telemetry(
-            project_id,
-            proj.target_fps.max(24),
-            f64::from(req.time_sec.max(0.0)) + 0.5,
-            bpm_hint,
-        );
-        syn.last().cloned().unwrap_or_else(|| syn[0].clone())
+        let t = if req.time_sec.is_finite() {
+            f64::from(req.time_sec.max(0.0))
+        } else {
+            0.0
+        };
+        synthetic_telemetry_frame_at(project_id, t, bpm_hint)
     };
 
     let cap = HeadlessVisualRenderer::with_shared(|renderer| {
@@ -1011,7 +1044,7 @@ pub fn visual_render_clip_to_library(
         .as_deref()
         .or(proj.linked_audio_source.as_deref());
 
-    let mut temp_files: Vec<PathBuf> = Vec::new();
+    let mut temp_files = TempFileCleanupGuard::new();
     let (frames, mux_audio_path, audio_source_used) = if let Some(apid) = audio_pid {
         let astore = open_forge_store(cfg)?;
         let aproj = astore
@@ -1020,27 +1053,51 @@ pub fn visual_render_clip_to_library(
         let adir = astore
             .project_dir(apid)
             .map_err(|e| Error::other(e.to_string()))?;
-        let start_b = req.start_beat.unwrap_or(0.0).max(0.0);
+        let start_b = req
+            .start_beat
+            .filter(|b| b.is_finite())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let bpm_at_start = aproj.bpm_at(start_b).clamp(40.0, 300.0);
+        let max_beats = (MAX_VISUAL_CLIP_DURATION_S * bpm_at_start) / 60.0;
         let default_end = audio_project_end_beat(&aproj).max(start_b + 8.0);
-        let end_b = req.end_beat.unwrap_or(default_end).max(start_b + 1.0);
+        let end_b = req
+            .end_beat
+            .filter(|b| b.is_finite())
+            .unwrap_or(default_end)
+            .max(start_b + 1.0)
+            .min(start_b + max_beats);
         let (out, frames) =
             render_project_telemetry_track(&aproj, start_b, end_b, &adir.join("samples"), fps)
                 .map_err(|e| Error::other(format!("render audio project telemetry: {e}")))?;
         let tmp_wav =
             std::env::temp_dir().join(format!("imaginarium_vf_af_{}.wav", ulid::Ulid::new()));
         std::fs::write(&tmp_wav, &out.master_wav)?;
-        temp_files.push(tmp_wav.clone());
+        temp_files.track(tmp_wav.clone());
         (frames, Some(tmp_wav), Some(format!("audio_project:{apid}")))
     } else if let Some(src_str) = audio_src {
         let resolved = resolve_audio_path(src_str, library)?;
-        let dur_opt = req.duration_s.map(|d| d.clamp(0.5, 180.0));
-        let tmp_wav = decode_audio_to_temp_wav(&resolved, req.start_s.max(0.0), dur_opt)?;
-        temp_files.push(tmp_wav.clone());
+        let dur_s = req
+            .duration_s
+            .filter(|d| d.is_finite())
+            .unwrap_or(MAX_VISUAL_CLIP_DURATION_S)
+            .clamp(0.5, MAX_VISUAL_CLIP_DURATION_S);
+        let start_s = if req.start_s.is_finite() {
+            req.start_s.max(0.0)
+        } else {
+            0.0
+        };
+        let tmp_wav = decode_audio_to_temp_wav(&resolved, start_s, Some(dur_s))?;
+        temp_files.track(tmp_wav.clone());
         let frames = extract_telemetry_from_wav(&tmp_wav, fps, bpm_hint)
             .map_err(|e| Error::other(format!("extract wav telemetry: {e}")))?;
         (frames, Some(tmp_wav), Some(src_str.to_string()))
     } else {
-        let dur = req.duration_s.unwrap_or(8.0).clamp(0.5, 120.0);
+        let dur = req
+            .duration_s
+            .filter(|d| d.is_finite())
+            .unwrap_or(8.0)
+            .clamp(0.5, MAX_VISUAL_CLIP_DURATION_S);
         let frames = build_synthetic_telemetry(project_id, fps, dur, bpm_hint);
         (frames, None, None)
     };
@@ -1060,12 +1117,12 @@ pub fn visual_render_clip_to_library(
             ulid::Ulid::new(),
             p.extension()
         ));
-        temp_files.push(tmp_p.clone());
+        temp_files.track(tmp_p.clone());
         pass_outputs.push((p, tmp_p));
     }
 
     let alpha_thresh = req.alpha_luma_threshold.unwrap_or(0.06);
-    let render_res = HeadlessVisualRenderer::with_shared(|renderer| {
+    let stats = HeadlessVisualRenderer::with_shared(|renderer| {
         renderer.render_clip_multipass(
             &proj,
             &frames,
@@ -1077,16 +1134,8 @@ pub fn visual_render_clip_to_library(
             Some(fps),
             alpha_thresh,
         )
-    });
-    let stats = match render_res {
-        Ok(s) => s,
-        Err(e) => {
-            for f in &temp_files {
-                let _ = std::fs::remove_file(f);
-            }
-            return Err(Error::other(format!("visual render_clip_multipass: {e}")));
-        }
-    };
+    })
+    .map_err(|e| Error::other(format!("visual render_clip_multipass: {e}")))?;
 
     let mut primary_export: Option<VisualPassExport> = None;
     let mut extra_pass_exports: BTreeMap<String, VisualPassExport> = BTreeMap::new();
@@ -1149,9 +1198,7 @@ pub fn visual_render_clip_to_library(
             extra_pass_exports.insert(pass.as_str().to_string(), exp);
         }
     }
-    for f in &temp_files {
-        let _ = std::fs::remove_file(f);
-    }
+    drop(temp_files);
 
     let primary = primary_export
         .ok_or_else(|| Error::other("primary visual render pass missing after export"))?;

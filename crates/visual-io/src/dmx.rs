@@ -4,7 +4,10 @@
 //! - **WLED DDP** (Distributed Display Protocol, 100% pure Rust, UDP port `4048` —
 //!   drives ESP32/ESP8266 WLED smart RGB strips directly across the LAN!)
 
+use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use anyhow::{anyhow, Context, Result};
 use artnet_protocol::{ArtCommand, Output, PortAddress};
@@ -164,25 +167,49 @@ pub fn send_artnet_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<L
     })
 }
 
+struct PersistentSacnSender {
+    source: SacnSource,
+    registered_universes: HashSet<u16>,
+}
+
 /// Transmit an ANSI E1.31 sACN universe packet over UDP (default port `5568`).
+/// Reuses a persistent `SacnSource` so per-frame packets never trigger `Drop`-time
+/// E1.31 `Stream_Terminated` teardown broadcasts!
 pub fn send_sacn_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<LightingSendResult> {
+    static SACN_POOL: OnceLock<Mutex<Option<PersistentSacnSender>>> = OnceLock::new();
     let dst = crate::resolve_lan_udp_target(target, Some(5568))?;
     let univ = universe.clamp(1, 63999);
     let mut payload = Vec::with_capacity(1 + channels.len().min(512));
     payload.push(0u8); // ANSI E1.31 DMX start code 0x00
     payload.extend_from_slice(&channels[..channels.len().min(512)]);
 
-    let local_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
-    let mut src = SacnSource::with_ip("Imaginarium Visual Forge Mk2", local_bind)
-        .map_err(|e| anyhow!("init sACN source: {e:?}"))?;
-    src.register_universe(univ)
-        .map_err(|e| anyhow!("register sACN universe {univ}: {e:?}"))?;
-    src.send(&[univ], &payload, Some(100), Some(dst), None)
-        .map_err(|e| anyhow!("send sACN E1.31 packet to '{target}': {e:?}"))?;
+    let mtx = SACN_POOL.get_or_init(|| Mutex::new(None));
+    let mut guard = mtx.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        let local_bind = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+        let source = SacnSource::with_ip("Imaginarium Visual Forge Mk2", local_bind)
+            .map_err(|e| anyhow!("init sACN source: {e:?}"))?;
+        *guard = Some(PersistentSacnSender {
+            source,
+            registered_universes: HashSet::new(),
+        });
+    }
+    let sender = guard.as_mut().expect("initialized above");
+    if !sender.registered_universes.contains(&univ) {
+        sender
+            .source
+            .register_universe(univ)
+            .map_err(|e| anyhow!("register sACN universe {univ}: {e:?}"))?;
+        sender.registered_universes.insert(univ);
+    }
+    sender
+        .source
+        .send(&[univ], &payload, Some(100), Some(dst), None)
+        .map_err(|e| anyhow!("send sACN E1.31 packet to '{dst}': {e:?}"))?;
 
     Ok(LightingSendResult {
         protocol: "sacn".into(),
-        target: target.to_string(),
+        target: dst.to_string(),
         universe: univ,
         bytes_sent: payload.len(),
         channels_written: payload.len().saturating_sub(1),
@@ -193,22 +220,32 @@ pub fn send_sacn_dmx(target: &str, universe: u16, channels: &[u8]) -> Result<Lig
 ///
 /// 10-byte standard DDP header:
 /// - Byte 0: `0x41` (version 1 + PUSH flag so WLED renders immediately!)
-/// - Byte 1: sequence (`0x01`)
+/// - Byte 1: rolling sequence (`1..=15` in low nibble per DDP spec)
 /// - Byte 2: data type `0x01` (RGB 8-bit)
 /// - Byte 3: output ID `0x01` (default WLED strip)
 /// - Bytes 4..8: 32-bit big-endian byte offset (`0`)
-/// - Bytes 8..10: 16-bit big-endian payload length (`rgb_bytes.len()`)
+/// - Bytes 8..10: 16-bit big-endian payload length (`N * 3` RGB triplet-aligned)
 pub fn send_wled_ddp(target: &str, rgb_bytes: &[u8]) -> Result<LightingSendResult> {
+    static DDP_SEQ: AtomicU8 = AtomicU8::new(0);
     let dst = crate::resolve_lan_udp_target(target, Some(4048))?;
-    let payload_len = rgb_bytes.len().min(1440);
+    let aligned_rgb: Vec<u8> = if rgb_bytes.len() < 3 {
+        let mut padded = vec![0u8; 3];
+        padded[..rgb_bytes.len()].copy_from_slice(rgb_bytes);
+        padded
+    } else {
+        let n = (rgb_bytes.len().min(1440) / 3) * 3;
+        rgb_bytes[..n].to_vec()
+    };
+    let payload_len = aligned_rgb.len();
+    let seq = (DDP_SEQ.fetch_add(1, Ordering::Relaxed) % 15) + 1;
     let mut pkt = Vec::with_capacity(10 + payload_len);
     pkt.push(0x41); // V1 | PUSH
-    pkt.push(0x01); // seq
+    pkt.push(seq); // rolling sequence 1..=15
     pkt.push(0x01); // RGB 8-bit
     pkt.push(0x01); // default output device
     pkt.extend_from_slice(&0u32.to_be_bytes());
     pkt.extend_from_slice(&(payload_len as u16).to_be_bytes());
-    pkt.extend_from_slice(&rgb_bytes[..payload_len]);
+    pkt.extend_from_slice(&aligned_rgb);
 
     let bind_addr = if dst.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
     let sock = UdpSocket::bind(bind_addr).context("bind UDP socket for WLED DDP")?;
@@ -289,15 +326,18 @@ pub fn sync_project_dmx_fixtures(
 }
 
 fn write_fixture_rgb(buf: &mut [u8], fx: &DmxFixture, r: u8, g: u8, b: u8) {
-    let base = (fx.start_channel.saturating_sub(1) as usize).min(508);
-    let ch = fx.channel_count.max(3) as usize;
-    if base + 2 < buf.len() {
-        buf[base] = r;
-        buf[base + 1] = g;
-        buf[base + 2] = b;
+    if fx.start_channel == 0 {
+        return;
     }
-    if ch >= 4 && base + 3 < buf.len() {
-        // Optional white / dimmer channel on RGBW fixtures
-        buf[base + 3] = r.min(g).min(b);
+    let base = (fx.start_channel - 1) as usize;
+    if base >= buf.len() {
+        return;
+    }
+    let ch = fx.channel_count.max(3) as usize;
+    let w = r.min(g).min(b);
+    for (offset, val) in [(0usize, r), (1, g), (2, b), (3, w)] {
+        if offset < ch && base + offset < buf.len() {
+            buf[base + offset] = val;
+        }
     }
 }

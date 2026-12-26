@@ -102,6 +102,10 @@ impl VelloOverlayCompositor {
         })
     }
 
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
     /// Returns `true` if `project` has at least one enabled non-empty `VectorOverlay` layer.
     pub fn has_vector_overlays(project: &VisualProject) -> bool {
         project.layers.iter().any(|l| {
@@ -193,10 +197,10 @@ impl VelloOverlayCompositor {
         });
         let _ = device.poll(wgpu::PollType::Wait {
             submission_index: None,
-            timeout: None,
+            timeout: Some(std::time::Duration::from_secs(5)),
         });
-        rx.recv()
-            .map_err(|e| anyhow!("vello map_async channel error: {e}"))?
+        rx.recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|e| anyhow!("vello map_async channel timeout/error: {e}"))?
             .map_err(|e| anyhow!("vello map_async buffer error: {e}"))?;
 
         let data = slice

@@ -47,6 +47,10 @@ pub fn extract_wgsl_manifest(wgsl_source: &str) -> VisualManifest {
         let Ok(default) = parts[3].parse::<f32>() else {
             continue;
         };
+        if !min.is_finite() || !max.is_finite() || !default.is_finite() {
+            seen.remove(name);
+            continue;
+        }
         let (lo, hi) = if min <= max { (min, max) } else { (max, min) };
         let label = parts
             .get(4)

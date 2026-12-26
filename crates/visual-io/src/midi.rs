@@ -103,10 +103,17 @@ pub fn midi_cc_to_visual_command(
     min: f32,
     max: f32,
 ) -> VisualCommand {
+    let lo = if min.is_finite() { min } else { 0.0 };
+    let hi = if max.is_finite() { max } else { 1.0 };
     let norm = (f32::from(cc_value.min(127)) / 127.0).clamp(0.0, 1.0);
-    let mapped = min + (max - min) * norm;
+    let mapped = lo + (hi - lo) * norm;
+    let safe = if mapped.is_finite() {
+        (mapped * 1000.0).round() / 1000.0
+    } else {
+        lo
+    };
     VisualCommand::SetParam {
         path: format!("scene.layer.{layer_id}.uniform.{param_name}"),
-        value: VisualValue::Float((mapped * 1000.0).round() / 1000.0),
+        value: VisualValue::Float(safe),
     }
 }

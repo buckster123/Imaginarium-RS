@@ -42,6 +42,15 @@ impl Default for FrameUniforms {
     }
 }
 
+#[inline]
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() {
+        v
+    } else {
+        fallback
+    }
+}
+
 impl FrameUniforms {
     pub fn from_telemetry(
         time_sec: f32,
@@ -52,14 +61,25 @@ impl FrameUniforms {
         layer: &VisualLayer,
         bound_overrides: &std::collections::BTreeMap<String, f32>,
     ) -> Self {
-        let drop_urgency = visual_core::sample_telemetry_signal(frame, "lookahead.drop_urgency");
-        let energy_delta = frame
-            .lookahead
-            .as_ref()
-            .map(|l| l.next_section_energy_delta)
-            .unwrap_or(0.0);
-        let peak_norm =
-            ((frame.master_peak_db[0].max(frame.master_peak_db[1]) + 60.0) / 60.0).clamp(0.0, 1.0);
+        let drop_urgency = finite_or(
+            visual_core::sample_telemetry_signal(frame, "lookahead.drop_urgency"),
+            0.0,
+        )
+        .clamp(0.0, 1.0);
+        let energy_delta = finite_or(
+            frame
+                .lookahead
+                .as_ref()
+                .map(|l| l.next_section_energy_delta)
+                .unwrap_or(0.0),
+            0.0,
+        )
+        .clamp(-2.0, 2.0);
+        let peak_l = finite_or(frame.master_peak_db[0], -60.0);
+        let peak_r = finite_or(frame.master_peak_db[1], -60.0);
+        let peak_norm = ((peak_l.max(peak_r) + 60.0) / 60.0).clamp(0.0, 1.0);
+        let safe_bands: [f32; 7] =
+            std::array::from_fn(|i| finite_or(frame.master_bands_7[i], 0.0).clamp(0.0, 1.0));
 
         let mut params = [[0.0f32; 4]; 4];
         let layer_uniforms = match &layer.source {
@@ -70,16 +90,18 @@ impl FrameUniforms {
         };
         for (idx, spec) in layer.manifest.params.iter().take(16).enumerate() {
             let path = format!("scene.layer.{}.uniform.{}", layer.id, spec.name);
+            let fallback = finite_or(spec.default, 0.0);
             let val = bound_overrides
                 .get(&path)
                 .copied()
+                .filter(|v| v.is_finite())
                 .or_else(|| {
                     layer_uniforms
                         .and_then(|m| m.get(&spec.name))
                         .and_then(VisualValue::as_f32)
                 })
-                .unwrap_or(spec.default);
-            params[idx / 4][idx % 4] = val;
+                .unwrap_or(fallback);
+            params[idx / 4][idx % 4] = finite_or(val, fallback);
         }
 
         // Extract up to 8 Post-Human synth probe floats (prioritizing SynthAnatomy source_track
@@ -99,7 +121,7 @@ impl FrameUniforms {
                 if k.contains(tid) {
                     for &v in vals {
                         if filled < 8 {
-                            flat_probes[filled] = v.clamp(-2.0, 2.0);
+                            flat_probes[filled] = finite_or(v, 0.0).clamp(-2.0, 2.0);
                             filled += 1;
                         }
                     }
@@ -110,7 +132,7 @@ impl FrameUniforms {
             for vals in frame.synth_probes.values() {
                 for &v in vals {
                     if filled < 8 {
-                        flat_probes[filled] = v.clamp(-2.0, 2.0);
+                        flat_probes[filled] = finite_or(v, 0.0).clamp(-2.0, 2.0);
                         filled += 1;
                     }
                 }
@@ -119,13 +141,13 @@ impl FrameUniforms {
         if filled == 0 {
             // Standalone audio track (Suno/Music3/ACE/WAV): derive rich physics proxies from 7 bands + peak
             flat_probes = [
-                frame.master_bands_7[0],
-                frame.master_bands_7[1],
-                frame.master_bands_7[2],
-                frame.master_bands_7[3],
-                frame.master_bands_7[4],
-                frame.master_bands_7[5],
-                frame.master_bands_7[6],
+                safe_bands[0],
+                safe_bands[1],
+                safe_bands[2],
+                safe_bands[3],
+                safe_bands[4],
+                safe_bands[5],
+                safe_bands[6],
                 peak_norm,
             ];
         }
@@ -146,24 +168,14 @@ impl FrameUniforms {
 
         Self {
             time_beat_bpm_gain: [
-                time_sec,
-                frame.beat_pos as f32,
-                frame.bpm as f32,
-                exposure_gain,
+                finite_or(time_sec, 0.0),
+                finite_or(frame.beat_pos as f32, 0.0),
+                finite_or(frame.bpm as f32, 120.0).clamp(20.0, 400.0),
+                finite_or(exposure_gain, 1.0).clamp(0.0, 1.0),
             ],
             res_lookahead: [width as f32, height as f32, drop_urgency, energy_delta],
-            bands_0_3: [
-                frame.master_bands_7[0],
-                frame.master_bands_7[1],
-                frame.master_bands_7[2],
-                frame.master_bands_7[3],
-            ],
-            bands_4_6_peak: [
-                frame.master_bands_7[4],
-                frame.master_bands_7[5],
-                frame.master_bands_7[6],
-                peak_norm,
-            ],
+            bands_0_3: [safe_bands[0], safe_bands[1], safe_bands[2], safe_bands[3]],
+            bands_4_6_peak: [safe_bands[4], safe_bands[5], safe_bands[6], peak_norm],
             probes,
             params,
         }
@@ -245,7 +257,13 @@ pub fn assemble_wgsl(user_code: &str) -> (String, usize) {
     if user_code.contains("@group(0)") && user_code.contains("@vertex") {
         (user_code.to_string(), 0)
     } else {
-        let offset = STANDARD_WGSL_PRELUDE.lines().count();
+        // Count every `\n` inside `STANDARD_WGSL_PRELUDE` plus the joining `\n` in `format!`
+        // so `naga` line numbers subtract to the exact 1-based user line.
+        let offset = STANDARD_WGSL_PRELUDE
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
         (format!("{STANDARD_WGSL_PRELUDE}\n{user_code}"), offset)
     }
 }

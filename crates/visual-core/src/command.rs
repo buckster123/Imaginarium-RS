@@ -98,10 +98,28 @@ fn check_lock(
     project: &VisualProject,
     actor: Actor,
     path: &str,
+    check_descendants: bool,
     events: &mut Vec<VisualDuplexEvent>,
 ) -> bool {
     if actor == Actor::Human {
         return true;
+    }
+    if check_descendants {
+        let prefix = format!("{path}.");
+        if let Some((sub, _)) = project
+            .locks
+            .iter()
+            .find(|(k, &m)| m == LockMode::HardLock && k.starts_with(&prefix))
+        {
+            events.push(VisualDuplexEvent::LockRejected {
+                at: now_iso(),
+                path: sub.clone(),
+                detail: format!(
+                    "agent container mutation on '{path}' blocked by HardLock descendant '{sub}'"
+                ),
+            });
+            return false;
+        }
     }
     match project.effective_lock(path) {
         LockMode::Unlocked => true,
@@ -121,6 +139,60 @@ fn check_lock(
             });
             false
         }
+    }
+}
+
+fn camera_is_finite(cam: &CameraRig) -> bool {
+    cam.position.iter().all(|v| v.is_finite())
+        && cam.target.iter().all(|v| v.is_finite())
+        && cam.fov_deg.is_finite()
+        && cam.roll_deg.is_finite()
+}
+
+fn layer_is_finite(layer: &VisualLayer) -> bool {
+    if !layer.opacity.is_finite() || !camera_is_finite(&layer.camera) {
+        return false;
+    }
+    if !layer
+        .manifest
+        .params
+        .iter()
+        .all(|p| p.min.is_finite() && p.max.is_finite() && p.default.is_finite())
+    {
+        return false;
+    }
+    match &layer.source {
+        LayerSource::LiveWgsl { uniforms, .. } | LayerSource::BuiltinPreset { uniforms, .. } => {
+            uniforms.values().all(VisualValue::is_finite_value)
+        }
+        LayerSource::IsfShader { inputs, .. } => inputs.values().all(VisualValue::is_finite_value),
+        LayerSource::SynthAnatomy { camera, .. } => camera_is_finite(camera),
+        LayerSource::VectorOverlay { elements } => elements.iter().all(|el| match el {
+            crate::model::VectorNode::Oscilloscope {
+                y_norm,
+                height_norm,
+                stroke_px,
+                ..
+            } => y_norm.is_finite() && height_norm.is_finite() && stroke_px.is_finite(),
+            crate::model::VectorNode::SpectrumBars {
+                y_norm,
+                height_norm,
+                ..
+            } => y_norm.is_finite() && height_norm.is_finite(),
+            crate::model::VectorNode::TextBanner {
+                x_norm,
+                y_norm,
+                size_px,
+                ..
+            } => x_norm.is_finite() && y_norm.is_finite() && size_px.is_finite(),
+            crate::model::VectorNode::RingPulse {
+                cx_norm,
+                cy_norm,
+                radius_norm,
+                ..
+            } => cx_norm.is_finite() && cy_norm.is_finite() && radius_norm.is_finite(),
+        }),
+        LayerSource::MediaFeed { .. } => true,
     }
 }
 
@@ -165,10 +237,11 @@ pub fn apply_visual_command(
 
         VisualCommand::UpsertLayer { layer } => {
             let path = format!("scene.layer.{}", layer.id);
-            if !check_lock(project, actor, &path, &mut events) {
+            if !layer_is_finite(layer) || !check_lock(project, actor, &path, true, &mut events) {
                 false
             } else {
                 let mut l = layer.clone();
+                l.opacity = l.opacity.clamp(0.0, 1.0);
                 if let LayerSource::LiveWgsl { code, .. } = &l.source {
                     if l.manifest.params.is_empty() {
                         l.manifest = extract_wgsl_manifest(code);
@@ -185,7 +258,7 @@ pub fn apply_visual_command(
 
         VisualCommand::RemoveLayer { layer_id } => {
             let path = format!("scene.layer.{layer_id}");
-            if !check_lock(project, actor, &path, &mut events) {
+            if !check_lock(project, actor, &path, true, &mut events) {
                 false
             } else {
                 let before = project.layers.len();
@@ -200,8 +273,15 @@ pub fn apply_visual_command(
             blend_mode,
             enabled,
         } => {
+            if opacity.is_some_and(|op| !op.is_finite()) {
+                return VisualCommandOutcome {
+                    applied: false,
+                    summary: "rejected non-finite layer opacity".into(),
+                    events,
+                };
+            }
             let path = format!("scene.layer.{layer_id}.opacity");
-            if !check_lock(project, actor, &path, &mut events) {
+            if !check_lock(project, actor, &path, false, &mut events) {
                 false
             } else if let Some(l) = project.layers.iter_mut().find(|x| x.id == *layer_id) {
                 if let Some(op) = opacity {
@@ -228,7 +308,7 @@ pub fn apply_visual_command(
         }
 
         VisualCommand::SetParam { path, value } => {
-            if !check_lock(project, actor, path, &mut events) {
+            if !value.is_finite_value() || !check_lock(project, actor, path, false, &mut events) {
                 false
             } else {
                 let ok = apply_param_path(project, path, value);
@@ -251,7 +331,7 @@ pub fn apply_visual_command(
             feedback_taps,
         } => {
             let path = format!("scene.layer.{layer_id}.shader");
-            if !check_lock(project, actor, &path, &mut events) {
+            if !check_lock(project, actor, &path, false, &mut events) {
                 false
             } else {
                 let manifest = extract_wgsl_manifest(code);
@@ -298,7 +378,7 @@ pub fn apply_visual_command(
 
         VisualCommand::LoadIsfShader { layer_id, isf_path } => {
             let path = format!("scene.layer.{layer_id}.shader");
-            if !check_lock(project, actor, &path, &mut events) {
+            if !check_lock(project, actor, &path, false, &mut events) {
                 false
             } else if let Some(l) = project.layers.iter_mut().find(|x| x.id == *layer_id) {
                 l.source = LayerSource::IsfShader {
@@ -326,7 +406,22 @@ pub fn apply_visual_command(
 
         VisualCommand::UpsertBinding { binding } => {
             let path = format!("scene.binding.{}", binding.id);
-            if !check_lock(project, actor, &path, &mut events) {
+            let finite_range = binding.range.0.is_finite()
+                && binding.range.1.is_finite()
+                && match binding.curve {
+                    crate::model::MappingCurve::Linear | crate::model::MappingCurve::Smoothstep => {
+                        true
+                    }
+                    crate::model::MappingCurve::Exp { power } => power.is_finite(),
+                    crate::model::MappingCurve::AttackRelease {
+                        attack_ms,
+                        release_ms,
+                    } => attack_ms.is_finite() && release_ms.is_finite(),
+                };
+            if !finite_range
+                || !check_lock(project, actor, &path, false, &mut events)
+                || !check_lock(project, actor, &binding.target_path, false, &mut events)
+            {
                 false
             } else {
                 if let Some(ex) = project.bindings.iter_mut().find(|b| b.id == binding.id) {
@@ -339,14 +434,28 @@ pub fn apply_visual_command(
         }
 
         VisualCommand::RemoveBinding { binding_id } => {
-            let before = project.bindings.len();
-            project.bindings.retain(|b| b.id != *binding_id);
-            project.bindings.len() != before
+            let target_opt = project
+                .bindings
+                .iter()
+                .find(|b| b.id == *binding_id)
+                .map(|b| b.target_path.clone());
+            let path = format!("scene.binding.{binding_id}");
+            if !check_lock(project, actor, &path, false, &mut events)
+                || target_opt
+                    .as_deref()
+                    .is_some_and(|t| !check_lock(project, actor, t, false, &mut events))
+            {
+                false
+            } else {
+                let before = project.bindings.len();
+                project.bindings.retain(|b| b.id != *binding_id);
+                project.bindings.len() != before
+            }
         }
 
         VisualCommand::SetCamera { layer_id, camera } => {
             let path = format!("scene.layer.{layer_id}.camera");
-            if !check_lock(project, actor, &path, &mut events) {
+            if !camera_is_finite(camera) || !check_lock(project, actor, &path, false, &mut events) {
                 false
             } else if let Some(l) = project.layers.iter_mut().find(|x| x.id == *layer_id) {
                 l.camera = camera.clone();
@@ -357,14 +466,18 @@ pub fn apply_visual_command(
         }
 
         VisualCommand::UpsertMacroCue { cue } => {
-            project.macro_cues.insert(cue.name.clone(), cue.clone());
-            true
+            if !cue.param_targets.values().all(VisualValue::is_finite_value) {
+                false
+            } else {
+                project.macro_cues.insert(cue.name.clone(), cue.clone());
+                true
+            }
         }
 
         VisualCommand::TriggerMacroCue { cue_name } => {
             if let Some(cue) = project.macro_cues.get(cue_name).cloned() {
                 for (p, v) in &cue.param_targets {
-                    if check_lock(project, actor, p, &mut events) {
+                    if check_lock(project, actor, p, false, &mut events) {
                         let _ = apply_param_path(project, p, v);
                     }
                 }
@@ -417,6 +530,9 @@ pub fn apply_visual_command(
 
 /// Apply a canonical parameter path (`scene.layer.<id>.uniform.<name>` or `scene.layer.<id>.opacity`).
 pub fn apply_param_path(project: &mut VisualProject, path: &str, value: &VisualValue) -> bool {
+    if !value.is_finite_value() {
+        return false;
+    }
     let parts: Vec<&str> = path.split('.').collect();
     if parts.len() >= 4 && parts[0] == "scene" && parts[1] == "layer" {
         let lid = parts[2];
