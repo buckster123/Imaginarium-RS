@@ -940,8 +940,23 @@ fn default_paid_burst() -> u32 {
 impl Config {
     /// Load config from disk (or defaults), resolve paths, ensure layout.
     pub fn load() -> Result<Self> {
-        let config_path = paths::config_path()?;
-        let data_home = paths::data_home()?;
+        Self::load_with_overrides(None, None)
+    }
+
+    /// Load config with optional explicit `--config` / `--data-home` overrides
+    /// (avoiding multi-threaded `std::env::set_var` UB inside `#[tokio::main]`).
+    pub fn load_with_overrides(
+        config_override: Option<&Path>,
+        data_home_override: Option<&Path>,
+    ) -> Result<Self> {
+        let config_path = match config_override {
+            Some(p) => p.to_path_buf(),
+            None => paths::config_path()?,
+        };
+        let data_home = match data_home_override {
+            Some(p) => p.to_path_buf(),
+            None => paths::data_home()?,
+        };
         Self::load_from(&config_path, data_home)
     }
 
@@ -963,8 +978,22 @@ impl Config {
 
     /// Write default config if missing; return path.
     pub fn init_file() -> Result<PathBuf> {
-        let path = paths::config_path()?;
-        let data_home = paths::data_home()?;
+        Self::init_file_with_overrides(None, None)
+    }
+
+    /// Write default config with optional explicit `--config` / `--data-home` overrides.
+    pub fn init_file_with_overrides(
+        config_override: Option<&Path>,
+        data_home_override: Option<&Path>,
+    ) -> Result<PathBuf> {
+        let path = match config_override {
+            Some(p) => p.to_path_buf(),
+            None => paths::config_path()?,
+        };
+        let data_home = match data_home_override {
+            Some(p) => p.to_path_buf(),
+            None => paths::data_home()?,
+        };
         ensure_layout(&data_home)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

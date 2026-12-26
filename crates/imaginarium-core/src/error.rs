@@ -76,6 +76,24 @@ impl Error {
         Self::Other(msg.into())
     }
 
+    /// Stable machine-readable `error_type` slug returned by HTTP and MCP error envelopes.
+    pub fn error_type_slug(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "config",
+            Self::InvalidMode(_) => "invalid_mode",
+            Self::Forbidden(_) => "forbidden",
+            Self::SpendLimit(_) => "spend_limit",
+            Self::RateLimit { .. } => "rate_limit",
+            Self::MissingCredential(_) => "missing_credential",
+            Self::Upstream { .. } | Self::UpstreamTransport(_) => "upstream",
+            Self::JobNotFound(_) | Self::AssetNotFound(_) => "not_found",
+            Self::Io(_) => "io",
+            Self::Db(_) => "database",
+            Self::Serde(_) => "parse",
+            Self::Other(_) => "internal",
+        }
+    }
+
     /// True for transient transport hiccups or HTTP 429/502/503/504 during status polling.
     pub fn is_transient_poll(&self) -> bool {
         matches!(

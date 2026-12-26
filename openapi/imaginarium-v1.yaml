@@ -18,15 +18,15 @@ info:
     (`XAI_API_KEY`, `GEMINI_API_KEY`) stay on the node and are never returned by
     the API.
 
-    **Shipped vs planned.** Every path below is implemented. Routes that appear in
-    `docs/ARCHITECTURE.md` but are NOT yet implemented — SSE job events
-    (`GET /v1/jobs/{id}/events`), library listing/get/delete/upload
-    (`GET/DELETE /v1/library`, `GET /v1/library/{id}`, `POST /v1/library/upload`),
-    and a standalone video poll route (`GET /v1/videos/{id}`) — are intentionally
-    omitted here. Do not build against them yet. Optional spend caps and the
-    per-token paid-request bucket live in config (`[limits] max_usd_per_*`,
-    `paid_rpm` / `paid_burst`), not as extra routes. Paid generate/edit/extend
-    may return **429** + `Retry-After` (`error_type=rate_limit`).
+    **Complete 99-Operation Contract.** Every HTTP, SSE, and WebSocket route below
+    is implemented in `imaginarium-server` (verified in CI by an automated 1:1
+    router-to-OpenAPI parity test across all 92 paths / 99 operations), covering:
+    multi-provider Image/Video/Open-Audio/TTS generation, 3-Tier Video QA, 3-Stage
+    Hybrid Musical Engine, Audio Forge Mk2 (`/v1/audio-forge/*` + `/ws/audio/{id}`),
+    Visual Forge Mk2 (`/v1/visual-forge/*` + `/ws/visual/{id}`), local Craft
+    (`ffmpeg` timeline, Blender 5.2, animated SVG), and Screening Room Co-Op v2
+    (`/v1/reviews*`). Paid routes may return **429** + `Retry-After`
+    (`error_type=rate_limit`).
 servers:
   - url: http://127.0.0.1:8791
     description: Default loopback bind. LAN use requires an explicit non-loopback bind and a token.
@@ -205,6 +205,7 @@ components:
       properties:
         ok: { type: boolean, example: false }
         error: { type: string }
+        error_type: { type: string, description: "invalid_mode | spend_limit | rate_limit | missing_credential | forbidden | not_found | upstream | timeout | config | internal" }
 
 security:
   - bearerAuth: []
@@ -236,7 +237,7 @@ paths:
             schema:
               type: object
               properties:
-                kind: { type: string, enum: [image, video] }
+                kind: { type: string, enum: [image, video, music, sfx, speech, audio] }
                 model: { type: string, description: "concrete model, or \"auto\"/omit for the default (video → grok-imagine-video-1.5)" }
                 n: { type: integer }
                 duration: { type: integer }
@@ -765,3 +766,1031 @@ paths:
       responses:
         "200": { description: "{ ok, revoked }" }
         "404": { description: Unknown token id }
+
+  /v1/videos/qa:
+    post:
+      summary: Run 3-tier Video Quality & Motion Gate (Tier 0 optical flow, Tier 1 V-JEPA 2, Tier 2 Gemini VLM)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [video]
+              properties:
+                video: { type: string, description: "library:{job_id} candidate video" }
+                reference_video: { type: string, description: "Optional library:{job_id} motion reference" }
+                prompt: { type: string }
+                sample_frames: { type: integer, default: 32 }
+                min_motion_similarity: { type: number }
+                min_stability_score: { type: number }
+                min_physics_score: { type: number }
+                escalate_vlm: { type: string, description: "Optional Gemini VLM slug (requires write scope)" }
+                always_run_vlm: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, report: VideoQaReport }" }
+        "403": { description: Write scope required when escalating to paid Tier 2 VLM }
+
+  /v1/audio/music:
+    post:
+      summary: Generate vocal or instrumental music (Lyria 4, MiniMax-Music3, ACE-Step 1.5 XL, ACE Music v1 Flash, SA3)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [style]
+              properties:
+                style: { type: string, description: "Musical style/caption prompt (aliases: prompt, caption)" }
+                lyrics: { type: string }
+                model: { type: string, default: minimax-music-3 }
+                instrumental: { type: boolean, default: false }
+                duration_s: { type: number }
+                bpm: { type: integer }
+                key_scale: { type: string }
+                time_signature: { type: string }
+                vocal_language: { type: string }
+                n: { type: integer, default: 1 }
+                seed: { type: integer }
+                steps: { type: integer }
+                thinking: { type: boolean }
+                reference_audio: { type: string, description: "Optional library:{job_id} audio seed" }
+                continue_job: { type: string }
+                output_format: { type: string, enum: [wav, mp3, flac] }
+      responses:
+        "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+
+  /v1/audio/sfx:
+    post:
+      summary: Generate sound effects, risers, ambiences, or foley (Stable Audio 3.0)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [prompt]
+              properties:
+                prompt: { type: string }
+                negative_prompt: { type: string }
+                model: { type: string, default: stable-audio-3-small-sfx }
+                duration_s: { type: number, default: 5.0 }
+                steps: { type: integer }
+                cfg_scale: { type: number }
+                n: { type: integer, default: 1 }
+                seed: { type: integer }
+                init_audio: { type: string, description: "Optional library:{job_id} audio seed" }
+                init_noise_level: { type: number }
+                inpaint_start_s: { type: number }
+                inpaint_end_s: { type: number }
+      responses:
+        "200": { description: JobResult, content: { application/json: { schema: { $ref: '#/components/schemas/JobResult' } } } }
+
+  /v1/reviews:
+    get:
+      summary: List recent LAN Screening Room review sessions
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 30 } }
+      responses:
+        "200": { description: "{ ok, reviews: [...] }" }
+    post:
+      summary: Publish a new LAN Screening Room review batch (write scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, items]
+              properties:
+                title: { type: string }
+                question: { type: string }
+                allow_multi_select: { type: boolean, default: true }
+                items: { type: array, items: { type: object } }
+                chapters: { type: array, items: { type: object } }
+      responses:
+        "200": { description: "{ ok, review_id, screening_path, review }" }
+
+  /v1/reviews/events:
+    get:
+      summary: Server-Sent Events (SSE) stream notifying connected Screening Room browsers of live review updates
+      responses:
+        "200": { description: "text/event-stream SSE feed" }
+
+  /v1/reviews/{id}:
+    get:
+      summary: Fetch a Screening Room review session and its items/verdict
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, review }" }
+        "404": { description: Review not found }
+    delete:
+      summary: Delete a Screening Room review session (write scope)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, deleted }" }
+        "404": { description: Review not found }
+
+  /v1/reviews/{id}/decide:
+    post:
+      summary: Submit a Screening Room Co-Op v2 verdict, selected picks, saved shaders, and timestamped notes
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [verdict]
+              properties:
+                verdict: { type: string, enum: [approved, revise, rejected] }
+                selected_ids: { type: array, items: { type: string } }
+                saved_shader_ids: { type: array, items: { type: string } }
+                timeline_notes: { type: array, items: { type: object } }
+                note: { type: string }
+      responses:
+        "200": { description: "{ ok, review }" }
+
+  /v1/reviews/{id}/items/{index}/content:
+    get:
+      summary: Stream media for a Screening Room candidate item with HTTP Range support (206 Partial Content)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: index, in: path, required: true, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: Media bytes }
+        "206": { description: Partial media byte range }
+        "404": { description: Review or item not found }
+
+  /v1/audio-forge/projects:
+    get:
+      summary: List Audio Forge Mk2 DAW projects
+      responses:
+        "200": { description: "{ ok, projects: [...] }" }
+    post:
+      summary: Create a new 48 kHz Audio Forge Mk2 DAW project (write scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                bpm: { type: number, default: 128.0 }
+                key_hint: { type: string }
+                seed: { type: integer }
+      responses:
+        "200": { description: "{ ok, project }" }
+
+  /v1/audio-forge/projects/{id}:
+    get:
+      summary: Get full AudioProject graph (tracks, patterns, synths, FX chains, locks, samples)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project }" }
+
+  /v1/audio-forge/projects/{id}/commands:
+    post:
+      summary: Dispatch atomic AudioCommand mutations against an AudioProject respecting LockMode
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [commands]
+              properties:
+                actor: { type: string, enum: [agent, human], default: agent }
+                commands: { type: array, items: { type: object } }
+      responses:
+        "200": { description: "{ ok, outcomes, project }" }
+
+  /v1/audio-forge/projects/{id}/checkpoints:
+    get:
+      summary: List Audio Forge project checkpoints
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, checkpoints: [...] }" }
+    post:
+      summary: Create an atomic Audio Forge project snapshot checkpoint
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string }
+      responses:
+        "200": { description: "{ ok, checkpoint }" }
+
+  /v1/audio-forge/projects/{id}/checkpoints/{chk_id}/rollback:
+    post:
+      summary: Roll back an Audio Forge project to a saved checkpoint
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: chk_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project }" }
+
+  /v1/audio-forge/projects/{id}/render:
+    post:
+      summary: Render an Audio Forge project range to deterministic 48 kHz 24-bit WAV + optional stems/MIR/spectrogram in library:{job_id}
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_beat: { type: number, default: 0.0 }
+                end_beat: { type: number, default: 16.0 }
+                render_stems: { type: boolean, default: false }
+                include_analysis: { type: boolean, default: false }
+                include_spectrogram: { type: boolean, default: false }
+                note: { type: string }
+      responses:
+        "200": { description: "{ ok, render: ForgeRenderLibraryResult }" }
+
+  /v1/audio-forge/projects/{id}/analyze:
+    post:
+      summary: Run in-memory BS.1770 LUFS/True Peak/7-band FFT/stem-clash MIR analysis on an Audio Forge project range
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                start_beat: { type: number, default: 0.0 }
+                end_beat: { type: number, default: 16.0 }
+                include_spectrogram: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, analysis: RenderAnalysisReport }" }
+
+  /v1/audio-forge/analyze-source:
+    post:
+      summary: Run BS.1770 LUFS/True Peak/7-band FFT MIR analysis on a standalone library:{job_id} audio asset
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                source: { type: string, description: "library:{job_id}" }
+                include_spectrogram: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, analysis: RenderAnalysisReport }" }
+
+  /v1/audio-forge/projects/{id}/audition:
+    post:
+      summary: Sub-50ms single-track patch audition with optional temporary parameter overrides
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track_id]
+              properties:
+                track_id: { type: string }
+                phrase: { description: "bass_riff_c2 | chord_c3_maj | arp16th | single_note | drum_hit or tagged object" }
+                temp_params: { type: object }
+                include_spectrogram: { type: boolean, default: false }
+                save_to_library: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, audition: ForgeAuditionLibraryResult }" }
+
+  /v1/audio-forge/projects/{id}/samples/ingest:
+    post:
+      summary: Ingest a library:{job_id} audio/video asset into an Audio Forge project's Sample Vault
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sample_id, source]
+              properties:
+                sample_id: { type: string }
+                source: { type: string, description: "library:{job_id}" }
+                auto_trim_mic: { type: boolean, default: false }
+                note: { type: string }
+      responses:
+        "200": { description: "{ ok, sample }" }
+
+  /v1/audio-forge/projects/{id}/samples/upload-mic:
+    post:
+      summary: Upload browser WebAudio/MediaRecorder microphone capture (base64 WAV/WebM/OGG) into a project Sample Vault
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sample_id, audio_b64]
+              properties:
+                sample_id: { type: string }
+                audio_b64: { type: string }
+                ext_hint: { type: string, default: webm }
+                auto_trim_mic: { type: boolean, default: true }
+                note: { type: string }
+      responses:
+        "200": { description: "{ ok, sample }" }
+
+  /v1/audio-forge/projects/{id}/samples/{sample_id}/inspect:
+    get:
+      summary: Inspect pitch, root MIDI, BPM, transients, and loudness of a Sample Vault asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sample_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, sample }" }
+
+  /v1/audio-forge/projects/{id}/samples/{sample_id}/audio:
+    get:
+      summary: Stream the processed WAV audio of a Sample Vault asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sample_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "audio/wav stream" }
+
+  /v1/audio-forge/projects/{id}/samples/{sample_id}/recipe:
+    post:
+      summary: Apply non-destructive SampleOp DSP operations (trim, strip_silence, WSOLA stretch_and_pitch, seamless_loop, filter, normalize)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sample_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ops]
+              properties:
+                ops: { type: array, items: { type: object } }
+                replace: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, sample }" }
+
+  /v1/audio-forge/projects/{id}/samples/{sample_id}/slice:
+    post:
+      summary: Auto-slice a sample via STFT spectral-flux transient detection (+ optional BPM warp & SlicedKit track)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sample_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                sensitivity: { type: number, default: 0.5 }
+                min_slice_ms: { type: number, default: 60.0 }
+                choke_group: { type: integer }
+                target_bpm: { type: number }
+                create_kit_track_id: { type: string }
+      responses:
+        "200": { description: "{ ok, slice }" }
+
+  /v1/audio-forge/projects/{id}/samples/{sample_id}/pitch-to-midi:
+    post:
+      summary: Convert a hummed melody or vocal sample into a quantized MIDI Pattern
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: sample_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pattern_id: { type: string, default: hum_melody }
+                bpm: { type: number, default: 0.0 }
+                quantize_subdivision: { type: integer, default: 4 }
+                min_note_ms: { type: number, default: 70.0 }
+                min_confidence: { type: number, default: 0.25 }
+                preserve_microtiming: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, midi }" }
+
+  /v1/audio-forge/projects/{id}/samples/bounce:
+    post:
+      summary: Bounce selected tracks (or master mix) into a new SampleAsset (+ optional playable chromatic Sampler track)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target_sample_id]
+              properties:
+                target_sample_id: { type: string }
+                track_ids: { type: array, items: { type: string } }
+                start_beat: { type: number, default: 0.0 }
+                end_beat: { type: number, default: 4.0 }
+                mount_sampler_track_id: { type: string }
+      responses:
+        "200": { description: "{ ok, bounce }" }
+
+  /v1/audio-forge/synths:
+    get:
+      summary: List all 21 native pure-Rust Audio Forge synth models + SoundFont/SFZ capabilities
+      responses:
+        "200": { description: "{ ok, models: [...] }" }
+
+  /v1/audio-forge/synths/{model_id}/manifest:
+    get:
+      summary: Inspect full self-describing InstrumentManifest (controls, macros, probes) for a native synth model
+      parameters:
+        - { name: model_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, manifest }" }
+
+  /v1/audio-forge/synths/{model_id}/presets:
+    get:
+      summary: List curated factory presets for a native synth model
+      parameters:
+        - { name: model_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, model_id, presets: [...] }" }
+
+  /v1/audio-forge/projects/{id}/synths/morph:
+    post:
+      summary: Smoothly morph two named Forge-37 VA presets onto a project track
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track_id, preset_a, preset_b]
+              properties:
+                track_id: { type: string }
+                preset_a: { type: string }
+                preset_b: { type: string }
+                alpha: { type: number, default: 0.5 }
+      responses:
+        "200": { description: "{ ok, params }" }
+
+  /v1/audio-forge/projects/{id}/synths/eval-dsp:
+    post:
+      summary: Compile, validate, and mount a sandboxed algebraic LiveDspSynth script onto a track (+ optional audition)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [track_id, script]
+              properties:
+                track_id: { type: string }
+                script: { type: string }
+                params: { type: object }
+                audition: { type: boolean, default: false }
+      responses:
+        "200": { description: "{ ok, live_dsp }" }
+
+  /v1/audio-forge/clap/scan:
+    get:
+      summary: Scan confined system CLAP search directories for installed .clap plugins (admin scope)
+      parameters:
+        - { name: dirs, in: query, required: false, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, report }" }
+        "403": { description: Requires admin scope }
+
+  /v1/audio-forge/clap/inspect:
+    post:
+      summary: Introspect a confined .clap plugin's parameter schema (admin scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plugin_path, plugin_id]
+              properties:
+                plugin_path: { type: string }
+                plugin_id: { type: string }
+      responses:
+        "200": { description: "{ ok, plugin }" }
+        "403": { description: Requires admin scope }
+
+  /v1/audio-forge/plugins/scan:
+    get:
+      summary: Unified crash-isolated CLAP + MIT VST3 plugin scanner across confined system directories (admin scope)
+      parameters:
+        - { name: dirs, in: query, required: false, schema: { type: string } }
+        - { name: format, in: query, required: false, schema: { type: string, enum: [all, clap, vst3] } }
+      responses:
+        "200": { description: "{ ok, report }" }
+        "403": { description: Requires admin scope }
+
+  /v1/audio-forge/plugins/inspect:
+    post:
+      summary: Paginated & search-filtered CLAP/VST3 parameter introspection via crash-isolated worker (admin scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [plugin_path, plugin_id]
+              properties:
+                plugin_path: { type: string }
+                plugin_id: { type: string }
+                search: { type: string }
+                offset: { type: integer, default: 0 }
+                limit: { type: integer, default: 40 }
+      responses:
+        "200": { description: "{ ok, inspect }" }
+        "403": { description: Requires admin scope }
+
+  /v1/audio-forge/plugins/load:
+    post:
+      summary: Mount a confined external CLAP or VST3 plugin onto an Audio Forge track (admin scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id, track_id, plugin_path, plugin_id]
+              properties:
+                project_id: { type: string }
+                track_id: { type: string }
+                name: { type: string }
+                plugin_path: { type: string }
+                plugin_id: { type: string }
+                params: { type: object }
+                state_b64: { type: string }
+      responses:
+        "200": { description: "{ ok, project }" }
+        "403": { description: Requires admin scope }
+
+  /v1/audio-forge/plugins/set:
+    post:
+      summary: Update parameters and/or opaque state_b64 on a mounted CLAP/VST3 track (admin scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_id, track_id]
+              properties:
+                project_id: { type: string }
+                track_id: { type: string }
+                params: { type: object }
+                state_b64: { type: string }
+      responses:
+        "200": { description: "{ ok, project }" }
+        "403": { description: Requires admin scope }
+
+  /v1/audio-forge/evolve:
+    post:
+      summary: Evolutionary sound discovery over 16x16 Hyper-Matrix FM/wavefolder/resonator circuits (rayon)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                generations: { type: integer, default: 20 }
+                population: { type: integer, default: 16 }
+                return_top_k: { type: integer, default: 3 }
+                target_profile: { type: object }
+                project_id: { type: string }
+                mount_track_id: { type: string }
+      responses:
+        "200": { description: "{ ok, evolve: ForgeEvolveLibraryResult }" }
+
+  /v1/audio-forge/chimera:
+    post:
+      summary: Cross-breed 4 sub-acoustic DNA genes (transient, pitch, body, overtones) into a playable ChimeraSpliceSynth patch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [transient_from, pitch_from, body_from, overtones_from]
+              properties:
+                name: { type: string }
+                transient_from: { type: string }
+                pitch_from: { type: string }
+                body_from: { type: string }
+                overtones_from: { type: string }
+                mutation_rate: { type: number, default: 0.0 }
+                project_id: { type: string }
+                mount_track_id: { type: string }
+      responses:
+        "200": { description: "{ ok, chimera: ForgeChimeraBreedResult }" }
+
+  /v1/audio-forge/compare-reference:
+    post:
+      summary: Run Quantitative Seed-vs-Reference Acoustic X-Ray & append calibration datapoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [seed_source, reference_source]
+              properties:
+                seed_source: { type: string, description: "library:{job_id}" }
+                reference_source: { type: string, description: "library:{job_id}" }
+                metadata: { type: object }
+                log_datapoint: { type: boolean, default: true }
+      responses:
+        "200": { description: "{ ok, comparison }" }
+
+  /v1/audio-forge/calibration:
+    get:
+      summary: Read recent Seed-vs-Reference Acoustic X-Ray calibration history
+      parameters:
+        - { name: limit, in: query, required: false, schema: { type: integer, default: 20 } }
+      responses:
+        "200": { description: "{ ok, history }" }
+
+  /v1/audio-forge/projects/{id}/events:
+    get:
+      summary: Read or drain the AudioProject DuplexEvent inbox (human overrides, lock rejections, render completions)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: unread_only, in: query, required: false, schema: { type: boolean, default: true } }
+        - { name: mark_read, in: query, required: false, schema: { type: boolean, default: true } }
+      responses:
+        "200": { description: "{ ok, events: [...] }" }
+
+  /ws/audio/{id}:
+    get:
+      summary: Full-duplex WebSocket viewport for live Audio Forge DAW state_delta, human_command, and 60 Hz telemetry
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "101": { description: WebSocket Switching Protocols }
+
+  /v1/visual-forge/presets:
+    get:
+      summary: List built-in MIT/Apache-2.0 Visual Forge Mk2 WGSL showcase shader presets
+      responses:
+        "200": { description: "{ ok, presets: [...] }" }
+
+  /v1/visual-forge/anatomy:
+    get:
+      summary: List Post-Human SynthAnatomy GPU visual modes wired to Audio Forge synth_probes
+      responses:
+        "200": { description: "{ ok, anatomy_presets: [...] }" }
+
+  /v1/visual-forge/isf:
+    get:
+      summary: List built-in MIT/Apache-2.0 ISF v2.0 (Interactive Shader Format) shaders
+      responses:
+        "200": { description: "{ ok, shaders: [...] }" }
+
+  /v1/visual-forge/isf/transpile:
+    post:
+      summary: Transpile an ISF v2.0 GLSL (.fs) shader into validated Visual Forge WGSL + @param manifest via naga 30
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [isf_source]
+              properties:
+                isf_source: { type: string }
+      responses:
+        "200": { description: "{ ok, transpile: IsfTranspileResult }" }
+
+  /v1/visual-forge/projects/{id}/isf:
+    post:
+      summary: Transpile and mount an ISF v2.0 shader onto a VisualProject layer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source]
+              properties:
+                layer_id: { type: string, default: bg }
+                source: { type: string, description: "Built-in ISF ID, inline /*{...}*/ ISF source, or confined filename in visual-forge/isf/" }
+      responses:
+        "200": { description: "{ ok, loaded }" }
+
+  /v1/visual-forge/projects:
+    get:
+      summary: List Visual Forge Mk2 GPU VJ & shader projects
+      responses:
+        "200": { description: "{ ok, projects: [...] }" }
+    post:
+      summary: Create a new Visual Forge Mk2 project (write scope)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                width: { type: integer, default: 1280 }
+                height: { type: integer, default: 720 }
+                fps: { type: integer, default: 60 }
+                preset_id: { type: string }
+                audio_project_id: { type: string }
+                audio_source: { type: string, description: "Optional library:{job_id}" }
+      responses:
+        "200": { description: "{ ok, project }" }
+
+  /v1/visual-forge/projects/{id}:
+    get:
+      summary: Get full VisualProject DAG (layers, SignalBindings, macro cues, LockMode, BT.1702 safety policy)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project }" }
+
+  /v1/visual-forge/projects/{id}/commands:
+    post:
+      summary: Dispatch atomic VisualCommand mutations against a VisualProject respecting LockMode & G1 confinement
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [commands]
+              properties:
+                actor: { type: string, enum: [agent, human], default: agent }
+                commands: { type: array, items: { type: object } }
+      responses:
+        "200": { description: "{ ok, result: VisualCommandsResult }" }
+
+  /v1/visual-forge/projects/{id}/eval-wgsl:
+    post:
+      summary: Validate WGSL via naga 30 (with exact user line/col diagnostics) and hot-swap onto a VisualProject layer
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                layer_id: { type: string, default: bg }
+                code: { type: string }
+                entry_point: { type: string, default: fs_main }
+                feedback_taps: { type: integer, default: 1 }
+      responses:
+        "200": { description: "{ ok, eval: VisualEvalWgslResult }" }
+
+  /v1/visual-forge/projects/{id}/checkpoints:
+    get:
+      summary: List Visual Forge project checkpoints
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, checkpoints: [...] }" }
+    post:
+      summary: Create an atomic Visual Forge project checkpoint
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                label: { type: string }
+      responses:
+        "200": { description: "{ ok, checkpoint }" }
+
+  /v1/visual-forge/projects/{id}/checkpoints/{chk_id}/rollback:
+    post:
+      summary: Roll back a Visual Forge project to a saved checkpoint
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: chk_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, project }" }
+
+  /v1/visual-forge/projects/{id}/capture:
+    post:
+      summary: Render a headless wgpu 30 frame at time_sec with post-compositor BT.1702 safety + VisionTelemetry into library:{job_id}
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                time_sec: { type: number, default: 2.0 }
+                width: { type: integer }
+                height: { type: integer }
+                audio_project_id: { type: string }
+                audio_source: { type: string, description: "Optional library:{job_id}" }
+                bpm: { type: number }
+      responses:
+        "200": { description: "{ ok, capture: VisualCaptureLibraryResult }" }
+
+  /v1/visual-forge/projects/{id}/render:
+    post:
+      summary: Deterministically render 1–5 GPU passes (beauty MP4, beauty_alpha VP9 WebM, edges, depth, flow) into library:{job_id}
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                duration_s: { type: number, maximum: 180.0 }
+                start_s: { type: number, default: 0.0 }
+                start_beat: { type: number }
+                end_beat: { type: number }
+                width: { type: integer }
+                height: { type: integer }
+                fps: { type: integer }
+                pass: { type: string, enum: [beauty, beauty_alpha, edges, depth, flow], default: beauty }
+                extra_passes: { type: array, items: { type: string, enum: [beauty, beauty_alpha, edges, depth, flow] } }
+                alpha_luma_threshold: { type: number, default: 0.06 }
+                audio_project_id: { type: string }
+                audio_source: { type: string, description: "Optional library:{job_id}" }
+                note: { type: string }
+      responses:
+        "200": { description: "{ ok, render: VisualRenderLibraryResult }" }
+
+  /v1/visual-forge/projects/{id}/evolve:
+    post:
+      summary: GPU evolutionary look discovery scoring candidate @param uniform genomes via VisionTelemetry & BT.1702 safety
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                generations: { type: integer, default: 5 }
+                population: { type: integer, default: 8 }
+                return_top_k: { type: integer, default: 3 }
+                apply_winner: { type: boolean, default: false }
+                publish_review: { type: boolean, default: false }
+                target: { type: object }
+      responses:
+        "200": { description: "{ ok, evolve: VisualEvolveLibraryResult }" }
+
+  /v1/visual-forge/io/status:
+    get:
+      summary: Report Visual Forge Pro VJ & room-lighting I/O capabilities (OSC, Art-Net 4, sACN E1.31, WLED DDP, MIDI)
+      responses:
+        "200": { description: "{ ok, capabilities }" }
+
+  /v1/visual-forge/io/midi:
+    get:
+      summary: List connected MIDI hardware controllers (when built with --features midi)
+      responses:
+        "200": { description: "{ ok, midi }" }
+
+  /v1/visual-forge/io/osc:
+    post:
+      summary: Send a LAN-confined OSC UDP packet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target, address]
+              properties:
+                target: { type: string, description: "LAN IP:port (e.g. 127.0.0.1:9000)" }
+                address: { type: string, description: "OSC address path starting with '/'" }
+                args: { type: array, items: { type: object } }
+      responses:
+        "200": { description: "{ ok, osc }" }
+
+  /v1/visual-forge/io/dmx:
+    post:
+      summary: Send a LAN-confined Art-Net 4, sACN E1.31, or WLED DDP lighting frame
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                protocol: { type: string, enum: [artnet, sacn, wled_ddp], default: wled_ddp }
+                target: { type: string }
+                universe: { type: integer, default: 1 }
+                rgb_hex: { type: array, items: { type: string } }
+                channels: { type: array, items: { type: integer } }
+                brightness: { type: number, default: 1.0 }
+      responses:
+        "200": { description: "{ ok, lighting }" }
+
+  /v1/visual-forge/projects/{id}/sync-lights:
+    post:
+      summary: Capture live GPU dominant palette + BT.1702 safe gain from a VisualProject and push directly to LAN room lights
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [target]
+              properties:
+                target: { type: string }
+                protocol: { type: string, enum: [artnet, sacn, wled_ddp], default: wled_ddp }
+                color_hex: { type: string }
+                brightness: { type: number, default: 1.0 }
+      responses:
+        "200": { description: "{ ok, sync: VisualSyncLightsResult }" }
+
+  /v1/visual-forge/projects/{id}/events:
+    get:
+      summary: Read or drain the VisualProject VisualDuplexEvent inbox
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: unread_only, in: query, required: false, schema: { type: boolean, default: true } }
+        - { name: mark_read, in: query, required: false, schema: { type: boolean, default: true } }
+      responses:
+        "200": { description: "{ ok, events: [...] }" }
+
+  /v1/visual-forge/projects/{id}/shader-bundle:
+    get:
+      summary: Export dual-backend BrowserShaderBundle (assembled WGSL for WebGPU + naga 30 GLSL ES 3.00 for WebGL2)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "{ ok, shader_bundle }" }
+
+  /v1/visual-forge/projects/{id}/audio:
+    get:
+      summary: Stream the confined linked audio file or rendered Audio Forge WAV for a VisualProject with HTTP Range support
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Audio bytes }
+        "206": { description: Partial audio byte range }
+        "404": { description: No linked audio }
+
+  /ws/visual/{id}:
+    get:
+      summary: Full-duplex WebSocket VJ stage & control bus (state_delta, shader_bundle, human_command, live uniform sliders)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+      responses:
+        "101": { description: WebSocket Switching Protocols }

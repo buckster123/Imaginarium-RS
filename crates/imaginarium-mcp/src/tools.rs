@@ -20,15 +20,16 @@ pub fn all_tool_schemas() -> Vec<Value> {
         ),
         tool(
             "imaginarium_estimate",
-            "Estimate approximate USD cost before spending. kind=image|video.",
+            "Estimate approximate USD cost before spending across image, video, music, sfx, or speech models ($0 free preflight).",
             json!({
                 "type": "object",
                 "properties": {
-                    "kind": { "type": "string", "enum": ["image", "video"] },
-                    "model": { "type": "string", "description": "Model id or alias (xAI: image, quality, 2.0, video, 1.5, 1.5-lite · Google: nb3/nano-banana, nb-2.1, nb-lite, nb-pro, omni)" },
-                    "n": { "type": "integer", "description": "Image count" },
-                    "duration": { "type": "integer", "description": "Video seconds" },
-                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k", "8k", "360p", "480p", "720p", "1080p"], "description": "Image (1k/2k/4k/8k on nb3) or Video (360p/480p/720p/1080p/4k; video omitted → 720p)." }
+                    "kind": { "type": "string", "enum": ["image", "video", "music", "sfx", "speech", "audio"] },
+                    "model": { "type": "string", "description": "Model id or alias (xAI: image, quality, 2.0, video, 1.5, 1.5-lite, grok-tts · Google: nb3, nb-2.1, nb-lite, nb-pro, omni, lyria-4, gemini-tts · fal.ai/Open: h3-max, h3-lipsync, h3-turbo, h3-omni, wan-vace-14b, ltx-2.5, music3, acestep-xl, sa3-sfx, local-tts)" },
+                    "n": { "type": "integer", "description": "Batch count (images/tracks/clips)" },
+                    "duration": { "type": "integer", "description": "Duration in seconds (video/music/sfx)" },
+                    "chars": { "type": "integer", "description": "Character count for speech/TTS estimation (default 500)" },
+                    "resolution": { "type": "string", "enum": ["1k", "1.5k", "2k", "4k", "8k", "360p", "480p", "720p", "768p", "1080p"], "description": "Image (1k/2k/4k/8k) or Video (360p..4k; video omitted -> 720p)." }
                 },
                 "required": ["kind"]
             }),

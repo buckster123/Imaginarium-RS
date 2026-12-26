@@ -527,6 +527,19 @@ impl ProviderRouter {
         let job = store
             .get(job_id)?
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        // Terminal rows and local craft/blender/svg jobs resolve straight from SQLite
+        // without requiring any upstream cloud API keys (`MCP-07`, `MCP-10`).
+        if matches!(
+            job.status,
+            crate::types::JobStatus::Done
+                | crate::types::JobStatus::Failed
+                | crate::types::JobStatus::Expired
+                | crate::types::JobStatus::Cancelled
+        ) || matches!(job.mode, crate::types::JobMode::CraftExport)
+            || job.upstream_request_id.is_none()
+        {
+            return Ok(job);
+        }
         let provider = ModelId::parse(&job.model)
             .map(ModelId::provider)
             .unwrap_or(ProviderId::Xai);
@@ -544,6 +557,43 @@ impl ProviderRouter {
         let job = store
             .get(job_id)?
             .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+        if matches!(
+            job.status,
+            crate::types::JobStatus::Done
+                | crate::types::JobStatus::Failed
+                | crate::types::JobStatus::Expired
+                | crate::types::JobStatus::Cancelled
+        ) {
+            return Ok(job);
+        }
+        // Local async CraftExport jobs (`craft_video` / `craft_blender` with `wait=false`)
+        // advance in SQLite via background local worker tasks — poll SQLite directly
+        // without touching any cloud provider (`MCP-07`, `MCP-10`).
+        if matches!(job.mode, crate::types::JobMode::CraftExport)
+            || job.upstream_request_id.is_none()
+        {
+            let timeout = std::time::Duration::from_secs(self.cfg.poll.timeout_s.max(30));
+            let deadline = tokio::time::Instant::now() + timeout;
+            let mut latest = job;
+            loop {
+                if matches!(
+                    latest.status,
+                    crate::types::JobStatus::Done
+                        | crate::types::JobStatus::Failed
+                        | crate::types::JobStatus::Expired
+                        | crate::types::JobStatus::Cancelled
+                ) {
+                    return Ok(latest);
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    return Ok(latest);
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                latest = store
+                    .get(job_id)?
+                    .ok_or_else(|| Error::JobNotFound(job_id.to_string()))?;
+            }
+        }
         let provider = ModelId::parse(&job.model)
             .map(ModelId::provider)
             .unwrap_or(ProviderId::Xai);

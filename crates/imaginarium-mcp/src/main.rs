@@ -14,6 +14,6 @@ async fn main() -> Result<()> {
         .init();
 
     let args: Vec<String> = std::env::args().collect();
-    let proxy = imaginarium_mcp::proxy_from_args(&args);
-    imaginarium_mcp::run(proxy).await
+    let opts = imaginarium_mcp::parse_mcp_cli_args(&args);
+    imaginarium_mcp::run_with_options(opts).await
 }
