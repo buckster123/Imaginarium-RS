@@ -69,8 +69,40 @@ Because `FastH3-Omni-NVFP4-QAD` is only `65 GB` (~2–3 min pull on EU 5 Gbps LA
 - **Submit with `--no-wait` + resilient polling:** Check `status in ("done", "succeeded", "completed")` so long Blackwell AutoTuner passes never trip client HTTP timeouts.
 - **Fail fast on HTTP `4xx` (`curl rc=22`):** Never retry `400 Bad Request` in a tunnel-reconnect loop (only retry transport errors like `rc=7`, `rc=52`, `rc=56`, `rc=28`).
 - **Kill only the server PID file (`/run/studio/h3-omni.pid`):** Never run `pkill -f "vllm serve"` over SSH (it matches your own SSH command string and exits `255`).
-- **Pre-validate every reference audio clip** to `[2.0, 15.0]s` (and clip duration to `4–15s`) before renting the GPU, and keep `req_dur` tightly matched to `slice_dur` (within `±0.25s`) so `FastH3` never stretches internal breath pauses!
-- **Run 1-second 50 Hz `H1/H2` audio-envelope cross-correlation QC BEFORE tearing down Vast.ai** (script in `timeline-cookbook.md`) so any internal pause-stretch clip gets re-rolled while the GPU is still warm.
+- **Pre-validate every reference audio clip** to `[2.0, 15.0]s` (and clip duration to `4–15s`) before renting the GPU, and **slice `<Audio 1>` to the exact `5 + 17k` `vLLM-Omni` window duration** (`frames = 5 + ceil((req_dur_s * 24 - 5) / 17) * 17` → `frames / 24.0` s; see table in Section 1d below!) so `FastH3` never stretches internal breath pauses (`r_all / r_h2 = 0.96–0.993` vs `0.42` when mismatched)!
+- **Run 1-second 50 Hz `H1/H2` audio-envelope cross-correlation QC BEFORE tearing down Vast.ai** (`r >= 0.90` gate) so any pause-stretch or closed-mouth foley-override clip gets re-rolled in ~3 min while the GPU is still warm.
+
+---
+
+## 1d. Dual-`96 GB` Blackwell Split-Lane Anthology Architecture & `5 + 17k` Audio-Window Lock
+
+Battle-tested across the 59-shot (`9m 48.8s`) `16:9` *LOSS = NaN: THE LATENT TRILOGY* run on a `2× RTX PRO 6000 Blackwell WS (2× 95.06 GiB)` Vast.ai rig (`vLLM-Omni 0.34.0`):
+
+### 1. Exact `5 + 17k` `vLLM-Omni` Audio-Slice Lookup Table (Eliminates Mid-Clip Breath-Pause Drift!)
+`vLLM-Omni` rounds integer `duration` (`req_dur_s`) UP to `frames = 5 + ceil((req_dur_s * 24 - 5) / 17) * 17`. If your `<Audio 1>` WAV is shorter than `frames / 24.0` (e.g., slicing `12.33s` for a `13s` request that generates `328f = 13.667s`), H3 stretches internal vocal pauses and `H2` lip-sync drifts by `0.4–0.9s` (`r_h2 ~ 0.42`). **Always slice `<Audio 1>` from the master track at `[slot_start_s, slot_start_s + exact_window_s]`** (`<= 14.95s`), then trim `in_s: 0.0, out_s: slot_dur_s` in `craft_video`:
+
+| Requested `--duration` | Snapped `5 + 17k` Frames | Exact `<Audio 1>` Slice Duration (`frames / 24.0`) |
+|---|---|---|
+| `4s` | `107f` (`k=6`) | **`4.4583s`** |
+| `5s` | `124f` (`k=7`) | **`5.1667s`** |
+| `6s` | `141f` (`k=8`) | **`5.8750s`** |
+| `7s` | `175f` (`k=10`) | **`7.2917s`** |
+| `8s` | `192f` (`k=11`) | **`8.0000s`** |
+| `9s` | `226f` (`k=13`) | **`9.4167s`** |
+| `10s` | `243f` (`k=14`) | **`10.1250s`** |
+| `11s` | `277f` (`k=16`) | **`11.5417s`** |
+| `12s` | `294f` (`k=17`) | **`12.2500s`** |
+| `13s` | `328f` (`k=19`) | **`13.6667s`** |
+| `14s` | `345f` (`k=20`) | **`14.3750s`** |
+
+### 2. Dual-Blackwell Split-Lane Topology & Hot-Swap Work-Stealing
+- **`FastH3-Omni-NVFP4-QAD` is `--task-type ref2va` ONLY:** Even though the HF repo contains a `transformer/` folder alongside `transformer_ref/`, `vLLM-Omni 0.34.0` aborts startup on `--task-type fl2va` with `RuntimeError: FastH3 Omni requires --task-type ref2va`.
+- **Base `MiniMaxAI/MiniMax-H3 --task-type fl2va` needs `--enable-cpu-offload` on `96 GB` Blackwell:** Unquantized BF16 `MiniMax-H3` (`FL2VA` DiT + 50-layer Qwen3-VL + VAEs) allocates `95.08 GiB` at startup — missing a `95.06 GiB` RTX PRO 6000 WS by `48 MiB` without `--enable-cpu-offload`! Use `default_steps = 12` (`--vae-parallel-mode tile --vae-use-tiling`) for ~5–8 min/clip `FL2VA` and `Video-Forge` chains.
+- **Optimal Dual-GPU Orchestration (`:8813` + `:8823`):**
+  1. Boot **GPU 0 (`:8000 → :8813`)** on 8-step `FastH3-Omni-NVFP4-QAD --task-type ref2va` (processes `Ref2VA` forward `Ep 1 → Ep 3`) and **GPU 1 (`:8001 → :8823`)** on 12-step Base `MiniMax-H3 --task-type fl2va --enable-cpu-offload` (processes `Video-Forge` chains + `FL2VA` morphs).
+  2. As soon as either lane finishes early, hot-swap **only** that GPU's PID (`/run/studio/h3_gpu1.pid`) to double-team the remaining queue **backwards (`Ep 3 → Ep 1`)** using atomic `"IN_FLIGHT"` slot markers in `render_progress.json` so both workers meet cleanly in the middle with zero duplicate renders!
+  3. During Screening Room review, park GPU 0 on warm `FL2VA` and GPU 1 on warm `FastH3 Ref2VA` so any timestamped vocal or morph reroll lands in 3–6 minutes; verify **both `instance_id` AND `label`** before calling `DELETE /api/v0/instances/<id>/` so sibling Vast instances on the same account are never touched.
+- **Open-Mouth Anchor & `<Video 1>` Close-Up Discipline:** Always attach an **open-mouth / open-beak vocal expression plate** + direct lens eye contact on short high-energy vocal shots (closed-mouth plates + downward-gaze cues next to loud FX plates can cause H3 to synthesize environment foley instead of copying `<Audio 1>`, dropping `r` to `0.10–0.39`). Reserve `<Video 1>` Blender `motion_guide` (`~2×` slower, can soften `H2` sync on subtle vocals) for wide/full-body choreography shots; keep medium-close singing shots pure image+audio `Ref2VA`.
 
 ---
 
@@ -124,6 +156,6 @@ When assembling lip-sync clips on a master song timeline in `craft_video`:
 
 ## 5. Pure-Rust `Video-Forge` & `vLLM-Omni 0.34+` Superpowers (`imaginarium_video_forge`)
 
-- **H3 `.safetensors` LoRA Surgeon & Composer (`{IMAGINARIUM_HOME}/loras/`):** Inspect all `208` canonical MiniMax H3 targets (`blocks.0..=49` + `token_refiner.blocks.0..=1` × `{attn.qkv_proj, attn.out_proj, mlp.fc1, mlp.fc2}`), export block-pruned LoRAs (`late_mlp_refiner`, `motion_peak_34_37`, `mid_style_12_32`, `attn_only`, `mlp_only`) in pure Rust (`BF16`/`F16`/`F32` RTNE), compose multiple LoRAs via alpha-normalized rank concatenation (`lora_compose`), and pass `loras: [{name, filename, scale}]` to `imaginarium_video_generate` (note: dynamic PEFT LoRAs and `timeline_guides` require Base H3 `quality="lossless"`, not distilled 8-step `FastH3`).
-- **`vLLM-Omni 0.34+` Continuation, Guides & Audio Lock:** Pass `guide_files` + signed `timeline_guides` (`frame_index: -22` pins 22 frames before clip end with nested `{image|video|audio: {upload_index}}`), `continue_from: "library:<prior_job_id>"` (`22f` VRAM latent tail carry), `audio_mode: "lock_source"` (locks uploaded soundtrack at clean timestep `1.0`), and `sigma_preset` (`t2v_balanced_7`, `i2v_surreal_7`, etc.).
+- **H3 `.safetensors` LoRA Surgeon & Composer (`{IMAGINARIUM_HOME}/loras/`):** Inspect all `208` canonical MiniMax H3 targets (`blocks.0..=49` + `token_refiner.blocks.0..=1` × `{attn.qkv_proj, attn.out_proj, mlp.fc1, mlp.fc2}`), export block-pruned LoRAs (`late_mlp_refiner`, `motion_peak_34_37`, `mid_style_12_32`, `attn_only`, `mlp_only`) in pure Rust (`BF16`/`F16`/`F32` RTNE), and compose multiple LoRAs via alpha-normalized rank concatenation (`lora_compose`). **Field truths:** (1) Community 768p H3 LoRAs (`Anim2D`, `Bismuth`, `Claymation`) are `attn`-only (`blocks.0..=49` `attn.{qkv_proj,out_proj}`, rank 12, zero `mlp`/refiner tensors — always run `lora_inspect` first and use `motion_peak_34_37`, `mid_style_12_32`, `attn_only`, or explicit `selection` ranges rather than `late_mlp_refiner`); (2) `vLLM-Omni 0.34.0` (`minimax_h3/npu/lora.py:52`) currently whitelists only `_NATIVE_FILENAME = "minimax_h3_t2va_flashgen_4step_v1.0_768p_bf16.safetensors"` on HTTP `-F lora=...` (rejecting arbitrary filenames with HTTP 500 unless offline-merged or adapted).
+- **`vLLM-Omni 0.34+` Continuation, Guides, `task="t2va"` Seam Routing & Audio Lock:** Pass `guide_files` + signed `timeline_guides` (`frame_index: -22` pins 22 frames before clip end with nested `{image|video|audio: {upload_index}}`), `continue_from: "library:<prior_job_id>"` (`22f` VRAM latent tail carry), `audio_mode: "lock_source"` (locks uploaded soundtrack at clean timestep `1.0`), and `sigma_preset` (`t2v_max_surreal_6`, `t2v_balanced_7`, `t2v_safest_8`, `i2v_surreal_7`, `i2v_safe_surreal_8`). Note that `vLLM-Omni 0.34.0` requires `extra_params.task = "t2va"` (auto-selected by `MinimaxOmniClient::select_task`) whenever `seam_edit` or video-only `timeline_guides` runs on the `--task-type fl2va` partition with zero image conditions.
 - **Multi-Clip `[S_i] ⇄ [B_k]` Chain & Non-Cascading Selective Rerolls:** Create persistent projects (`action: "project_create"`) with 4 seam-bridging strategies (`endpoint_fl2va`, `continue_from_chain`, `timeline_guide_clips`, `latent_mask_seam`), run SQLite-cached Gemini `FFLF` auto-prompting (`project_autoprompt`), publish to LAN Screening Room (`project_publish_review`), and ingest `TimelineNote` timestamps (`project_reroll`) — rerolling `source:i` marks adjacent bridges `DirtyRepair` (`editable_tail=0, editable_head=0`) so repairs **never cascade** into clean neighbor clips!

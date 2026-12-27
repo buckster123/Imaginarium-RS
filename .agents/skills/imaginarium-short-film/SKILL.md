@@ -16,7 +16,7 @@ description: >-
 This runbook powers **both talking/lip-synced character cinema AND narrated / surreal / 2.5D–3D short films** — from 30–90s social transmissions for X/YouTube Shorts to 2–5 minute character shorts, motion comics, and mind-melting latent-space ("good slop") cinema.
 
 > **Companion references:**
-> - Base tools, 33-model / 52-tool matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
+> - Base tools, 33-model / 53-tool matrix & `VideoTimeline` v1.1: **`imaginarium`** skill
 > - **Audio Forge Mk2** pure-Rust film scoring, sound design &amp; Mastering v2 (`$0`): [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & `character_manifest.json`: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
 > - MiniMax H3 Lip-Sync / `Ref2VA` / Vast.ai batching: [`imaginarium/references/minimax-h3-and-self-hosted.md`](../imaginarium/references/minimax-h3-and-self-hosted.md)
@@ -85,8 +85,9 @@ Stage 0: Concept, Mode & Aspect Ratio (9:16 Shorts · 1:1 square · 16:9 YT · 2
 - Run `imaginarium_image_decompose({ image: "library:<plate_id>" })` → `#0` (clean inpainted BG) + `#1..#N` (transparent RGBA cutouts).
 - Either pass directly into **`imaginarium_craft_blender(preset: "parallax_3d", source_job_id: "library:<decomp_id>", camera_move: "push_in", particles: "dust")`** (`$0` true 3D camera + DoF + 3D particles!) OR composite in `craft_video` (`still` `#0` + `image_overlays` `#1..#N` with `x_end`/`y_end` drift).
 
-### Surreal Latent-Space / Blender V2V Chains
-- Render a local `$0` Blender `motion_guide` (`<= 8.4s`, `engine: "workbench"`, sequentially!) and restyle it pixel-for-pixel via `imaginarium_video_edit(model: "video", ...)`, OR chain impossible Grok `1.5` `image→last_frame` morphs via `imaginarium_extract_frame(position: "last")`.
+### Surreal Latent-Space / Slopcore / `Video-Forge` & Blender V2V Chains
+- Render a local `$0` Blender `motion_guide` (`<= 8.4s`, `engine: "workbench"`, sequentially!) and restyle it pixel-for-pixel via `imaginarium_video_edit(model: "video", ...)`, chain impossible Grok `1.5` `image→last_frame` morphs via `imaginarium_extract_frame(position: "last")`, OR drive multi-clip self-hosted H3 `Video-Forge` (`imaginarium_video_forge`) `endpoint_fl2va` / `continue_from_chain` (`22f` VRAM latent carry, `sigma_preset: "i2v_surreal_7"` / `"t2v_max_surreal_6"`) hyper-morph sequences layered with `Visual Forge Mk2` `beauty_alpha.webm` shaders and transparent VP9 `craft_svg` overlays!
+- When reusing pre-recorded dialogue/vocals via `<Audio 1>: fully_copy` on self-hosted `vLLM-Omni`, always slice `<Audio 1>` to the exact `5 + 17k` window (`(5 + ceil((req_dur * 24 - 5) / 17) * 17) / 24.0` s) and trim `out_s = slot_dur_s` (`in_s = 0.0`) in `craft_video` so internal pauses never stretch.
 - Finish with a `$0` Blender `emblem_3d` brushed-metal logo outro (`source_job_id: "library:<nb3_transparent_logo>"`).
 
 ---
