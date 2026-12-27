@@ -397,7 +397,13 @@ impl MinimaxOmniClient {
         Ok(h)
     }
 
-    /// Auto-select the `MiniMaxAI/MiniMax-H3` DiT task partition from attached inputs.
+    /// Auto-select the `MiniMaxAI/MiniMax-H3` `extra_params.task` mode from attached inputs.
+    ///
+    /// Note (`vLLM-Omni 0.34+` `encoder_processing.py:611-616`): `extra_params.task = "fl2va"`
+    /// asserts `"fl2va requires image conditions only"` and rejects video-only `seam_edit`
+    /// (`source_video` + noise masks) or video-only `timeline_guides` with HTTP 400 when zero
+    /// image conditions are present. Both `"t2va"` and `"fl2va"` execute on the `--task-type fl2va`
+    /// DiT server partition, so return `"fl2va"` strictly when at least one image anchor/guide is attached.
     pub fn select_task(req: &VideoGenerateRequest) -> &'static str {
         if !req.reference_images.is_empty()
             || !req.reference_videos.is_empty()
@@ -406,10 +412,7 @@ impl MinimaxOmniClient {
             "ref2va"
         } else if req.image.is_some()
             || req.last_frame.is_some()
-            || req
-                .h3_omni
-                .as_ref()
-                .is_some_and(|o| o.seam_edit.is_some() || !o.guide_files.is_empty())
+            || req.timeline_guides.iter().any(|g| g.image.is_some())
         {
             "fl2va"
         } else {
@@ -2829,5 +2832,65 @@ non_diegetic_music: N/A";
         assert_eq!(id, "FastVideo/FastH3-Omni-NVFP4-QAD");
         assert_eq!(MinimaxOmniClient::effective_steps(&id, 40), 8);
         assert_eq!(parse_first_model_id(&json!({"data": []})), None);
+    }
+
+    #[test]
+    fn select_task_routes_video_only_seam_edit_and_video_guides_to_t2va() {
+        use crate::types::{H3LatentSeamEdit, H3OmniOptions, TimelineGuide};
+
+        // 1. Keyframe image / last_frame => fl2va
+        let req_fl = VideoGenerateRequest {
+            image: Some(MediaRef::Path {
+                path: "/tmp/a.png".into(),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(MinimaxOmniClient::select_task(&req_fl), "fl2va");
+
+        // 2. Image-bearing timeline_guides => fl2va
+        let req_img_guide = VideoGenerateRequest {
+            timeline_guides: vec![TimelineGuide::image(0, 0)],
+            ..Default::default()
+        };
+        assert_eq!(MinimaxOmniClient::select_task(&req_img_guide), "fl2va");
+
+        // 3. Video-only timeline_guides (`TimelineGuideClips` bridge) => t2va (avoids vLLM-Omni 0.34 HTTP 400!)
+        let req_vid_guide = VideoGenerateRequest {
+            timeline_guides: vec![
+                TimelineGuide::video_audio(0, 0, None),
+                TimelineGuide::video_audio(-22, 1, None),
+            ],
+            h3_omni: Some(H3OmniOptions {
+                guide_files: vec![
+                    MediaRef::Path {
+                        path: "/tmp/tail.mp4".into(),
+                    },
+                    MediaRef::Path {
+                        path: "/tmp/head.mp4".into(),
+                    },
+                ],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(MinimaxOmniClient::select_task(&req_vid_guide), "t2va");
+
+        // 4. LatentMaskSeam (`seam_edit` with `source_video` and 0 images) => t2va
+        let req_seam = VideoGenerateRequest {
+            h3_omni: Some(H3OmniOptions {
+                seam_edit: Some(H3LatentSeamEdit {
+                    source_video: MediaRef::Path {
+                        path: "/tmp/seam.mp4".into(),
+                    },
+                    source_audio: None,
+                    seam_mask_spec: None,
+                    custom_video_noise_mask: None,
+                    custom_audio_noise_mask: None,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(MinimaxOmniClient::select_task(&req_seam), "t2va");
     }
 }

@@ -588,17 +588,46 @@ pub fn trim_h3_loop_output_mp4(
 
 /// Curated MiniMax H3 video/audio shift & 21-knot sigma curve presets (`custom_sigmas.py`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum H3SigmaPreset {
     /// `"T2V - Max Surreal (shift 6, denoise 0.75)"` (`shift_video = 6.0`, `shift_audio = 3.0`).
+    #[serde(
+        rename = "t2v_max_surreal_6",
+        alias = "t2v_max_surreal6",
+        alias = "t2v-max-surreal-6",
+        alias = "t2v_max_surreal"
+    )]
     T2vMaxSurreal6,
     /// `"T2V - Balanced (shift 7, denoise 0.80)"` (`shift_video = 7.0`, `shift_audio = 3.0`, default).
+    #[serde(
+        rename = "t2v_balanced_7",
+        alias = "t2v_balanced7",
+        alias = "t2v-balanced-7",
+        alias = "t2v_balanced"
+    )]
     T2vBalanced7,
     /// `"T2V - Safest (shift 8, denoise 0.85)"` (`shift_video = 8.0`, `shift_audio = 3.0`).
+    #[serde(
+        rename = "t2v_safest_8",
+        alias = "t2v_safest8",
+        alias = "t2v-safest-8",
+        alias = "t2v_safest"
+    )]
     T2vSafest8,
     /// `"I2V - Surreal (shift 7, 1.0 anchor)"` (`shift_video = 7.0`, `shift_audio = 3.0`).
+    #[serde(
+        rename = "i2v_surreal_7",
+        alias = "i2v_surreal7",
+        alias = "i2v-surreal-7",
+        alias = "i2v_surreal"
+    )]
     I2vSurreal7,
     /// `"I2V - Safe Surreal (shift 8, 1.0 anchor)"` (`shift_video = 8.0`, `shift_audio = 3.0`).
+    #[serde(
+        rename = "i2v_safe_surreal_8",
+        alias = "i2v_safe_surreal8",
+        alias = "i2v-safe-surreal-8",
+        alias = "i2v_safe_surreal"
+    )]
     I2vSafeSurreal8,
 }
 
@@ -1136,5 +1165,38 @@ mod tests {
         assert_eq!(masks.video_noise_mask[21][0][0], 0.0);
         // Middle free gap must be 1.0
         assert_eq!(masks.video_noise_mask[11][0][0], 1.0);
+    }
+
+    #[test]
+    fn sigma_preset_serde_matches_mcp_openapi_slugs_and_accepts_legacy_compact_aliases() {
+        let cases = [
+            (
+                H3SigmaPreset::T2vMaxSurreal6,
+                "t2v_max_surreal_6",
+                "t2v_max_surreal6",
+            ),
+            (
+                H3SigmaPreset::T2vBalanced7,
+                "t2v_balanced_7",
+                "t2v_balanced7",
+            ),
+            (H3SigmaPreset::T2vSafest8, "t2v_safest_8", "t2v_safest8"),
+            (H3SigmaPreset::I2vSurreal7, "i2v_surreal_7", "i2v_surreal7"),
+            (
+                H3SigmaPreset::I2vSafeSurreal8,
+                "i2v_safe_surreal_8",
+                "i2v_safe_surreal8",
+            ),
+        ];
+        for (variant, canonical, legacy) in cases {
+            let encoded = serde_json::to_string(&variant).unwrap();
+            assert_eq!(encoded, format!("\"{canonical}\""));
+            let from_canon: H3SigmaPreset = serde_json::from_str(&encoded).unwrap();
+            assert_eq!(from_canon, variant);
+            let from_legacy: H3SigmaPreset =
+                serde_json::from_str(&format!("\"{legacy}\"")).unwrap();
+            assert_eq!(from_legacy, variant);
+            assert_eq!(H3SigmaPreset::parse(canonical).unwrap(), variant);
+        }
     }
 }

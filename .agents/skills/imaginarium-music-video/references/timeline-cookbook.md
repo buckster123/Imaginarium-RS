@@ -167,9 +167,19 @@ subprocess.run(
 )
 ```
 
-### 5b. 1-Second 50 Hz `H1/H2` Audio-Envelope Lip-Sync QC (Run Before Destroying Vast.ai!)
+### 5b. Exact `5 + 17k` `vLLM-Omni` Audio-Slice Helper & 50 Hz `H1/H2` Lip-Sync QC (Run Before Destroying Vast.ai!)
 
-When self-hosting `FastH3-Omni` with `<Audio 1>: fully_copy`, check that BOTH the first half (`H1`) and second half (`H2`) of every singing clip align to the master vocal slice within `±0.08s` (catches internal breath-pause stretches before tearing down the GPU):
+**Prevent breath-pause stretch BEFORE rendering:** `vLLM-Omni` snaps integer `--duration` (`req_dur_s`) up to `5 + 17k` frames. Always slice `<Audio 1>` (`fully_copy`) to `vllm_h3_exact_window_s(req_dur_s)` (`<= 14.95s`) from `slot_start_s` on the master track, then trim `in_s: 0.0, out_s: slot_dur_s` in `craft_video` (note: in `ffmpeg` `xstack` contact sheets, always write row offsets as `h0+h0`, never `h0*2`!):
+
+```python
+import math
+
+def vllm_h3_exact_window_s(req_dur_s: int) -> float:
+    frames = 5 + math.ceil((req_dur_s * 24 - 5) / 17) * 17
+    return min(14.95, round(frames / 24.0, 4))
+```
+
+When self-hosting `FastH3-Omni` with `<Audio 1>: fully_copy`, check that BOTH the first half (`H1`) and second half (`H2`) of every singing clip align to the master vocal slice (`r >= 0.90` zero-lag gate catches internal breath-pause stretches or closed-mouth foley overrides before tearing down the GPU):
 
 ```python
 import subprocess, numpy as np

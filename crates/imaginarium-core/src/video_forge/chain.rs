@@ -1291,7 +1291,7 @@ pub fn ingest_screening_verdict_for_project(
 /// Render all dirty `source:i` and `bridge:k` slots in a [`VideoForgeProject`], saving progress
 /// after each clip and optionally assembling the zero-drift master MP4 via `craft_video`.
 pub async fn render_video_forge_project(
-    cfg: &Config,
+    _cfg: &Config,
     router: &ProviderRouter,
     job_store: &JobStore,
     library: &Library,
@@ -1326,30 +1326,28 @@ pub async fn render_video_forge_project(
         let image = src_snapshot
             .anchor_media
             .as_deref()
-            .map(|p| MediaRef::Path {
-                path: p.to_string(),
-            });
+            .map(|p| resolve_chain_media_ref(p, &library.root))
+            .transpose()?;
         let last_frame = src_snapshot
             .last_frame_media
             .as_deref()
-            .map(|p| MediaRef::Path {
-                path: p.to_string(),
-            });
+            .map(|p| resolve_chain_media_ref(p, &library.root))
+            .transpose()?;
         let ref_imgs: Vec<MediaRef> = src_snapshot
             .reference_images
             .iter()
-            .map(|p| MediaRef::Path { path: p.clone() })
-            .collect();
+            .map(|p| resolve_chain_media_ref(p, &library.root))
+            .collect::<Result<Vec<_>>>()?;
         let ref_vids: Vec<MediaRef> = src_snapshot
             .reference_videos
             .iter()
-            .map(|p| MediaRef::Path { path: p.clone() })
-            .collect();
+            .map(|p| resolve_chain_media_ref(p, &library.root))
+            .collect::<Result<Vec<_>>>()?;
         let mut ref_auds: Vec<AudioReference> = src_snapshot
             .reference_audios
             .iter()
-            .map(|p| AudioReference::Media(MediaRef::Path { path: p.clone() }))
-            .collect();
+            .map(|p| resolve_chain_audio_ref(p, &library.root))
+            .collect::<Result<Vec<_>>>()?;
 
         // Auto-slice time-aligned 40 Hz stem when master song is attached and audio_mode == LockSource
         if ref_auds.is_empty() && project.audio_mode == Some(H3AudioMode::LockSource) {
@@ -1638,8 +1636,7 @@ pub async fn render_video_forge_project(
     // 3. Optionally assemble zero-drift master cut via `craft_video` (`craft-segcache` reuses all untouched takes!)
     let (timeline, slot_spans) = build_master_video_timeline(&project)?;
     let assembled_master_job_id = if assemble_master {
-        let cache_dir = crate::paths::cache_root(&cfg.data_home);
-        let master_job = render_timeline(library, job_store, &cache_dir, &timeline, None)?;
+        let master_job = render_timeline(library, job_store, &library.root, &timeline, None)?;
         let mid = master_job.job_id.0;
         project.assembled_master_job_id = Some(mid.clone());
         project.updated_at = Utc::now();
@@ -1656,6 +1653,38 @@ pub async fn render_video_forge_project(
         assembled_master_job_id,
         slot_spans,
     })
+}
+
+fn resolve_chain_media_ref(raw: &str, library_root: &Path) -> Result<MediaRef> {
+    let trimmed = raw.trim();
+    if let Some((job_id, idx)) = parse_library_ref(trimmed) {
+        let path = resolve_job_asset(library_root, &job_id, idx).ok_or_else(|| {
+            Error::JobNotFound(format!(
+                "Video-Forge library asset not found: {job_id}#{idx}"
+            ))
+        })?;
+        return Ok(MediaRef::Path {
+            path: path.to_string_lossy().into_owned(),
+        });
+    }
+    if trimmed.starts_with("library:") {
+        return Err(Error::invalid_mode(format!(
+            "invalid library reference in Video-Forge project: '{trimmed}'"
+        )));
+    }
+    Ok(MediaRef::from_user_input(trimmed))
+}
+
+fn resolve_chain_audio_ref(raw: &str, library_root: &Path) -> Result<AudioReference> {
+    let trimmed = raw.trim();
+    if AudioReference::looks_like_media(trimmed) {
+        Ok(AudioReference::Media(resolve_chain_media_ref(
+            trimmed,
+            library_root,
+        )?))
+    } else {
+        Ok(AudioReference::VoiceId(trimmed.to_string()))
+    }
 }
 
 fn build_bridge_seam_mask_spec(
@@ -1956,5 +1985,35 @@ mod tests {
             "01JSONGMASTER0000000000000"
         );
         assert_eq!(tl.music.as_ref().unwrap().in_s, 12.0);
+    }
+
+    #[test]
+    fn resolve_chain_media_ref_expands_library_refs_and_rejects_missing_library_jobs() {
+        let dir = tempfile::tempdir().unwrap();
+        let asset_dir = dir.path().join("2026/12/26/01MASV7XQ8Z0YJ67TDF5ZVV36C");
+        std::fs::create_dir_all(&asset_dir).unwrap();
+        let png = asset_dir.join("00.png");
+        std::fs::write(&png, b"png").unwrap();
+
+        let resolved =
+            resolve_chain_media_ref("library:01MASV7XQ8Z0YJ67TDF5ZVV36C", dir.path()).unwrap();
+        assert_eq!(
+            resolved,
+            MediaRef::Path {
+                path: png.to_string_lossy().into_owned(),
+            }
+        );
+
+        let aud =
+            resolve_chain_audio_ref("library:01MASV7XQ8Z0YJ67TDF5ZVV36C#0", dir.path()).unwrap();
+        assert_eq!(
+            aud,
+            AudioReference::Media(MediaRef::Path {
+                path: png.to_string_lossy().into_owned(),
+            })
+        );
+
+        assert!(resolve_chain_media_ref("library:01MISSINGJOB0000000000000", dir.path()).is_err());
+        assert!(resolve_chain_media_ref("library:../escape", dir.path()).is_err());
     }
 }

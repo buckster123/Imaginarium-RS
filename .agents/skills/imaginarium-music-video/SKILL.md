@@ -15,7 +15,7 @@ description: >-
 This runbook captures the proven end-to-end pipeline for turning a song idea (or an existing `.mp3`/`.wav`/`.flac`) into a **phrase- & beat-locked, lip-synced, visually coherent, EBU R128-mastered cinema music video** using **Imaginarium-RS** (and optionally **Sonus-RS** for the track).
 
 > **Companion references (load on demand):**
-> - Base studio rules & 33-model / 52-tool matrix: **`imaginarium`** skill
+> - Base studio rules & 33-model / 53-tool matrix: **`imaginarium`** skill
 > - **Audio Forge Mk2** pure-Rust DAW seed composition (21 synths + SFZ, Airwindows/NAM/IR, CLAP/VST3), Studio Smile mastering, Guide-Vocal Baton &amp; Suno `audioWeight ≤ 0.85` hybrid covers: [`imaginarium/references/audio-forge.md`](../imaginarium/references/audio-forge.md)
 > - **Visual Forge Mk2** `$0` GPU 1080p60 visualizers, GPU Look Evolution, `SynthAnatomy` / ISF v2.0, transparent `beauty_alpha` WebM overlays &amp; 5-pass AI Video Bridge (`edges`/`depth`/`flow`): [`imaginarium/references/visual-forge.md`](../imaginarium/references/visual-forge.md)
 > - Character Lock, Two-Tier Reference Kits (`#808080` gray vs scene AR) & Minimal Slot-Packing: [`imaginarium/references/character-lock-and-refs.md`](../imaginarium/references/character-lock-and-refs.md)
@@ -130,8 +130,11 @@ Inspect:
 
 ### The Proven Hybrid Stack
 - **Singing-to-Camera Hero Takes (`minimax-h3-lipsync` @ `768p`, `$0.08/s` `fal.ai` — or `~$0.0073/s` self-hosted Vast.ai `minimax-h3-omni` using 6-section `H3-Context-IR` with `<Audio 1>: fully_copy` + verbatim `<d>[English] lyrics</d>`):**
-  - Slice exact `lipsync_blocks` windows via `imaginarium_slice_audio` (`>= 5.0s`, complete unbroken stanzas — never cut mid-sentence!).
-  - Pass the **matching Emotional Expression Plate** (`21:9` works natively → `1536×672` @ 24fps!) + the block's `facial_expression_cue` in the prompt.
+  - **CRITICAL `5 + 17k` Audio-Window Lock (Self-Hosted `vLLM-Omni`):** `vLLM-Omni` snaps integer `--duration` (`req_dur_s`) up to `frames = 5 + ceil((req_dur_s * 24 - 5) / 17) * 17`. Always slice `<Audio 1>` to **`frames / 24.0` seconds** (`<= 14.95s`, NOT just `slot_dur_s`!) from `slot_start_s` on the master song, then set `in_s: 0.0, out_s: slot_dur_s` in `craft_video` — eliminates mid-clip breath-pause stretching (`50 Hz` sync jumps from `r_h2 = 0.42` → `0.985–0.993`!).
+  - Pass an **open-mouth / open-beak Emotional Expression Plate** + direct lens eye contact (`21:9` works natively → `1536×672` @ 24fps; `16:9` → `1344×768` @ 24fps!) + the block's `facial_expression_cue` in the prompt. Reserve `<Video 1>` Blender `motion_guide` for wide/full-body choreography shots rather than close-up vocal shots.
+- **Pure-Rust `Video-Forge` Multi-Clip Chains & Hyperreal "Slopcore" / Latent-Morph Sequences (`imaginarium_video_forge`):**
+  - Chain impossible multi-anchor architectural/material transformations (`endpoint_fl2va` hard-morphs, `continue_from_chain` `22f` VRAM latent carry, `timeline_guide_clips`, `latent_mask_seam` with `sigma_preset: "i2v_surreal_7"` / `"t2v_max_surreal_6"`) on Base `MiniMax-H3 --task-type fl2va --enable-cpu-offload` (`12` steps). Layer `Visual Forge Mk2` `beauty_alpha.webm` GPU shaders, transparent VP9 `craft_svg` HUDs, and spectral-flux `ClipFxSpec` (`rave_prism`, `chromatic_breath`) in `craft_video`.
+  - Wrap full episodes as `Video-Forge` projects (`assembled_master_job_id` + `project_publish_review`) so timestamped Screening Room notes feed directly into `project_reroll` for non-cascading warm rerolls while GPUs remain hot!
 - **Moving-Camera & Dance Showpieces (`minimax-h3-max` / `minimax-h3-omni` `Ref2VA`):**
   - Use **Template D** ([`minimax-h3-prompt-mastery.md`](../imaginarium/references/minimax-h3-prompt-mastery.md)): pair Tier 1 gray plates (`hero_face`, `hero_fullbody`, plus `hero_rear34` ONLY for orbits/spins) + `env_plate` + a local Blender 5.2 `shaded`/`clay` `motion_guide` (`<Video 1>: attribute_transfer`, half-res `768×336` on solo `96 GB` Blackwell for `13–14s` clips!) + sliced vocal `<Audio 1>: fully_copy`. Omit Section 6 text camera moves so prose never fights `<Video 1>`!
   - Instruct *"keep her centered vertically in frame"* (and enable `safe_zone_21_9` on Blender guides) for clean `1344×768 → 1456×624` (`21:9`) center-cropping.
